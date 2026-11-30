@@ -1,0 +1,75 @@
+use std::fmt;
+
+use crate::{NodeId, SignalKind};
+
+/// Raison pour laquelle un patch, ou une modification de patch, est refusé.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PatchError {
+    UnknownNode(NodeId),
+    DuplicateNode(NodeId),
+    /// Un identifiant de nœud n'est pas inférieur à `next_id`.
+    InvalidNodeId(NodeId),
+    UnknownInput {
+        node: NodeId,
+        port: String,
+    },
+    UnknownOutput {
+        node: NodeId,
+        port: String,
+    },
+    UnknownParam {
+        node: NodeId,
+        param: String,
+    },
+    ParamOutOfRange {
+        node: NodeId,
+        param: String,
+        value: f32,
+    },
+    IncompatiblePorts {
+        from: SignalKind,
+        to: SignalKind,
+    },
+    DuplicateCable,
+    /// Le câblage forme une boucle sans retard.
+    Cycle,
+    UnsupportedVersion(u32),
+    /// Le texte n'est pas un patch lisible.
+    Format(String),
+}
+
+impl fmt::Display for PatchError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnknownNode(id) => write!(f, "nœud {} inconnu", id.0),
+            Self::DuplicateNode(id) => write!(f, "identifiant de nœud {} en double", id.0),
+            Self::InvalidNodeId(id) => write!(f, "identifiant de nœud {} invalide", id.0),
+            Self::UnknownInput { node, port } => {
+                write!(f, "le nœud {} n'a pas d'entrée « {port} »", node.0)
+            }
+            Self::UnknownOutput { node, port } => {
+                write!(f, "le nœud {} n'a pas de sortie « {port} »", node.0)
+            }
+            Self::UnknownParam { node, param } => {
+                write!(f, "le nœud {} n'a pas de paramètre « {param} »", node.0)
+            }
+            Self::ParamOutOfRange { node, param, value } => write!(
+                f,
+                "valeur {value} hors limites pour le paramètre « {param} » du nœud {}",
+                node.0
+            ),
+            Self::IncompatiblePorts { from, to } => {
+                write!(
+                    f,
+                    "une sortie {from:?} ne peut pas alimenter une entrée {to:?}"
+                )
+            }
+            Self::DuplicateCable => write!(f, "ce câble existe déjà"),
+            Self::Cycle => write!(f, "le câblage forme une boucle"),
+            Self::UnsupportedVersion(v) => write!(f, "version de format {v} non prise en charge"),
+            Self::Format(message) => write!(f, "patch illisible : {message}"),
+        }
+    }
+}
+
+impl std::error::Error for PatchError {}

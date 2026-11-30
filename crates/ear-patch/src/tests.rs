@@ -1,0 +1,261 @@
+use super::*;
+
+fn port(node: NodeId, port: &str) -> PortRef {
+    PortRef::new(node, port)
+}
+
+#[test]
+fn default_synth_is_valid() {
+    let patch = Patch::default_synth();
+    assert_eq!(patch.validate(), Ok(()));
+    assert_eq!(patch.nodes().len(), 5);
+    assert_eq!(patch.cables().len(), 4);
+}
+
+#[test]
+fn every_module_has_distinct_port_and_param_ids() {
+    for kind in ModuleKind::ALL {
+        for (index, param) in kind.params().iter().enumerate() {
+            assert_eq!(kind.param_index(param.id), Some(index), "{kind:?}");
+            assert!(param.accepts(param.default), "{kind:?}.{}", param.id);
+        }
+        for (index, input) in kind.inputs().iter().enumerate() {
+            assert_eq!(kind.input_index(input.id), Some(index), "{kind:?}");
+        }
+        for (index, output) in kind.outputs().iter().enumerate() {
+            assert_eq!(kind.output_index(output.id), Some(index), "{kind:?}");
+        }
+    }
+}
+
+#[test]
+fn ids_are_stable_and_never_reused() {
+    let mut patch = Patch::new();
+    let a = patch.add_node(ModuleKind::Oscillator, [0.0, 0.0]);
+    let b = patch.add_node(ModuleKind::Output, [0.0, 0.0]);
+    patch.remove_node(b).unwrap();
+    let c = patch.add_node(ModuleKind::Output, [0.0, 0.0]);
+    assert_ne!(a, b);
+    assert_ne!(b, c);
+    assert_eq!(patch.remove_node(b), Err(PatchError::UnknownNode(b)));
+}
+
+#[test]
+fn removing_a_node_removes_its_cables() {
+    let mut patch = Patch::default_synth();
+    let filter = patch.nodes()[1].id;
+    patch.remove_node(filter).unwrap();
+    assert_eq!(patch.cables().len(), 2);
+    assert_eq!(patch.validate(), Ok(()));
+}
+
+#[test]
+fn incompatible_ports_are_refused() {
+    let mut patch = Patch::new();
+    let env = patch.add_node(ModuleKind::Envelope, [0.0, 0.0]);
+    let osc = patch.add_node(ModuleKind::Oscillator, [0.0, 0.0]);
+    let filter = patch.add_node(ModuleKind::Filter, [0.0, 0.0]);
+    assert_eq!(
+        patch.connect(port(env, "out"), port(filter, "in")),
+        Err(PatchError::IncompatiblePorts {
+            from: SignalKind::Control,
+            to: SignalKind::Audio,
+        })
+    );
+    // Contrôle vers contrôle, et audio vers contrôle (modulation audio).
+    assert_eq!(
+        patch.connect(port(env, "out"), port(filter, "cutoff")),
+        Ok(())
+    );
+    assert_eq!(
+        patch.connect(port(osc, "out"), port(filter, "cutoff")),
+        Ok(())
+    );
+}
+
+#[test]
+fn unknown_nodes_and_ports_are_refused() {
+    let mut patch = Patch::new();
+    let osc = patch.add_node(ModuleKind::Oscillator, [0.0, 0.0]);
+    let out = patch.add_node(ModuleKind::Output, [0.0, 0.0]);
+    let ghost = NodeId(99);
+    assert_eq!(
+        patch.connect(port(ghost, "out"), port(out, "in")),
+        Err(PatchError::UnknownNode(ghost))
+    );
+    assert!(matches!(
+        patch.connect(port(osc, "nope"), port(out, "in")),
+        Err(PatchError::UnknownOutput { .. })
+    ));
+    assert!(matches!(
+        patch.connect(port(osc, "out"), port(out, "nope")),
+        Err(PatchError::UnknownInput { .. })
+    ));
+    // Une entrée n'est pas une sortie.
+    assert!(matches!(
+        patch.connect(port(out, "in"), port(osc, "pitch")),
+        Err(PatchError::UnknownOutput { .. })
+    ));
+}
+
+#[test]
+fn duplicate_cables_are_refused_but_inputs_can_be_shared() {
+    let mut patch = Patch::new();
+    let a = patch.add_node(ModuleKind::Oscillator, [0.0, 0.0]);
+    let b = patch.add_node(ModuleKind::Oscillator, [0.0, 0.0]);
+    let out = patch.add_node(ModuleKind::Output, [0.0, 0.0]);
+    assert_eq!(patch.connect(port(a, "out"), port(out, "in")), Ok(()));
+    assert_eq!(patch.connect(port(b, "out"), port(out, "in")), Ok(()));
+    assert_eq!(
+        patch.connect(port(a, "out"), port(out, "in")),
+        Err(PatchError::DuplicateCable)
+    );
+}
+
+#[test]
+fn cycles_are_refused() {
+    let mut patch = Patch::new();
+    let osc = patch.add_node(ModuleKind::Oscillator, [0.0, 0.0]);
+    let f1 = patch.add_node(ModuleKind::Filter, [0.0, 0.0]);
+    let f2 = patch.add_node(ModuleKind::Filter, [0.0, 0.0]);
+    // Boucle sur soi-même.
+    assert_eq!(
+        patch.connect(port(osc, "out"), port(osc, "pitch")),
+        Err(PatchError::Cycle)
+    );
+    // Boucle à travers deux nœuds.
+    patch.connect(port(f1, "out"), port(f2, "in")).unwrap();
+    assert_eq!(
+        patch.connect(port(f2, "out"), port(f1, "in")),
+        Err(PatchError::Cycle)
+    );
+    assert_eq!(
+        patch.connect(port(f2, "out"), port(f1, "cutoff")),
+        Err(PatchError::Cycle)
+    );
+    assert_eq!(patch.validate(), Ok(()));
+}
+
+#[test]
+fn topological_order_puts_sources_first() {
+    let patch = Patch::default_synth();
+    let order = patch.topological_order().unwrap();
+    assert_eq!(order.len(), patch.nodes().len());
+    let rank = |id: NodeId| order.iter().position(|&n| n == id).unwrap();
+    for cable in patch.cables() {
+        assert!(rank(cable.from.node) < rank(cable.to.node));
+    }
+}
+
+#[test]
+fn params_are_clamped_and_checked() {
+    let mut patch = Patch::new();
+    let filter = patch.add_node(ModuleKind::Filter, [0.0, 0.0]);
+    let osc = patch.add_node(ModuleKind::Oscillator, [0.0, 0.0]);
+    assert_eq!(patch.set_param(filter, "cutoff", 1e9), Ok(20_000.0));
+    assert_eq!(patch.set_param(filter, "cutoff", f32::NAN), Ok(2_000.0));
+    assert_eq!(patch.set_param(osc, "waveform", 2.4), Ok(2.0));
+    assert_eq!(patch.node(osc).unwrap().param("waveform"), Some(2.0));
+    assert!(matches!(
+        patch.set_param(filter, "nope", 1.0),
+        Err(PatchError::UnknownParam { .. })
+    ));
+    assert_eq!(patch.validate(), Ok(()));
+}
+
+#[test]
+fn json_round_trip_preserves_the_patch() {
+    let mut patch = Patch::default_synth();
+    let filter = patch.nodes()[1].id;
+    patch.set_param(filter, "cutoff", 440.0).unwrap();
+    patch.set_position(filter, [12.5, -3.0]).unwrap();
+    let removed = patch.add_node(ModuleKind::Lfo, [0.0, 0.0]);
+    patch.remove_node(removed).unwrap();
+
+    let json = patch.to_json();
+    let restored = Patch::from_json(&json).unwrap();
+    assert_eq!(restored, patch);
+    assert_eq!(restored.to_json(), json);
+
+    // Les identifiants ne sont pas réutilisés après un aller-retour.
+    let mut restored = restored;
+    assert!(restored.add_node(ModuleKind::Lfo, [0.0, 0.0]) > removed);
+}
+
+#[test]
+fn json_carries_the_format_version() {
+    let json = Patch::new().to_json();
+    let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(value["version"], FORMAT_VERSION);
+}
+
+fn json_with(edit: impl FnOnce(&mut serde_json::Value)) -> String {
+    let mut value: serde_json::Value =
+        serde_json::from_str(&Patch::default_synth().to_json()).unwrap();
+    edit(&mut value);
+    value.to_string()
+}
+
+#[test]
+fn newer_or_missing_versions_are_refused() {
+    let newer = json_with(|v| v["version"] = (FORMAT_VERSION + 1).into());
+    assert_eq!(
+        Patch::from_json(&newer),
+        Err(PatchError::UnsupportedVersion(FORMAT_VERSION + 1))
+    );
+    // Même si le reste du document a changé de forme.
+    assert_eq!(
+        Patch::from_json(r#"{"version": 999, "modules": {}}"#),
+        Err(PatchError::UnsupportedVersion(999))
+    );
+    assert!(matches!(
+        Patch::from_json(r#"{"nodes": []}"#),
+        Err(PatchError::Format(_))
+    ));
+    assert!(matches!(
+        Patch::from_json("pas du json"),
+        Err(PatchError::Format(_))
+    ));
+}
+
+#[test]
+fn invalid_documents_are_refused_on_load() {
+    let cycle = json_with(|v| {
+        let cables = v["cables"].as_array_mut().unwrap();
+        let mut back = cables[0].clone();
+        back["from"] = serde_json::json!({"node": 2, "port": "out"});
+        back["to"] = serde_json::json!({"node": 2, "port": "cutoff"});
+        cables.push(back);
+    });
+    assert_eq!(Patch::from_json(&cycle), Err(PatchError::Cycle));
+
+    let out_of_range = json_with(|v| v["nodes"][1]["params"]["cutoff"] = 5.0.into());
+    assert!(matches!(
+        Patch::from_json(&out_of_range),
+        Err(PatchError::ParamOutOfRange { .. })
+    ));
+
+    let duplicate_id = json_with(|v| v["nodes"][1]["id"] = 1.into());
+    assert!(Patch::from_json(&duplicate_id).is_err());
+
+    let id_beyond_counter = json_with(|v| v["next_id"] = 2.into());
+    assert!(matches!(
+        Patch::from_json(&id_beyond_counter),
+        Err(PatchError::InvalidNodeId(_))
+    ));
+
+    // Le même contrôle s'applique à toute désérialisation serde.
+    assert!(serde_json::from_str::<Patch>(&cycle).is_err());
+}
+
+#[test]
+fn missing_params_take_their_default() {
+    let json = json_with(|v| {
+        v["nodes"][1]["params"]
+            .as_object_mut()
+            .unwrap()
+            .remove("resonance");
+    });
+    let patch = Patch::from_json(&json).unwrap();
+    assert_eq!(patch.nodes()[1].param("resonance"), Some(0.2));
+}

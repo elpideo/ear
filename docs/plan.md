@@ -38,10 +38,10 @@ sensation de l'éditeur avant d'investir dans le reste.
 
 ### Étape 1 : modèle de patch (`ear-patch`)
 
-- [ ] Types `Patch`, `Node`, `Port`, `Cable`, `Param` avec identifiants stables
-- [ ] Validation : types de ports compatibles, absence de cycle sans retard
-- [ ] Sérialisation et désérialisation, avec un numéro de version du format
-- [ ] Tests unitaires de validation et d'aller-retour de sérialisation
+- [x] Types `Patch`, `Node`, `Port`, `Cable`, `Param` avec identifiants stables
+- [x] Validation : types de ports compatibles, absence de cycle sans retard
+- [x] Sérialisation et désérialisation, avec un numéro de version du format
+- [x] Tests unitaires de validation et d'aller-retour de sérialisation
 
 ### Étape 2 : moteur audio (`ear-engine`)
 
