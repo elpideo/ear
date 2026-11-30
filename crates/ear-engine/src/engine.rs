@@ -91,6 +91,12 @@ impl EngineHandle {
             .map_err(|_| EngineError::QueueFull)
     }
 
+    /// Indique si la file de messages est pleine : le moteur ne les consomme
+    /// plus, et le prochain envoi échouerait.
+    pub fn is_full(&self) -> bool {
+        self.messages.is_full()
+    }
+
     /// Libère les graphes que le moteur n'utilise plus.
     pub fn collect_garbage(&mut self) {
         while self.garbage.pop().is_ok() {}
@@ -140,6 +146,14 @@ impl Engine {
         self.current = Some(Box::new(graph));
         self.previous = None;
         self.fading = false;
+    }
+
+    /// Jette les messages en attente. À appeler juste avant
+    /// [`Engine::install`], hors du traitement audio : le graphe installé
+    /// reflète déjà le patch courant, et des messages plus anciens le
+    /// feraient régresser.
+    pub fn discard_messages(&mut self) {
+        while self.messages.pop().is_ok() {}
     }
 
     /// Coupe les notes et remet l'état des modules à zéro.

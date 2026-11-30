@@ -1,0 +1,252 @@
+use ear_patch::{ModuleKind, PortRef};
+use egui_snarl::{InPin, InPinId, NodeId as SnarlId, OutPin, OutPinId};
+
+use super::*;
+use crate::viewer::Viewer;
+use egui_snarl::ui::SnarlViewer;
+
+fn editor(patch: &Patch) -> PatchEditor {
+    let dir = std::env::temp_dir().join(format!("ear-ui-tests-{}", std::process::id()));
+    PatchEditor::new(patch, dir)
+}
+
+/// Dessine une image de l'éditeur, sans fenêtre.
+fn frame(ctx: &egui::Context, editor: &mut PatchEditor, patch: &mut Patch) -> Vec<Change> {
+    let mut changes = Vec::new();
+    let _ = ctx.run(egui::RawInput::default(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            changes = editor.show(ui, patch);
+        });
+    });
+    changes
+}
+
+fn snarl_id(editor: &PatchEditor, node: NodeId) -> SnarlId {
+    editor
+        .snarl
+        .node_ids()
+        .find(|&(_, &n)| n == node)
+        .map(|(id, _)| id)
+        .unwrap()
+}
+
+fn out_pin(editor: &PatchEditor, node: NodeId, output: usize) -> OutPin {
+    editor.snarl.out_pin(OutPinId {
+        node: snarl_id(editor, node),
+        output,
+    })
+}
+
+fn in_pin(editor: &PatchEditor, node: NodeId, input: usize) -> InPin {
+    editor.snarl.in_pin(InPinId {
+        node: snarl_id(editor, node),
+        input,
+    })
+}
+
+/// Exécute un geste de l'éditeur comme le ferait egui-snarl.
+fn act(
+    editor: &mut PatchEditor,
+    patch: &mut Patch,
+    gesture: impl FnOnce(&mut Viewer, &mut Snarl<NodeId>),
+) -> Vec<Change> {
+    let mut changes = Vec::new();
+    let mut removal = None;
+    let mut viewer = Viewer {
+        patch,
+        changes: &mut changes,
+        status: &mut editor.status,
+        removal: &mut removal,
+    };
+    gesture(&mut viewer, &mut editor.snarl);
+    viewer.apply_removal(&mut editor.snarl);
+    changes
+}
+
+#[test]
+fn the_view_mirrors_the_patch() {
+    let patch = Patch::default_synth();
+    let editor = editor(&patch);
+    assert_eq!(editor.snarl.node_ids().count(), patch.nodes().len());
+    assert_eq!(editor.snarl.wires().count(), patch.cables().len());
+    for node in patch.nodes() {
+        let info = editor
+            .snarl
+            .get_node_info(snarl_id(&editor, node.id))
+            .unwrap();
+        assert_eq!([info.pos.x, info.pos.y], node.position);
+    }
+}
+
+#[test]
+fn drawing_the_editor_changes_nothing_by_itself() {
+    let mut patch = Patch::default_synth();
+    let original = patch.clone();
+    let mut editor = editor(&patch);
+    let ctx = egui::Context::default();
+    for _ in 0..3 {
+        assert_eq!(frame(&ctx, &mut editor, &mut patch), []);
+    }
+    assert_eq!(patch, original);
+    assert!(!editor.history.can_undo());
+}
+
+#[test]
+fn wiring_goes_through_the_patch_which_can_refuse() {
+    let mut patch = Patch::new();
+    let osc = patch.add_node(ModuleKind::Oscillator, [0.0, 0.0]);
+    let env = patch.add_node(ModuleKind::Envelope, [0.0, 100.0]);
+    let filter = patch.add_node(ModuleKind::Filter, [200.0, 0.0]);
+    let mut editor = editor(&patch);
+
+    // Connexion valide : oscillateur → entrée du filtre.
+    let (from, to) = (out_pin(&editor, osc, 0), in_pin(&editor, filter, 0));
+    let changes = act(&mut editor, &mut patch, |v, s| v.connect(&from, &to, s));
+    assert_eq!(changes, [Change::Structure]);
+    assert_eq!(patch.cables().len(), 1);
+    assert_eq!(editor.snarl.wires().count(), 1);
+    assert_eq!(editor.status, None);
+
+    // Connexion invalide : enveloppe (contrôle) → entrée audio du filtre.
+    let (from, to) = (out_pin(&editor, env, 0), in_pin(&editor, filter, 0));
+    let changes = act(&mut editor, &mut patch, |v, s| v.connect(&from, &to, s));
+    assert_eq!(changes, []);
+    assert_eq!(patch.cables().len(), 1);
+    assert_eq!(editor.snarl.wires().count(), 1, "aucun câble dessiné");
+    assert!(
+        editor
+            .status
+            .as_deref()
+            .unwrap()
+            .starts_with("Connexion refusée")
+    );
+
+    // Boucle : sortie du filtre → hauteur de l'oscillateur qui l'alimente.
+    let (from, to) = (out_pin(&editor, filter, 0), in_pin(&editor, osc, 0));
+    let changes = act(&mut editor, &mut patch, |v, s| v.connect(&from, &to, s));
+    assert_eq!(changes, []);
+    assert_eq!(editor.snarl.wires().count(), 1);
+
+    // Débranchement.
+    let (from, to) = (out_pin(&editor, osc, 0), in_pin(&editor, filter, 0));
+    let changes = act(&mut editor, &mut patch, |v, s| v.disconnect(&from, &to, s));
+    assert_eq!(changes, [Change::Structure]);
+    assert!(patch.cables().is_empty());
+    assert_eq!(editor.snarl.wires().count(), 0);
+    assert_eq!(patch.validate(), Ok(()));
+}
+
+#[test]
+fn clearing_a_pin_removes_all_its_cables() {
+    let mut patch = Patch::default_synth();
+    let vca = patch.nodes()[2].id;
+    let mut editor = editor(&patch);
+    let pin = out_pin(&editor, patch.nodes()[4].id, 0);
+    assert_eq!(pin.remotes.len(), 1);
+    act(&mut editor, &mut patch, |v, s| v.drop_outputs(&pin, s));
+    assert_eq!(patch.cables().len(), 3);
+    let pin = in_pin(&editor, vca, 0);
+    act(&mut editor, &mut patch, |v, s| v.drop_inputs(&pin, s));
+    assert_eq!(patch.cables().len(), 2);
+    assert_eq!(editor.snarl.wires().count(), 2);
+}
+
+#[test]
+fn removing_a_module_removes_it_from_patch_and_view() {
+    let mut patch = Patch::default_synth();
+    let filter = patch.nodes()[1].id;
+    let mut editor = editor(&patch);
+    let target = snarl_id(&editor, filter);
+    let changes = act(&mut editor, &mut patch, |v, _| *v.removal = Some(target));
+    assert_eq!(changes, [Change::Structure]);
+    assert!(patch.node(filter).is_none());
+    assert_eq!(editor.snarl.node_ids().count(), 4);
+    assert_eq!(editor.snarl.wires().count(), patch.cables().len());
+}
+
+#[test]
+fn edits_can_be_undone_and_redone() {
+    let mut patch = Patch::default_synth();
+    let original = patch.clone();
+    let mut editor = editor(&patch);
+    let ctx = egui::Context::default();
+    frame(&ctx, &mut editor, &mut patch);
+
+    // Un réglage, puis une suppression : deux étapes.
+    let filter = patch.nodes()[1].id;
+    patch.set_param(filter, "cutoff", 300.0).unwrap();
+    frame(&ctx, &mut editor, &mut patch);
+    let tuned = patch.clone();
+    let target = snarl_id(&editor, filter);
+    act(&mut editor, &mut patch, |v, _| *v.removal = Some(target));
+    frame(&ctx, &mut editor, &mut patch);
+    let removed = patch.clone();
+
+    assert_eq!(editor.undo(&mut patch), [Change::Structure]);
+    assert_eq!(patch, tuned);
+    assert_eq!(
+        editor.snarl.node_ids().count(),
+        5,
+        "la vue suit l'annulation"
+    );
+    assert_eq!(editor.snarl.wires().count(), 4);
+    editor.undo(&mut patch);
+    assert_eq!(patch, original);
+    assert_eq!(editor.undo(&mut patch), [], "plus rien à annuler");
+
+    editor.redo(&mut patch);
+    editor.redo(&mut patch);
+    assert_eq!(patch, removed);
+    assert_eq!(editor.redo(&mut patch), []);
+    // Redessiner après coup ne crée pas d'étape parasite.
+    frame(&ctx, &mut editor, &mut patch);
+    editor.undo(&mut patch);
+    assert_eq!(patch, tuned);
+}
+
+#[test]
+fn a_patch_replaced_from_outside_is_picked_up() {
+    let mut patch = Patch::default_synth();
+    let mut editor = editor(&patch);
+    let ctx = egui::Context::default();
+    frame(&ctx, &mut editor, &mut patch);
+
+    // L'hôte restaure un autre état.
+    let mut restored = Patch::new();
+    let osc = restored.add_node(ModuleKind::Oscillator, [10.0, 10.0]);
+    let out = restored.add_node(ModuleKind::Output, [300.0, 10.0]);
+    restored
+        .connect(PortRef::new(osc, "out"), PortRef::new(out, "in"))
+        .unwrap();
+    patch = restored.clone();
+    assert_eq!(frame(&ctx, &mut editor, &mut patch), []);
+    assert_eq!(patch, restored);
+    assert_eq!(editor.snarl.node_ids().count(), 2);
+    assert_eq!(editor.snarl.wires().count(), 1);
+}
+
+#[test]
+fn presets_are_saved_and_loaded_through_the_editor() {
+    let mut patch = Patch::default_synth();
+    let dir = std::env::temp_dir().join(format!("ear-ui-presets-{}", std::process::id()));
+    let mut editor = PatchEditor::new(&patch, &dir);
+    editor.save_preset("Départ", &patch).unwrap();
+
+    let saved = patch.clone();
+    let lfo = patch.add_node(ModuleKind::Lfo, [0.0, 0.0]);
+    let modified = patch.clone();
+    assert_eq!(
+        editor.load_preset("Départ", &mut patch).unwrap(),
+        [Change::Structure]
+    );
+    assert_eq!(patch, saved);
+    assert_eq!(editor.snarl.node_ids().count(), 5);
+    assert!(patch.node(lfo).is_none());
+
+    // Le chargement est annulable : on retrouve le patch modifié.
+    editor.undo(&mut patch);
+    assert_eq!(patch, modified);
+    assert!(editor.load_preset("Inconnu", &mut patch).is_err());
+    assert_eq!(patch, modified);
+    std::fs::remove_dir_all(dir).unwrap();
+}

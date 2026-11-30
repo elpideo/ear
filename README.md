@@ -6,6 +6,21 @@ distribué comme plugin CLAP / VST3 (avec une version autonome).
 - [Décisions de départ](docs/decisions.md)
 - [Plan de développement](docs/plan.md)
 
+## Utilisation
+
+- Clic droit sur le fond : ajouter un module (oscillateur, filtre, enveloppe,
+  LFO, VCA, sortie).
+- Glisser d'une sortie vers une entrée pour câbler ; clic droit sur une
+  broche pour la débrancher. Les connexions invalides sont refusées.
+- Glisser un potentiomètre pour le régler (Maj : réglage fin, double-clic :
+  valeur par défaut).
+- Le bouton × d'un module le supprime. « Annuler » et « Rétablir » couvrent
+  toutes les modifications.
+- Les notes MIDI pilotent la hauteur des oscillateurs et déclenchent les
+  enveloppes (une voix, priorité à la dernière note).
+- Les presets sont des fichiers JSON rangés dans le dossier de données de
+  l'utilisateur (`Ear/Presets`).
+
 ## Développement
 
 Le projet est un workspace Cargo (`crates/`). Les vérifications lancées par la

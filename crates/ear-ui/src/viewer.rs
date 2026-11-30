@@ -1,0 +1,304 @@
+//! Lien entre egui-snarl et le patch : chaque geste de l'éditeur est d'abord
+//! appliqué au patch, qui peut le refuser.
+
+use ear_patch::{ModuleKind, NodeId, Patch, PortRef, SignalKind};
+use egui::{Align, Color32, Layout, Pos2, Ui};
+use egui_snarl::ui::{PinInfo, SnarlViewer};
+use egui_snarl::{InPin, InPinId, NodeId as SnarlId, OutPin, OutPinId, Snarl};
+
+use crate::Change;
+use crate::knob::{format_value, knob};
+
+const AUDIO_COLOR: Color32 = Color32::from_rgb(0xE8, 0x9A, 0x3C);
+const CONTROL_COLOR: Color32 = Color32::from_rgb(0x4F, 0xB3, 0xD9);
+
+fn pin(kind: SignalKind) -> PinInfo {
+    PinInfo::circle().with_fill(match kind {
+        SignalKind::Audio => AUDIO_COLOR,
+        SignalKind::Control => CONTROL_COLOR,
+    })
+}
+
+/// Reconstruit la vue à partir du patch.
+pub(crate) fn build_snarl(patch: &Patch) -> Snarl<NodeId> {
+    let mut snarl = Snarl::new();
+    let ids: Vec<(NodeId, SnarlId)> = patch
+        .nodes()
+        .iter()
+        .map(|node| {
+            let position = Pos2::new(node.position[0], node.position[1]);
+            (node.id, snarl.insert_node(position, node.id))
+        })
+        .collect();
+    let find = |id: NodeId| ids.iter().find(|(n, _)| *n == id).map(|&(_, s)| s);
+    for cable in patch.cables() {
+        let (Some(from), Some(to)) = (patch.node(cable.from.node), patch.node(cable.to.node))
+        else {
+            continue;
+        };
+        if let (Some(from_id), Some(to_id), Some(output), Some(input)) = (
+            find(from.id),
+            find(to.id),
+            from.kind.output_index(&cable.from.port),
+            to.kind.input_index(&cable.to.port),
+        ) {
+            snarl.connect(
+                OutPinId {
+                    node: from_id,
+                    output,
+                },
+                InPinId { node: to_id, input },
+            );
+        }
+    }
+    snarl
+}
+
+pub(crate) struct Viewer<'a> {
+    pub patch: &'a mut Patch,
+    pub changes: &'a mut Vec<Change>,
+    /// Message à afficher (connexion refusée, par exemple).
+    pub status: &'a mut Option<String>,
+    /// Nœud à supprimer une fois le dessin terminé.
+    pub removal: &'a mut Option<SnarlId>,
+}
+
+impl Viewer<'_> {
+    fn kind(&self, node: NodeId) -> Option<ModuleKind> {
+        self.patch.node(node).map(|n| n.kind)
+    }
+
+    fn output_ref(&self, snarl: &Snarl<NodeId>, pin: OutPinId) -> Option<PortRef> {
+        let node = *snarl.get_node(pin.node)?;
+        let port = self.kind(node)?.outputs().get(pin.output)?;
+        Some(PortRef::new(node, port.id))
+    }
+
+    fn input_ref(&self, snarl: &Snarl<NodeId>, pin: InPinId) -> Option<PortRef> {
+        let node = *snarl.get_node(pin.node)?;
+        let port = self.kind(node)?.inputs().get(pin.input)?;
+        Some(PortRef::new(node, port.id))
+    }
+
+    fn unplug(&mut self, snarl: &Snarl<NodeId>, from: OutPinId, to: InPinId) {
+        if let (Some(from), Some(to)) = (self.output_ref(snarl, from), self.input_ref(snarl, to))
+            && self.patch.disconnect(&from, &to)
+        {
+            self.changes.push(Change::Structure);
+        }
+    }
+
+    /// Supprime du patch et de la vue le nœud demandé pendant le dessin.
+    pub fn apply_removal(&mut self, snarl: &mut Snarl<NodeId>) {
+        let Some(snarl_id) = self.removal.take() else {
+            return;
+        };
+        if snarl.get_node(snarl_id).is_none() {
+            return;
+        }
+        let node = snarl.remove_node(snarl_id);
+        if self.patch.remove_node(node).is_ok() {
+            self.changes.push(Change::Structure);
+        }
+    }
+}
+
+impl SnarlViewer<NodeId> for Viewer<'_> {
+    fn title(&mut self, node: &NodeId) -> String {
+        self.kind(*node)
+            .map_or_else(String::new, |kind| kind.label().to_owned())
+    }
+
+    fn show_header(
+        &mut self,
+        node: SnarlId,
+        _inputs: &[InPin],
+        _outputs: &[OutPin],
+        ui: &mut Ui,
+        _scale: f32,
+        snarl: &mut Snarl<NodeId>,
+    ) {
+        ui.label(self.title(&snarl[node]));
+        if ui
+            .small_button("×")
+            .on_hover_text("Supprimer ce module")
+            .clicked()
+        {
+            *self.removal = Some(node);
+        }
+    }
+
+    fn inputs(&mut self, node: &NodeId) -> usize {
+        self.kind(*node).map_or(0, |kind| kind.inputs().len())
+    }
+
+    fn outputs(&mut self, node: &NodeId) -> usize {
+        self.kind(*node).map_or(0, |kind| kind.outputs().len())
+    }
+
+    #[allow(refining_impl_trait)]
+    fn show_input(
+        &mut self,
+        pin_ref: &InPin,
+        ui: &mut Ui,
+        _scale: f32,
+        snarl: &mut Snarl<NodeId>,
+    ) -> PinInfo {
+        let port = self
+            .kind(snarl[pin_ref.id.node])
+            .and_then(|kind| kind.inputs().get(pin_ref.id.input));
+        match port {
+            Some(port) => {
+                ui.label(port.label);
+                pin(port.kind)
+            }
+            None => PinInfo::circle(),
+        }
+    }
+
+    #[allow(refining_impl_trait)]
+    fn show_output(
+        &mut self,
+        pin_ref: &OutPin,
+        ui: &mut Ui,
+        _scale: f32,
+        snarl: &mut Snarl<NodeId>,
+    ) -> PinInfo {
+        let port = self
+            .kind(snarl[pin_ref.id.node])
+            .and_then(|kind| kind.outputs().get(pin_ref.id.output));
+        match port {
+            Some(port) => {
+                ui.label(port.label);
+                pin(port.kind)
+            }
+            None => PinInfo::circle(),
+        }
+    }
+
+    fn has_body(&mut self, node: &NodeId) -> bool {
+        self.kind(*node)
+            .is_some_and(|kind| !kind.params().is_empty())
+    }
+
+    fn show_body(
+        &mut self,
+        node: SnarlId,
+        _inputs: &[InPin],
+        _outputs: &[OutPin],
+        ui: &mut Ui,
+        scale: f32,
+        snarl: &mut Snarl<NodeId>,
+    ) {
+        let id = snarl[node];
+        let Some(patch_node) = self.patch.node(id) else {
+            return;
+        };
+        let kind = patch_node.kind;
+        let values: Vec<f32> = patch_node.param_values().collect();
+        ui.horizontal(|ui| {
+            for (index, (param, mut value)) in kind.params().iter().zip(values).enumerate() {
+                let before = value;
+                let column = Layout::top_down(Align::Center);
+                ui.allocate_ui_with_layout(egui::vec2(58.0 * scale, 0.0), column, |ui| {
+                    ui.set_width(58.0 * scale);
+                    ui.small(param.label);
+                    if param.choices.is_empty() {
+                        knob(ui, param, &mut value, scale);
+                        ui.small(format_value(param, value));
+                    } else {
+                        egui::ComboBox::from_id_salt(("ear-choice", id.0, param.id))
+                            .width(52.0 * scale)
+                            .selected_text(format_value(param, value))
+                            .show_ui(ui, |ui| {
+                                for (choice, name) in param.choices.iter().enumerate() {
+                                    ui.selectable_value(&mut value, choice as f32, *name);
+                                }
+                            });
+                    }
+                });
+                if value != before
+                    && let Ok(value) = self.patch.set_param(id, param.id, value)
+                {
+                    self.changes.push(Change::Param {
+                        node: id,
+                        param: index,
+                        value,
+                    });
+                }
+            }
+        });
+    }
+
+    fn has_graph_menu(&mut self, _pos: Pos2, _snarl: &mut Snarl<NodeId>) -> bool {
+        true
+    }
+
+    fn show_graph_menu(&mut self, pos: Pos2, ui: &mut Ui, _scale: f32, snarl: &mut Snarl<NodeId>) {
+        ui.label("Ajouter un module");
+        ui.separator();
+        for kind in ModuleKind::ALL {
+            if ui.button(kind.label()).clicked() {
+                let id = self.patch.add_node(kind, [pos.x, pos.y]);
+                snarl.insert_node(pos, id);
+                self.changes.push(Change::Structure);
+                ui.close_menu();
+            }
+        }
+    }
+
+    fn has_node_menu(&mut self, _node: &NodeId) -> bool {
+        true
+    }
+
+    fn show_node_menu(
+        &mut self,
+        node: SnarlId,
+        _inputs: &[InPin],
+        _outputs: &[OutPin],
+        ui: &mut Ui,
+        _scale: f32,
+        _snarl: &mut Snarl<NodeId>,
+    ) {
+        if ui.button("Supprimer").clicked() {
+            *self.removal = Some(node);
+            ui.close_menu();
+        }
+    }
+
+    fn connect(&mut self, from: &OutPin, to: &InPin, snarl: &mut Snarl<NodeId>) {
+        let (Some(output), Some(input)) = (
+            self.output_ref(snarl, from.id),
+            self.input_ref(snarl, to.id),
+        ) else {
+            return;
+        };
+        match self.patch.connect(output, input) {
+            Ok(()) => {
+                snarl.connect(from.id, to.id);
+                self.changes.push(Change::Structure);
+                *self.status = None;
+            }
+            Err(error) => *self.status = Some(format!("Connexion refusée : {error}.")),
+        }
+    }
+
+    fn disconnect(&mut self, from: &OutPin, to: &InPin, snarl: &mut Snarl<NodeId>) {
+        self.unplug(snarl, from.id, to.id);
+        snarl.disconnect(from.id, to.id);
+    }
+
+    fn drop_outputs(&mut self, pin: &OutPin, snarl: &mut Snarl<NodeId>) {
+        for &remote in &pin.remotes {
+            self.unplug(snarl, pin.id, remote);
+        }
+        snarl.drop_outputs(pin.id);
+    }
+
+    fn drop_inputs(&mut self, pin: &InPin, snarl: &mut Snarl<NodeId>) {
+        for &remote in &pin.remotes {
+            self.unplug(snarl, remote, pin.id);
+        }
+        snarl.drop_inputs(pin.id);
+    }
+}

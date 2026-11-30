@@ -8,15 +8,16 @@ use std::sync::Arc;
 
 use ear_engine::{Engine, EngineHandle, compile, engine};
 use ear_patch::Patch;
+use ear_ui::{Change, PatchEditor};
 use nih_plug::prelude::*;
+use nih_plug_egui::{EguiState, create_egui_editor, egui};
 use parking_lot::Mutex;
 
 /// Le plugin Ear.
 pub struct Ear {
     params: Arc<EarParams>,
     engine: Engine,
-    /// Télécommande du moteur, destinée à l'éditeur (étape 4).
-    #[allow(dead_code)]
+    /// Télécommande du moteur, partagée avec l'éditeur.
     handle: Arc<Mutex<EngineHandle>>,
     /// Tampon mono, dimensionné à l'initialisation.
     mono: Vec<f32>,
@@ -29,12 +30,16 @@ pub struct EarParams {
     /// thread audio, qui ne voit que des graphes compilés.
     #[persist = "patch"]
     pub patch: Arc<Mutex<Patch>>,
+    /// Taille de la fenêtre de l'éditeur.
+    #[persist = "editor-state"]
+    editor_state: Arc<EguiState>,
 }
 
 impl Default for EarParams {
     fn default() -> Self {
         Self {
             patch: Arc::new(Mutex::new(Patch::default_synth())),
+            editor_state: EguiState::from_size(1100, 680),
         }
     }
 }
@@ -49,6 +54,46 @@ impl Default for Ear {
             mono: Vec::new(),
         }
     }
+}
+
+/// Dossier des presets de l'utilisateur.
+fn presets_dir() -> std::path::PathBuf {
+    dirs::data_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("Ear")
+        .join("Presets")
+}
+
+/// État de la fenêtre de l'éditeur.
+#[derive(Default)]
+struct EditorSession {
+    /// Créé à la première image.
+    editor: Option<PatchEditor>,
+    /// Un envoi au moteur a échoué : le patch entier est à renvoyer.
+    resync: bool,
+}
+
+/// Répercute sur le moteur les modifications faites dans l'éditeur.
+fn forward_changes(
+    handle: &mut EngineHandle,
+    patch: &Patch,
+    changes: &[Change],
+    resync: &mut bool,
+) {
+    if *resync || changes.contains(&Change::Structure) {
+        // Le patch compilé contient aussi les réglages : inutile de les
+        // envoyer un par un.
+        *resync = handle.is_full() || handle.set_patch(patch).is_err();
+    } else {
+        for change in changes {
+            if let Change::Param { node, param, value } = *change
+                && handle.set_param(node, param, value).is_err()
+            {
+                *resync = true;
+            }
+        }
+    }
+    handle.collect_garbage();
 }
 
 /// Événement de note, placé à un échantillon du bloc.
@@ -102,6 +147,28 @@ impl Plugin for Ear {
         self.params.clone()
     }
 
+    fn editor(&mut self, _async_executor: AsyncExecutor<Self>) -> Option<Box<dyn Editor>> {
+        let patch = self.params.patch.clone();
+        let handle = self.handle.clone();
+        create_egui_editor(
+            self.params.editor_state.clone(),
+            EditorSession::default(),
+            |_, _| {},
+            move |ctx, _setter, session| {
+                // Verrous pris par le thread d'interface uniquement ; le
+                // thread audio ne les touche jamais.
+                let mut patch = patch.lock();
+                let editor = session
+                    .editor
+                    .get_or_insert_with(|| PatchEditor::new(&patch, presets_dir()));
+                let changes = egui::CentralPanel::default()
+                    .show(ctx, |ui| editor.show(ui, &mut patch))
+                    .inner;
+                forward_changes(&mut handle.lock(), &patch, &changes, &mut session.resync);
+            },
+        )
+    }
+
     fn initialize(
         &mut self,
         _audio_io_layout: &AudioIOLayout,
@@ -116,6 +183,7 @@ impl Plugin for Ear {
         let patch = self.params.patch.lock().clone();
         match compile(&patch) {
             Ok(graph) => {
+                self.engine.discard_messages();
                 self.engine.install(graph);
                 true
             }
@@ -203,6 +271,43 @@ mod tests {
         assert_ne!(*restored.patch.lock(), stored);
         restored.deserialize_fields(&state);
         assert_eq!(*restored.patch.lock(), stored);
+    }
+
+    #[test]
+    fn editor_changes_reach_the_engine_even_after_a_full_queue() {
+        let mut patch = Patch::new();
+        let osc = patch.add_node(ModuleKind::Oscillator, [0.0, 0.0]);
+        let out = patch.add_node(ModuleKind::Output, [0.0, 0.0]);
+        patch
+            .connect(PortRef::new(osc, "out"), PortRef::new(out, "in"))
+            .unwrap();
+        let (mut handle, mut engine) = engine(48_000.0);
+        engine.note_on(60);
+        let mut block = [0.0f32; 512];
+        let mut resync = false;
+
+        // Le moteur est à l'arrêt : la file se remplit de réglages.
+        let tweak = Change::Param {
+            node: out,
+            param: 0,
+            value: 0.5,
+        };
+        for _ in 0..2_000 {
+            forward_changes(&mut handle, &patch, &[tweak], &mut resync);
+        }
+        assert!(resync, "des messages ont été perdus");
+        forward_changes(&mut handle, &patch, &[Change::Structure], &mut resync);
+        assert!(resync, "le patch n'a pas pu partir non plus");
+
+        // Le moteur redémarre et vide sa file ; l'image suivante renvoie le
+        // patch entier, sans nouvelle modification.
+        engine.process(&mut block);
+        assert!(block.iter().all(|&x| x == 0.0), "aucun graphe encore");
+        forward_changes(&mut handle, &patch, &[], &mut resync);
+        assert!(!resync);
+        engine.process(&mut block);
+        engine.process(&mut block);
+        assert!(block.iter().any(|&x| x != 0.0));
     }
 
     #[test]

@@ -63,16 +63,21 @@ sensation de l'éditeur avant d'investir dans le reste.
 
 ### Étape 4 : éditeur de nœuds (`ear-ui`)
 
-- [ ] Ajout, suppression et déplacement de modules
-- [ ] Câblage à la souris, avec refus des connexions invalides
-- [ ] Potentiomètres sur chaque module, liés aux paramètres
-- [ ] Annuler / refaire (historique de patchs ou de commandes)
-- [ ] Sauvegarde et chargement de presets
+- [x] Ajout, suppression et déplacement de modules
+- [x] Câblage à la souris, avec refus des connexions invalides
+- [x] Potentiomètres sur chaque module, liés aux paramètres
+- [x] Annuler / refaire (historique de patchs ou de commandes)
+- [x] Sauvegarde et chargement de presets
 
 **Critère de fin du jalon 1** : dans un DAW, un musicien crée un son simple
 (oscillateur → filtre → VCA piloté par une enveloppe), le joue au clavier MIDI,
 modifie le câblage pendant la lecture sans coupure, et retrouve son patch en
 rouvrant le projet.
+
+État : les étapes 0 à 4 sont codées et couvertes par des tests automatiques
+(moteur, remplacement à chaud, persistance, logique de l'éditeur). Le critère
+ci-dessus reste à valider à la main dans un DAW, de même que l'ergonomie de
+l'éditeur à l'écran.
 
 ## Jalon 2 : instrument utilisable
 

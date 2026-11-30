@@ -16,7 +16,9 @@ crate-type = ["cdylib", "lib"]
 ear-engine.workspace = true
 ear-patch.workspace = true
 ear-ui.workspace = true
+dirs = "6"
 nih_plug = { workspace = true, features = ["standalone"] }
+nih_plug_egui.workspace = true
 parking_lot.workspace = true
 
 [dev-dependencies]

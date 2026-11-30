@@ -1,9 +1,224 @@
 //! Éditeur de nœuds : lit et modifie un patch, sans connaître le moteur.
+//!
+//! [`PatchEditor::show`] dessine l'éditeur et applique les gestes de
+//! l'utilisateur au [`Patch`]. Il renvoie la liste des [`Change`] à
+//! répercuter sur le moteur audio.
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn socle() {
-        assert_eq!(env!("CARGO_PKG_NAME"), "ear-ui");
+mod history;
+mod knob;
+mod presets;
+mod viewer;
+
+use std::path::PathBuf;
+
+use ear_patch::{NodeId, Patch};
+use egui::{Key, KeyboardShortcut, Modifiers, Ui};
+use egui_snarl::Snarl;
+use egui_snarl::ui::{PinPlacement, SnarlStyle};
+
+pub use history::History;
+pub use presets::{PresetError, PresetStore};
+use viewer::{Viewer, build_snarl};
+
+/// Modification du patch à répercuter sur le moteur.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum Change {
+    /// Les nœuds ou les câbles ont changé : le patch doit être recompilé.
+    Structure,
+    /// Un paramètre a changé ; `param` est son rang dans
+    /// [`ear_patch::ModuleKind::params`].
+    Param {
+        node: NodeId,
+        param: usize,
+        value: f32,
+    },
+}
+
+const UNDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Z);
+const REDO: KeyboardShortcut =
+    KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::Z);
+
+/// État de l'éditeur de nœuds.
+pub struct PatchEditor {
+    /// Vue egui-snarl ; chaque nœud porte l'identifiant du nœud du patch.
+    snarl: Snarl<NodeId>,
+    /// Le patch tel que l'éditeur l'a laissé à la fin de la dernière image.
+    mirror: Patch,
+    history: History,
+    presets: PresetStore,
+    preset_name: String,
+    status: Option<String>,
+}
+
+impl PatchEditor {
+    /// Crée un éditeur pour `patch`. Les presets sont lus et écrits dans
+    /// `presets_dir`.
+    pub fn new(patch: &Patch, presets_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            snarl: build_snarl(patch),
+            mirror: patch.clone(),
+            history: History::new(patch),
+            presets: PresetStore::new(presets_dir),
+            preset_name: String::new(),
+            status: None,
+        }
+    }
+
+    /// Remplace tout le patch (annulation, chargement de preset).
+    fn replace(&mut self, patch: &mut Patch, new: Patch, changes: &mut Vec<Change>) {
+        *patch = new;
+        self.snarl = build_snarl(patch);
+        changes.push(Change::Structure);
+    }
+
+    pub fn undo(&mut self, patch: &mut Patch) -> Vec<Change> {
+        let mut changes = Vec::new();
+        // Un geste en cours devient d'abord une étape, pour pouvoir y revenir.
+        self.history.commit(patch);
+        if let Some(previous) = self.history.undo().cloned() {
+            self.replace(patch, previous, &mut changes);
+        }
+        self.mirror = patch.clone();
+        changes
+    }
+
+    pub fn redo(&mut self, patch: &mut Patch) -> Vec<Change> {
+        let mut changes = Vec::new();
+        if !self.history.commit(patch)
+            && let Some(next) = self.history.redo().cloned()
+        {
+            self.replace(patch, next, &mut changes);
+        }
+        self.mirror = patch.clone();
+        changes
+    }
+
+    pub fn save_preset(&mut self, name: &str, patch: &Patch) -> Result<(), PresetError> {
+        self.presets.save(name, patch)
+    }
+
+    /// Charge un preset à la place du patch ; l'opération est annulable.
+    pub fn load_preset(
+        &mut self,
+        name: &str,
+        patch: &mut Patch,
+    ) -> Result<Vec<Change>, PresetError> {
+        let loaded = self.presets.load(name)?;
+        let mut changes = Vec::new();
+        self.history.commit(patch);
+        self.replace(patch, loaded, &mut changes);
+        self.history.commit(patch);
+        self.mirror = patch.clone();
+        Ok(changes)
+    }
+
+    fn toolbar(&mut self, ui: &mut Ui, patch: &mut Patch, changes: &mut Vec<Change>) {
+        ui.horizontal(|ui| {
+            let undo = ui.add_enabled(self.history.can_undo(), egui::Button::new("Annuler"));
+            if undo.clicked() {
+                changes.extend(self.undo(patch));
+            }
+            let redo = ui.add_enabled(self.history.can_redo(), egui::Button::new("Rétablir"));
+            if redo.clicked() {
+                changes.extend(self.redo(patch));
+            }
+            ui.separator();
+
+            ui.menu_button("Presets", |ui| {
+                let names = self.presets.list();
+                if names.is_empty() {
+                    ui.weak("Aucun preset enregistré");
+                }
+                for name in names {
+                    if ui.button(&name).clicked() {
+                        match self.load_preset(&name, patch) {
+                            Ok(loaded) => {
+                                changes.extend(loaded);
+                                self.status = Some(format!("Preset « {name} » chargé."));
+                                self.preset_name = name;
+                            }
+                            Err(error) => {
+                                self.status = Some(format!("Chargement impossible : {error}."))
+                            }
+                        }
+                        ui.close_menu();
+                    }
+                }
+            })
+            .response
+            .on_hover_text(format!("Dossier : {}", self.presets.dir().display()));
+            ui.add(
+                egui::TextEdit::singleline(&mut self.preset_name)
+                    .hint_text("Nom du preset")
+                    .desired_width(160.0),
+            );
+            if ui.button("Enregistrer").clicked() {
+                let name = self.preset_name.trim().to_owned();
+                self.status = Some(match self.save_preset(&name, patch) {
+                    Ok(()) => format!("Preset « {name} » enregistré."),
+                    Err(error) => format!("Enregistrement impossible : {error}."),
+                });
+            }
+            ui.separator();
+            match &self.status {
+                Some(status) => ui.label(status),
+                None => ui.weak("Clic droit sur le fond : ajouter un module."),
+            };
+        });
+    }
+
+    /// Dessine l'éditeur et applique les gestes de l'utilisateur à `patch`.
+    pub fn show(&mut self, ui: &mut Ui, patch: &mut Patch) -> Vec<Change> {
+        let mut changes = Vec::new();
+        // Le patch a changé sans nous (l'hôte a restauré un état) : la vue
+        // est reconstruite.
+        if *patch != self.mirror {
+            self.snarl = build_snarl(patch);
+        }
+
+        let typing = ui.ctx().wants_keyboard_input();
+        if !typing && ui.input_mut(|i| i.consume_shortcut(&REDO)) {
+            changes.extend(self.redo(patch));
+        } else if !typing && ui.input_mut(|i| i.consume_shortcut(&UNDO)) {
+            changes.extend(self.undo(patch));
+        }
+        self.toolbar(ui, patch, &mut changes);
+        ui.separator();
+
+        let mut removal = None;
+        let mut viewer = Viewer {
+            patch,
+            changes: &mut changes,
+            status: &mut self.status,
+            removal: &mut removal,
+        };
+        let style = SnarlStyle {
+            collapsible: Some(false),
+            pin_placement: Some(PinPlacement::Edge),
+            ..SnarlStyle::new()
+        };
+        self.snarl.show(&mut viewer, &style, "ear-patch", ui);
+        viewer.apply_removal(&mut self.snarl);
+
+        // Les déplacements de modules font partie du patch.
+        for (position, &node) in self.snarl.nodes_pos() {
+            let position = [position.x, position.y];
+            if patch.node(node).is_some_and(|n| n.position != position) {
+                let _ = patch.set_position(node, position);
+            }
+        }
+
+        // Un geste (glisser un potentiomètre, déplacer un module) ne devient
+        // une étape de l'historique qu'une fois le bouton relâché.
+        if !ui.input(|i| i.pointer.any_down()) {
+            self.history.commit(patch);
+        }
+        if *patch != self.mirror {
+            self.mirror = patch.clone();
+        }
+        changes
     }
 }
+
+#[cfg(test)]
+mod tests;
