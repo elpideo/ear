@@ -1,0 +1,15 @@
+[package]
+name = "ear-ui"
+description = "Éditeur de nœuds d'Ear"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+ear-patch.workspace = true
+
+[lints]
+workspace = true

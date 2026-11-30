@@ -62,3 +62,11 @@ Le **graphe sérialisé est la seule source de vérité**. Le moteur audio ne
 connaît que lui ; l'interface ne fait que le lire et le modifier. Cela donne
 les presets et le versionnement, et laisse la porte ouverte à un mode script
 pour utilisateurs avancés, sans réarchitecture.
+
+## Licence
+
+**Décision : GPLv3 (ou ultérieure).**
+
+Les liaisons VST3 utilisées par `nih-plug` imposent la GPLv3 aux binaires
+VST3. Adopter cette licence pour tout le projet permet de distribuer les
+formats CLAP et VST3 sans restriction.

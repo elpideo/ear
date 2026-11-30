@@ -1,0 +1,15 @@
+[package]
+name = "ear-engine"
+description = "Moteur audio d'Ear : compilation du patch, DSP, temps réel"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+ear-patch.workspace = true
+
+[lints]
+workspace = true

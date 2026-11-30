@@ -1,0 +1,17 @@
+[package]
+name = "ear-plugin"
+description = "Enveloppe plugin d'Ear : CLAP, VST3, autonome"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+ear-engine.workspace = true
+ear-patch.workspace = true
+ear-ui.workspace = true
+
+[lints]
+workspace = true

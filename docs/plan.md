@@ -32,9 +32,9 @@ sensation de l'éditeur avant d'investir dans le reste.
 
 ### Étape 0 : socle du projet
 
-- [ ] Workspace Cargo avec les quatre crates
-- [ ] CI (build, `cargo test`, `clippy`, `rustfmt`) sur Linux, macOS, Windows
-- [ ] Choix de la licence (voir « Points à trancher »)
+- [x] Workspace Cargo avec les quatre crates
+- [x] CI (build, `cargo test`, `clippy`, `rustfmt`) sur Linux, macOS, Windows
+- [x] Choix de la licence : GPLv3 (voir « Points à trancher »)
 
 ### Étape 1 : modèle de patch (`ear-patch`)
 
@@ -91,10 +91,6 @@ rouvrant le projet.
 
 ## Points à trancher
 
-- **Licence** : les liaisons VST3 utilisées par `nih-plug` imposent la GPLv3
-  pour les binaires VST3. Une licence propriétaire ou permissive impliquerait
-  de ne distribuer que le format CLAP, ou de changer de liaison VST3.
-  À vérifier avant de publier quoi que ce soit.
 - **Modèle de polyphonie** : un graphe par voix (simple, coûteux) ou des
   nœuds polyphoniques (efficace, plus complexe). À décider avant le jalon 2.
 - **Granularité des modules** : modules de haut niveau façon Eurorack, ou

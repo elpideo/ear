@@ -1,0 +1,22 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/elpideo/ear"
+publish = false
+
+[workspace.dependencies]
+ear-patch = { path = "crates/ear-patch" }
+ear-engine = { path = "crates/ear-engine" }
+ear-ui = { path = "crates/ear-ui" }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
