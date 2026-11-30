@@ -8,10 +8,19 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[lib]
+# `cdylib` pour les plugins CLAP et VST3, `lib` pour la version autonome.
+crate-type = ["cdylib", "lib"]
+
 [dependencies]
 ear-engine.workspace = true
 ear-patch.workspace = true
 ear-ui.workspace = true
+nih_plug = { workspace = true, features = ["standalone"] }
+parking_lot.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
 
 [lints]
 workspace = true

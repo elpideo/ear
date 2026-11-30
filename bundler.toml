@@ -1,0 +1,4 @@
+# Métadonnées pour `cargo xtask bundle`.
+
+[ear-plugin]
+name = "Ear"
