@@ -1,0 +1,97 @@
+//! Le thread audio ne doit jamais allouer ni libérer de mémoire.
+
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use ear_engine::{compile, engine};
+use ear_patch::{ModuleKind, Patch};
+
+/// Allocateur qui compte les opérations faites par un thread sous surveillance.
+struct Counting;
+
+static OPERATIONS: AtomicUsize = AtomicUsize::new(0);
+
+thread_local! {
+    static WATCHED: Cell<bool> = const { Cell::new(false) };
+}
+
+fn count() {
+    if WATCHED.try_with(Cell::get).unwrap_or(false) {
+        OPERATIONS.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        count();
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        count();
+        unsafe { System.dealloc(ptr, layout) }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        count();
+        unsafe { System.realloc(ptr, layout, new_size) }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: Counting = Counting;
+
+#[test]
+fn audio_thread_never_allocates() {
+    let mut patch = Patch::default_synth();
+    let (mut handle, mut engine) = engine(48_000.0);
+    engine.install(compile(&patch).unwrap());
+
+    // Tout ce que fait l'interface est préparé avant : deux remplacements de
+    // graphe et des changements de paramètres attendent dans la file.
+    let filter = patch.nodes()[1].id;
+    let lfo = patch.add_node(ModuleKind::Lfo, [0.0, 0.0]);
+    patch
+        .connect(
+            ear_patch::PortRef::new(lfo, "out"),
+            ear_patch::PortRef::new(filter, "cutoff"),
+        )
+        .unwrap();
+    handle.set_patch(&patch).unwrap();
+    handle.set_param(filter, 0, 500.0).unwrap();
+    patch.remove_node(filter).unwrap();
+    handle.set_patch(&patch).unwrap();
+    handle.set_param(lfo, 1, 5.0).unwrap();
+    let mut buffer = vec![0.0f32; 512];
+
+    // Vérifie que le compteur fonctionne.
+    WATCHED.set(true);
+    drop(Box::new(1u8));
+    WATCHED.set(false);
+    assert_eq!(OPERATIONS.swap(0, Ordering::Relaxed), 2);
+
+    WATCHED.set(true);
+    engine.note_on(60);
+    for block in 0..200 {
+        if block == 50 {
+            engine.note_on(64);
+        }
+        if block == 100 {
+            engine.note_off(64);
+            engine.note_off(60);
+        }
+        engine.process(&mut buffer);
+    }
+    engine.reset();
+    engine.set_sample_rate(44_100.0);
+    engine.process(&mut buffer);
+    WATCHED.set(false);
+
+    assert_eq!(OPERATIONS.load(Ordering::Relaxed), 0);
+    // Les deux graphes remplacés ont été rendus, pas libérés par le moteur.
+    WATCHED.set(true);
+    handle.collect_garbage();
+    WATCHED.set(false);
+    assert!(OPERATIONS.load(Ordering::Relaxed) >= 2);
+}

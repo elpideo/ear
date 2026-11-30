@@ -9,6 +9,8 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+hound = "3.5"
+rtrb = "0.3"
 ear-patch.workspace = true
 
 [lints]

@@ -48,13 +48,21 @@ comme un nœud du graphe.
 | Couche | Choix | Raison |
 |---|---|---|
 | Plugin et audio | `nih-plug` | Référence en Rust : CLAP, VST3 et autonome |
-| DSP | `fundsp` au début, nœuds maison ensuite | Avancer vite, optimiser ce qui compte |
+| DSP | Nœuds maison (révisé à l'étape 2, voir plus bas) | État explicite, aucune allocation |
 | Interface | `egui` + `egui-snarl` | Itération rapide sur l'éditeur de nœuds, intégré à `nih-plug` |
 | Format de patch | Graphe sérialisé avec `serde` | Presets, annuler/refaire, partage |
 
 Compromis connu : `egui` a un rendu « outil » plutôt qu'« instrument ».
 `Vizia` donne un meilleur fini mais n'a pas d'éditeur de nœuds prêt à l'emploi.
 L'architecture doit permettre d'en changer plus tard.
+
+Révision à l'étape 2 du jalon 1 : `fundsp` était prévu pour démarrer, mais
+les six premiers modules sont écrits à la main. Le remplacement du graphe à
+chaud demande de recopier l'état de chaque nœud (phase, mémoire du filtre,
+niveau d'enveloppe) de l'ancien graphe vers le nouveau, et le thread audio ne
+doit jamais allouer : deux garanties simples à tenir avec un état explicite,
+difficiles avec les nœuds opaques de `fundsp`. `fundsp` reste une option pour
+des modules plus lourds (réverbe, par exemple).
 
 ## Principe d'architecture
 

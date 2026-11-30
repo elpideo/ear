@@ -1,11 +1,21 @@
 //! Compilation du patch en graphe exécutable, DSP, temps réel.
 //!
 //! Règle absolue dans le thread audio : ni allocation, ni verrou, ni E/S.
+//!
+//! 1. [`compile`] transforme un [`ear_patch::Patch`] en [`CompiledGraph`],
+//!    hors du thread audio.
+//! 2. [`EngineHandle::set_patch`] le transmet à l'[`Engine`] par une file
+//!    sans verrou. Le moteur reprend l'état des nœuds conservés, fond
+//!    l'ancien graphe vers le nouveau, puis rend l'ancien pour qu'il soit
+//!    libéré hors du thread audio.
+//! 3. [`EngineHandle::set_param`] change un paramètre sans recompiler.
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn socle() {
-        assert_eq!(env!("CARGO_PKG_NAME"), "ear-engine");
-    }
-}
+mod dsp;
+mod engine;
+mod graph;
+mod render;
+
+pub use dsp::MAX_BLOCK;
+pub use engine::{Engine, EngineError, EngineHandle, engine};
+pub use graph::{CompiledGraph, compile};
+pub use render::{NoteEvent, RenderError, render, render_to_wav, write_wav};

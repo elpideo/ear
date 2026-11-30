@@ -45,11 +45,11 @@ sensation de l'éditeur avant d'investir dans le reste.
 
 ### Étape 2 : moteur audio (`ear-engine`)
 
-- [ ] Compilation `Patch` → graphe exécutable
-- [ ] Six modules : oscillateur, filtre, enveloppe ADSR, LFO, VCA, sortie
-- [ ] Remplacement du graphe à chaud, sans clic audible
-- [ ] Rendu hors ligne vers un fichier WAV pour les tests
-- [ ] Tests : rendu déterministe d'un patch de référence, absence
+- [x] Compilation `Patch` → graphe exécutable
+- [x] Six modules : oscillateur, filtre, enveloppe ADSR, LFO, VCA, sortie
+- [x] Remplacement du graphe à chaud, sans clic audible
+- [x] Rendu hors ligne vers un fichier WAV pour les tests
+- [x] Tests : rendu déterministe d'un patch de référence, absence
       d'allocation dans le thread audio
 
 ### Étape 3 : enveloppe plugin (`ear-plugin`)

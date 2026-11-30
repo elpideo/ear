@@ -1,0 +1,157 @@
+//! Remplacement du graphe et changement de paramètres pendant la lecture.
+
+use ear_engine::{Engine, EngineHandle, compile, engine};
+use ear_patch::{ModuleKind, NodeId, Patch, PortRef};
+
+const SR: f32 = 48_000.0;
+const BLOCK: usize = 256;
+
+/// Oscillateur sinus → sortie.
+fn sine_patch() -> (Patch, NodeId, NodeId) {
+    let mut patch = Patch::new();
+    let osc = patch.add_node(ModuleKind::Oscillator, [0.0, 0.0]);
+    let out = patch.add_node(ModuleKind::Output, [0.0, 0.0]);
+    patch.set_param(osc, "waveform", 0.0).unwrap();
+    patch
+        .connect(PortRef::new(osc, "out"), PortRef::new(out, "in"))
+        .unwrap();
+    (patch, osc, out)
+}
+
+fn playing(patch: &Patch) -> (EngineHandle, Engine) {
+    let (handle, mut engine) = engine(SR);
+    engine.install(compile(patch).unwrap());
+    engine.note_on(69);
+    (handle, engine)
+}
+
+fn run(engine: &mut Engine, blocks: usize) -> Vec<f32> {
+    let mut samples = vec![0.0; blocks * BLOCK];
+    for block in samples.chunks_mut(BLOCK) {
+        engine.process(block);
+    }
+    samples
+}
+
+fn largest_step(samples: &[f32]) -> f32 {
+    samples
+        .windows(2)
+        .fold(0.0, |m, w| m.max((w[1] - w[0]).abs()))
+}
+
+/// Plus grand écart entre deux échantillons d'un sinus de 440 Hz
+/// d'amplitude 0,5 : au-delà, il y a une rupture dans le signal.
+const SINE_STEP: f32 = 0.5 * std::f32::consts::TAU * 440.0 / SR;
+
+#[test]
+fn swapping_in_the_same_patch_is_inaudible() {
+    let (patch, ..) = sine_patch();
+    let (_, mut reference) = playing(&patch);
+    let expected = run(&mut reference, 20);
+
+    let (mut handle, mut engine) = playing(&patch);
+    let mut actual = run(&mut engine, 5);
+    handle.set_patch(&patch).unwrap();
+    actual.extend(run(&mut engine, 15));
+
+    for (a, b) in actual.iter().zip(&expected) {
+        assert!((a - b).abs() < 1e-5, "{a} != {b}");
+    }
+}
+
+#[test]
+fn rewiring_while_playing_does_not_click() {
+    let (mut patch, osc, out) = sine_patch();
+    let (mut handle, mut engine) = playing(&patch);
+    let mut samples = run(&mut engine, 5);
+
+    // Insère un filtre entre l'oscillateur et la sortie.
+    let filter = patch.add_node(ModuleKind::Filter, [0.0, 0.0]);
+    patch.disconnect(&PortRef::new(osc, "out"), &PortRef::new(out, "in"));
+    patch
+        .connect(PortRef::new(osc, "out"), PortRef::new(filter, "in"))
+        .unwrap();
+    patch
+        .connect(PortRef::new(filter, "out"), PortRef::new(out, "in"))
+        .unwrap();
+    handle.set_patch(&patch).unwrap();
+    samples.extend(run(&mut engine, 10));
+
+    // Débranche tout : le son s'éteint en fondu.
+    patch.remove_node(filter).unwrap();
+    handle.set_patch(&patch).unwrap();
+    samples.extend(run(&mut engine, 10));
+
+    assert!(
+        largest_step(&samples) < 1.5 * SINE_STEP,
+        "{}",
+        largest_step(&samples)
+    );
+    let tail = &samples[samples.len() - BLOCK..];
+    assert!(tail.iter().all(|&x| x == 0.0), "le son doit s'être éteint");
+    // Sans fondu, la coupure aurait produit un saut bien plus grand.
+    assert!(samples.iter().any(|x| x.abs() > 0.4));
+}
+
+#[test]
+fn consecutive_swaps_all_end_up_applied() {
+    let (mut patch, _, out) = sine_patch();
+    let (mut handle, mut engine) = playing(&patch);
+    run(&mut engine, 2);
+    // Trois remplacements d'affilée, sans laisser le temps aux fondus.
+    for volume in [0.4, 0.3, 0.0] {
+        patch.set_param(out, "volume", volume).unwrap();
+        handle.set_patch(&patch).unwrap();
+    }
+    let samples = run(&mut engine, 40);
+    assert!(largest_step(&samples) < 1.5 * SINE_STEP);
+    assert!(
+        samples[samples.len() - BLOCK..]
+            .iter()
+            .all(|x| x.abs() < 1e-4)
+    );
+    // Les anciens graphes reviennent pour être libérés hors du moteur.
+    handle.collect_garbage();
+}
+
+#[test]
+fn parameters_change_without_recompiling() {
+    let (patch, osc, out) = sine_patch();
+    let (mut handle, mut engine) = playing(&patch);
+    let before = run(&mut engine, 10);
+    let crossings = |s: &[f32]| s.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count();
+
+    let tune = ModuleKind::Oscillator.param_index("tune").unwrap();
+    handle.set_param(osc, tune, 12.0).unwrap();
+    run(&mut engine, 10);
+    let octave_up = run(&mut engine, 10);
+    assert!(crossings(&octave_up) > crossings(&before) * 2 - 3);
+
+    let volume = ModuleKind::Output.param_index("volume").unwrap();
+    handle.set_param(out, volume, 0.0).unwrap();
+    let fading = run(&mut engine, 20);
+    assert!(largest_step(&fading) < 3.0 * SINE_STEP);
+    assert!(
+        fading[fading.len() - BLOCK..]
+            .iter()
+            .all(|x| x.abs() < 1e-4)
+    );
+}
+
+#[test]
+fn last_note_has_priority_and_releasing_it_returns_to_the_previous_one() {
+    let (patch, ..) = sine_patch();
+    let (_, mut engine) = playing(&patch);
+    let crossings = |engine: &mut Engine| {
+        run(engine, 4);
+        let s = run(engine, 188);
+        s.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count() as f32
+    };
+    let a4 = crossings(&mut engine);
+    engine.note_on(81);
+    let a5 = crossings(&mut engine);
+    engine.note_off(81);
+    let back = crossings(&mut engine);
+    assert!((a5 / a4 - 2.0).abs() < 0.02);
+    assert!((back / a4 - 1.0).abs() < 0.02);
+}
