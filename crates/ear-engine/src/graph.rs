@@ -4,6 +4,7 @@ use ear_patch::{KEYBOARD_VOICES, ModuleKind, NodeId, Patch, PatchError};
 
 use crate::dsp::{Context, MAX_BLOCK, MAX_INPUTS, MAX_OUTPUTS, Processor, Voice};
 use crate::engine::Transport;
+use crate::samples::SampleCache;
 
 /// Sortie d'un nœud, vue depuis une entrée qu'elle alimente.
 #[derive(Copy, Clone)]
@@ -51,7 +52,10 @@ pub struct CompiledGraph {
 /// Indique si un module peut exister en un exemplaire par voix. Les autres
 /// restent uniques et reçoivent la somme des voix.
 fn per_voice(kind: ModuleKind) -> bool {
-    !matches!(kind, ModuleKind::Output)
+    !matches!(
+        kind,
+        ModuleKind::Output | ModuleKind::Delay | ModuleKind::Reverb
+    )
 }
 
 /// Nombre de voix et mode legato demandés par les claviers du patch.
@@ -71,6 +75,12 @@ fn voice_settings(patch: &Patch) -> (usize, bool) {
 
 /// Compile un patch. À appeler hors du thread audio.
 pub fn compile(patch: &Patch) -> Result<CompiledGraph, PatchError> {
+    compile_with(patch, &mut SampleCache::default())
+}
+
+/// Compile un patch en prenant les échantillons dans `samples`, qui garde en
+/// mémoire les fichiers déjà lus. À appeler hors du thread audio.
+pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<CompiledGraph, PatchError> {
     let order = patch.topological_order()?;
     let rank = |id: NodeId| order.iter().position(|&n| n == id);
     let (voices, legato) = voice_settings(patch);
@@ -122,10 +132,12 @@ pub fn compile(patch: &Patch) -> Result<CompiledGraph, PatchError> {
         if node.kind == ModuleKind::Output {
             outputs.push(buffer_total);
         }
+        // Un fichier illisible donne un échantillonneur muet, pas une erreur.
+        let sample = node.sample.as_deref().and_then(|path| samples.get(path));
         nodes.push(GraphNode {
             id,
             processors: (0..node_voices)
-                .map(|_| Processor::new(node.kind, node.param_values()))
+                .map(|voice| Processor::new(node.kind, node.param_values(), voice, sample.clone()))
                 .collect(),
             inputs,
             first_buffer: buffer_total,

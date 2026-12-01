@@ -151,6 +151,15 @@ pub enum ModuleKind {
     Lfo,
     Vca,
     Output,
+    Noise,
+    /// Lecteur d'échantillon (fichier WAV), déclenché par un gate.
+    Sampler,
+    Delay,
+    Reverb,
+    Distortion,
+    Mixer,
+    /// Opérations entre deux signaux, avec gain et décalage.
+    Math,
 }
 
 use Scale::{Linear, Logarithmic};
@@ -227,15 +236,70 @@ const OUTPUT_PARAMS: &[Param] = &[Param::continuous(
     "volume", "Volume", 0.0, 1.0, 0.5, "", Linear,
 )];
 
+const SAMPLER_INPUTS: &[Port] = &[
+    port("gate", "Gate", Control),
+    port("pitch", "Hauteur", Control),
+];
+const MIXER_INPUTS: &[Port] = &[
+    port("in1", "Entrée 1", Audio),
+    port("in2", "Entrée 2", Audio),
+    port("in3", "Entrée 3", Audio),
+    port("in4", "Entrée 4", Audio),
+];
+/// Les entrées de contrôle acceptent aussi l'audio : le module sert aux deux.
+const MATH_INPUTS: &[Port] = &[port("a", "A", Control), port("b", "B", Control)];
+
+const NOISE_PARAMS: &[Param] = &[Param::continuous(
+    "level", "Niveau", 0.0, 1.0, 1.0, "", Linear,
+)];
+const SAMPLER_PARAMS: &[Param] = &[
+    Param::continuous("level", "Niveau", 0.0, 1.0, 1.0, "", Linear),
+    Param::choice("loop", "Boucle", &["Non", "Oui"], 0),
+];
+const DELAY_PARAMS: &[Param] = &[
+    Param::continuous("time", "Temps", 0.01, 2.0, 0.3, "s", Logarithmic),
+    Param::continuous("feedback", "Répétitions", 0.0, 0.95, 0.4, "", Linear),
+    Param::continuous("mix", "Dosage", 0.0, 1.0, 0.35, "", Linear),
+];
+const REVERB_PARAMS: &[Param] = &[
+    Param::continuous("size", "Taille", 0.0, 1.0, 0.6, "", Linear),
+    Param::continuous("damping", "Amorti", 0.0, 1.0, 0.4, "", Linear),
+    Param::continuous("mix", "Dosage", 0.0, 1.0, 0.3, "", Linear),
+];
+const DISTORTION_PARAMS: &[Param] = &[
+    Param::continuous("drive", "Gain", 1.0, 50.0, 4.0, "", Logarithmic),
+    Param::continuous("level", "Niveau", 0.0, 1.0, 0.7, "", Linear),
+];
+const MIXER_PARAMS: &[Param] = &[
+    Param::continuous("level1", "Niveau 1", 0.0, 1.0, 1.0, "", Linear),
+    Param::continuous("level2", "Niveau 2", 0.0, 1.0, 1.0, "", Linear),
+    Param::continuous("level3", "Niveau 3", 0.0, 1.0, 1.0, "", Linear),
+    Param::continuous("level4", "Niveau 4", 0.0, 1.0, 1.0, "", Linear),
+];
+/// Opérations du module « Maths », dans l'ordre des valeurs du paramètre.
+pub const MATH_OPERATIONS: &[&str] = &["A + B", "A − B", "A × B", "Minimum", "Maximum"];
+const MATH_PARAMS: &[Param] = &[
+    Param::choice("op", "Opération", MATH_OPERATIONS, 0),
+    Param::continuous("scale", "Gain", -4.0, 4.0, 1.0, "", Linear),
+    Param::continuous("offset", "Décalage", -1.0, 1.0, 0.0, "", Linear),
+];
+
 impl ModuleKind {
     /// Tous les modules, dans l'ordre du menu d'ajout.
-    pub const ALL: [ModuleKind; 7] = [
+    pub const ALL: [ModuleKind; 14] = [
         ModuleKind::Keyboard,
         ModuleKind::Oscillator,
+        ModuleKind::Noise,
+        ModuleKind::Sampler,
         ModuleKind::Filter,
         ModuleKind::Envelope,
         ModuleKind::Lfo,
         ModuleKind::Vca,
+        ModuleKind::Mixer,
+        ModuleKind::Math,
+        ModuleKind::Distortion,
+        ModuleKind::Delay,
+        ModuleKind::Reverb,
         ModuleKind::Output,
     ];
 
@@ -249,6 +313,13 @@ impl ModuleKind {
             ModuleKind::Lfo => "LFO",
             ModuleKind::Vca => "VCA",
             ModuleKind::Output => "Sortie",
+            ModuleKind::Noise => "Bruit",
+            ModuleKind::Sampler => "Échantillonneur",
+            ModuleKind::Delay => "Délai",
+            ModuleKind::Reverb => "Réverbe",
+            ModuleKind::Distortion => "Distorsion",
+            ModuleKind::Mixer => "Mixeur",
+            ModuleKind::Math => "Maths",
         }
     }
 
@@ -256,7 +327,11 @@ impl ModuleKind {
         match self {
             ModuleKind::Oscillator => OSCILLATOR_INPUTS,
             ModuleKind::Filter => FILTER_INPUTS,
-            ModuleKind::Keyboard | ModuleKind::Lfo => &[],
+            ModuleKind::Keyboard | ModuleKind::Lfo | ModuleKind::Noise => &[],
+            ModuleKind::Sampler => SAMPLER_INPUTS,
+            ModuleKind::Delay | ModuleKind::Reverb | ModuleKind::Distortion => OUTPUT_INPUTS,
+            ModuleKind::Mixer => MIXER_INPUTS,
+            ModuleKind::Math => MATH_INPUTS,
             ModuleKind::Envelope => ENVELOPE_INPUTS,
             ModuleKind::Vca => VCA_INPUTS,
             ModuleKind::Output => OUTPUT_INPUTS,
@@ -266,7 +341,16 @@ impl ModuleKind {
     pub fn outputs(self) -> &'static [Port] {
         match self {
             ModuleKind::Keyboard => KEYBOARD_OUTPUTS,
-            ModuleKind::Oscillator | ModuleKind::Filter | ModuleKind::Vca => AUDIO_OUTPUT,
+            ModuleKind::Oscillator
+            | ModuleKind::Filter
+            | ModuleKind::Vca
+            | ModuleKind::Noise
+            | ModuleKind::Sampler
+            | ModuleKind::Delay
+            | ModuleKind::Reverb
+            | ModuleKind::Distortion
+            | ModuleKind::Mixer
+            | ModuleKind::Math => AUDIO_OUTPUT,
             ModuleKind::Envelope | ModuleKind::Lfo => CONTROL_OUTPUT,
             ModuleKind::Output => &[],
         }
@@ -281,6 +365,13 @@ impl ModuleKind {
             ModuleKind::Lfo => LFO_PARAMS,
             ModuleKind::Vca => VCA_PARAMS,
             ModuleKind::Output => OUTPUT_PARAMS,
+            ModuleKind::Noise => NOISE_PARAMS,
+            ModuleKind::Sampler => SAMPLER_PARAMS,
+            ModuleKind::Delay => DELAY_PARAMS,
+            ModuleKind::Reverb => REVERB_PARAMS,
+            ModuleKind::Distortion => DISTORTION_PARAMS,
+            ModuleKind::Mixer => MIXER_PARAMS,
+            ModuleKind::Math => MATH_PARAMS,
         }
     }
 

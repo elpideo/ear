@@ -12,8 +12,8 @@ use serde::{Deserialize, Serialize};
 
 pub use error::PatchError;
 pub use module::{
-    KEYBOARD_OCTAVE_CENTER, KEYBOARD_OCTAVES, KEYBOARD_VOICES, MAX_VOICES, ModuleKind, Param, Port,
-    Scale, SignalKind, WAVEFORMS,
+    KEYBOARD_OCTAVE_CENTER, KEYBOARD_OCTAVES, KEYBOARD_VOICES, MATH_OPERATIONS, MAX_VOICES,
+    ModuleKind, Param, Port, Scale, SignalKind, WAVEFORMS,
 };
 
 /// Version courante du format de patch sérialisé.
@@ -21,7 +21,8 @@ pub use module::{
 /// - 1 : les notes MIDI pilotaient implicitement tous les oscillateurs et
 ///   toutes les enveloppes.
 /// - 2 : les notes passent par un module « Clavier », câblé explicitement.
-pub const FORMAT_VERSION: u32 = 2;
+/// - 3 : nouveaux modules, polyphonie, fichier d'échantillon, macros.
+pub const FORMAT_VERSION: u32 = 3;
 
 /// Identifiant stable d'un nœud : jamais réutilisé au sein d'un patch.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -38,6 +39,9 @@ pub struct Node {
     /// Valeur de chaque paramètre, par identifiant.
     #[serde(default)]
     params: BTreeMap<String, f32>,
+    /// Chemin du fichier WAV d'un échantillonneur.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sample: Option<String>,
 }
 
 impl Node {
@@ -47,6 +51,7 @@ impl Node {
             kind,
             position,
             params: BTreeMap::new(),
+            sample: None,
         };
         node.fill_defaults();
         node
@@ -279,6 +284,13 @@ impl Patch {
         let value = node.kind.params()[index].clamp(value);
         node.params.insert(param.to_owned(), value);
         Ok(value)
+    }
+
+    /// Choisit le fichier d'un échantillonneur (`None` : aucun).
+    pub fn set_sample(&mut self, id: NodeId, path: Option<String>) -> Result<(), PatchError> {
+        let node = self.node_mut(id)?;
+        node.sample = path.filter(|p| !p.trim().is_empty());
+        Ok(())
     }
 
     /// Vérifie qu'un câble relie deux ports existants et compatibles.

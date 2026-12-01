@@ -163,3 +163,86 @@ fn one_voice_of_a_polyphonic_patch_sounds_like_the_monophonic_patch() {
         assert!((a - b).abs() < 1e-5, "{a} != {b}");
     }
 }
+
+/// Un patch qui passe par tous les modules.
+fn everything_patch(sample: &str) -> Patch {
+    let mut patch = Patch::new();
+    let mut add = |kind| patch.add_node(kind, [0.0, 0.0]);
+    let keyboard = add(ModuleKind::Keyboard);
+    let osc = add(ModuleKind::Oscillator);
+    let noise = add(ModuleKind::Noise);
+    let sampler = add(ModuleKind::Sampler);
+    let mixer = add(ModuleKind::Mixer);
+    let filter = add(ModuleKind::Filter);
+    let lfo = add(ModuleKind::Lfo);
+    let math = add(ModuleKind::Math);
+    let env = add(ModuleKind::Envelope);
+    let vca = add(ModuleKind::Vca);
+    let distortion = add(ModuleKind::Distortion);
+    let delay = add(ModuleKind::Delay);
+    let reverb = add(ModuleKind::Reverb);
+    let out = add(ModuleKind::Output);
+    for (from, from_port, to, to_port) in [
+        (keyboard, "pitch", osc, "pitch"),
+        (keyboard, "gate", env, "gate"),
+        (keyboard, "gate", sampler, "gate"),
+        (keyboard, "pitch", sampler, "pitch"),
+        (osc, "out", mixer, "in1"),
+        (noise, "out", mixer, "in2"),
+        (sampler, "out", mixer, "in3"),
+        (mixer, "out", filter, "in"),
+        (lfo, "out", math, "a"),
+        (env, "out", math, "b"),
+        (math, "out", filter, "cutoff"),
+        (filter, "out", vca, "in"),
+        (env, "out", vca, "cv"),
+        (vca, "out", distortion, "in"),
+        (distortion, "out", delay, "in"),
+        (delay, "out", reverb, "in"),
+        (reverb, "out", out, "in"),
+    ] {
+        patch
+            .connect(PortRef::new(from, from_port), PortRef::new(to, to_port))
+            .unwrap();
+    }
+    patch.set_param(keyboard, "voices", 2.0).unwrap();
+    patch.set_param(noise, "level", 0.1).unwrap();
+    patch.set_param(out, "volume", 0.2).unwrap();
+    patch.set_sample(sampler, Some(sample.to_owned())).unwrap();
+    patch
+}
+
+#[test]
+fn a_patch_using_every_module_renders_deterministically() {
+    let sample = std::env::temp_dir().join(format!("ear-kick-{}.wav", std::process::id()));
+    let click: Vec<f32> = (0..2_000).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
+    ear_engine::write_wav(&sample, &click, SR).unwrap();
+    let patch = everything_patch(sample.to_str().unwrap());
+    assert_eq!(patch.validate(), Ok(()));
+    assert_eq!(Patch::from_json(&patch.to_json()).unwrap(), patch);
+
+    let events = [
+        NoteEvent::on(0.05, 48),
+        NoteEvent::on(0.05, 55),
+        NoteEvent::off(0.4, 48),
+        NoteEvent::off(0.4, 55),
+    ];
+    let first = render(&patch, SR, 1.5, &events).unwrap();
+    let second = render(&patch, SR, 1.5, &events).unwrap();
+    std::fs::remove_file(&sample).unwrap();
+    assert!(first.iter().all(|x| x.is_finite()));
+    assert!(
+        first
+            .iter()
+            .zip(&second)
+            .all(|(a, b)| a.to_bits() == b.to_bits())
+    );
+    assert!(peak(seconds(&first, 0.1, 0.4)) > 0.02);
+    assert!(peak(&first) <= 1.0);
+    // Les échos et la réverbe prolongent le son après la relâche.
+    assert!(peak(seconds(&first, 1.2, 1.5)) > 1e-5);
+
+    // Sans le fichier, l'échantillonneur est muet mais le patch joue.
+    let without = render(&patch, SR, 0.3, &events).unwrap();
+    assert!(peak(&without) > 0.02);
+}

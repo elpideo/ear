@@ -6,7 +6,8 @@ use ear_patch::{MAX_VOICES, NodeId, Patch, PatchError};
 use rtrb::{Consumer, Producer, RingBuffer};
 
 use crate::dsp::{MAX_BLOCK, Voice};
-use crate::graph::{CompiledGraph, compile};
+use crate::graph::{CompiledGraph, compile_with};
+use crate::samples::SampleCache;
 
 /// Durée du fondu entre l'ancien et le nouveau graphe.
 const CROSSFADE_SECONDS: f32 = 0.02;
@@ -72,6 +73,7 @@ pub fn engine(sample_rate: f32) -> (EngineHandle, Engine) {
     let handle = EngineHandle {
         messages: message_tx,
         garbage: garbage_rx,
+        samples: SampleCache::default(),
     };
     let engine = Engine {
         sample_rate,
@@ -98,13 +100,17 @@ pub fn engine(sample_rate: f32) -> (EngineHandle, Engine) {
 pub struct EngineHandle {
     messages: Producer<Message>,
     garbage: Consumer<Box<CompiledGraph>>,
+    /// Fichiers d'échantillons déjà lus.
+    samples: SampleCache,
 }
 
 impl EngineHandle {
     /// Compile le patch et le transmet au moteur, qui l'adopte à chaud.
     pub fn set_patch(&mut self, patch: &Patch) -> Result<(), EngineError> {
         self.collect_garbage();
-        let graph = Box::new(compile(patch).map_err(EngineError::Patch)?);
+        self.samples.retain_used_by(patch);
+        let graph = compile_with(patch, &mut self.samples).map_err(EngineError::Patch)?;
+        let graph = Box::new(graph);
         self.messages
             .push(Message::Swap(graph))
             .map_err(|_| EngineError::QueueFull)
@@ -399,6 +405,7 @@ mod tests {
     use ear_patch::ModuleKind;
 
     use super::*;
+    use crate::graph::compile;
 
     /// Moteur dont le clavier est réglé sur `voices` voix (valeur du
     /// paramètre) et `legato`.

@@ -61,6 +61,35 @@ fn audio_thread_never_allocates() {
             ear_patch::PortRef::new(filter, "cutoff"),
         )
         .unwrap();
+    // Les effets à mémoire recopient leur état lors du remplacement.
+    let vca = patch.nodes()[2].id;
+    let out = patch.nodes()[3].id;
+    let mut previous = vca;
+    for kind in [
+        ModuleKind::Distortion,
+        ModuleKind::Delay,
+        ModuleKind::Reverb,
+        ModuleKind::Mixer,
+        ModuleKind::Math,
+    ] {
+        let node = patch.add_node(kind, [0.0, 0.0]);
+        let input = kind.inputs()[0].id;
+        patch
+            .connect(
+                ear_patch::PortRef::new(previous, "out"),
+                ear_patch::PortRef::new(node, input),
+            )
+            .unwrap();
+        previous = node;
+    }
+    let noise = patch.add_node(ModuleKind::Noise, [0.0, 0.0]);
+    patch
+        .connect(
+            ear_patch::PortRef::new(noise, "out"),
+            ear_patch::PortRef::new(out, "in"),
+        )
+        .unwrap();
+    handle.set_patch(&patch).unwrap();
     handle.set_patch(&patch).unwrap();
     handle.set_param(filter, 0, 500.0).unwrap();
     patch.remove_node(filter).unwrap();

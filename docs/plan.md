@@ -83,7 +83,7 @@ l'éditeur à l'écran.
 ## Jalon 2 : instrument utilisable
 
 - [x] Polyphonie (allocation de voix, mode mono / legato)
-- Modules supplémentaires : bruit, échantillonneur, délai, réverbe,
+- [x] Modules supplémentaires : bruit, échantillonneur, délai, réverbe,
   distorsion, mixeur, utilitaires mathématiques
 - Séquenceur à pas sous forme de nœud, synchronisé sur le tempo du DAW
 - Macros : exposer quelques paramètres au DAW pour l'automation

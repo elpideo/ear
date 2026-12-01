@@ -1,0 +1,121 @@
+//! Chargement des fichiers d'échantillons.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Arc;
+
+use ear_patch::{ModuleKind, Patch};
+
+pub use crate::effects::SampleData;
+
+/// Lit un fichier WAV et le ramène en mono.
+pub fn load_wav(path: &Path) -> Result<SampleData, hound::Error> {
+    let mut reader = hound::WavReader::open(path)?;
+    let spec = reader.spec();
+    let channels = usize::from(spec.channels.max(1));
+    let interleaved: Vec<f32> = match spec.sample_format {
+        hound::SampleFormat::Float => reader.samples::<f32>().collect::<Result<_, _>>()?,
+        hound::SampleFormat::Int => {
+            let scale = 1.0 / (1u64 << (spec.bits_per_sample.max(1) - 1)) as f32;
+            reader
+                .samples::<i32>()
+                .map(|sample| sample.map(|s| s as f32 * scale))
+                .collect::<Result<_, _>>()?
+        }
+    };
+    let samples = interleaved
+        .chunks(channels)
+        .map(|frame| frame.iter().sum::<f32>() / channels as f32)
+        .collect();
+    Ok(SampleData {
+        samples,
+        rate: spec.sample_rate as f32,
+    })
+}
+
+/// Échantillons déjà chargés, par chemin : un patch recompilé à chaque geste
+/// de l'éditeur ne relit pas ses fichiers.
+#[derive(Default)]
+pub struct SampleCache {
+    loaded: HashMap<String, Arc<SampleData>>,
+}
+
+impl SampleCache {
+    /// Renvoie l'échantillon du fichier `path`, ou `None` s'il est illisible.
+    pub fn get(&mut self, path: &str) -> Option<Arc<SampleData>> {
+        if let Some(data) = self.loaded.get(path) {
+            return Some(data.clone());
+        }
+        let data = Arc::new(load_wav(Path::new(path)).ok()?);
+        self.loaded.insert(path.to_owned(), data.clone());
+        Some(data)
+    }
+
+    /// Oublie les fichiers que le patch n'utilise plus.
+    pub fn retain_used_by(&mut self, patch: &Patch) {
+        self.loaded.retain(|path, _| {
+            patch
+                .nodes()
+                .iter()
+                .any(|n| n.kind == ModuleKind::Sampler && n.sample.as_deref() == Some(path))
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_wav(
+        name: &str,
+        spec: hound::WavSpec,
+        write: impl FnOnce(&mut hound::WavWriter<std::io::BufWriter<std::fs::File>>),
+    ) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!("ear-{name}-{}.wav", std::process::id()));
+        let mut writer = hound::WavWriter::create(&path, spec).unwrap();
+        write(&mut writer);
+        writer.finalize().unwrap();
+        path
+    }
+
+    #[test]
+    fn stereo_integer_files_are_read_as_mono_floats() {
+        let spec = hound::WavSpec {
+            channels: 2,
+            sample_rate: 44_100,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let path = temp_wav("stereo", spec, |writer| {
+            for (left, right) in [(16_384i16, 0i16), (-32_768, -32_768), (0, 0)] {
+                writer.write_sample(left).unwrap();
+                writer.write_sample(right).unwrap();
+            }
+        });
+        let data = load_wav(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(data.rate, 44_100.0);
+        assert_eq!(data.samples, [0.25, -1.0, 0.0]);
+    }
+
+    #[test]
+    fn the_cache_loads_each_file_once_and_reports_missing_files() {
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 48_000,
+            bits_per_sample: 32,
+            sample_format: hound::SampleFormat::Float,
+        };
+        let path = temp_wav("cache", spec, |writer| writer.write_sample(0.5f32).unwrap());
+        let name = path.to_str().unwrap().to_owned();
+        let mut cache = SampleCache::default();
+        let first = cache.get(&name).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        // Le fichier a disparu, mais il est déjà en mémoire.
+        assert!(Arc::ptr_eq(&first, &cache.get(&name).unwrap()));
+        assert!(cache.get("/chemin/qui/n/existe/pas.wav").is_none());
+
+        cache.retain_used_by(&Patch::new());
+        assert!(cache.get(&name).is_none(), "oublié, donc relu sans succès");
+    }
+}

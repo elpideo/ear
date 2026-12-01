@@ -11,11 +11,14 @@
 //! 3. [`EngineHandle::set_param`] change un paramètre sans recompiler.
 
 mod dsp;
+mod effects;
 mod engine;
 mod graph;
 mod render;
+mod samples;
 
 pub use dsp::MAX_BLOCK;
 pub use engine::{Engine, EngineError, EngineHandle, Transport, engine};
-pub use graph::{CompiledGraph, compile};
+pub use graph::{CompiledGraph, compile, compile_with};
 pub use render::{NoteEvent, RenderError, render, render_to_wav, write_wav};
+pub use samples::{SampleCache, SampleData, load_wav};

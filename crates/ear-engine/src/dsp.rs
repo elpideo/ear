@@ -8,12 +8,13 @@ use std::f32::consts::{PI, TAU};
 
 use ear_patch::{KEYBOARD_OCTAVE_CENTER, ModuleKind};
 
+use crate::effects::{Delay, Distortion, Math, Mixer, Module, Noise, Reverb, SampleData, Sampler};
 use crate::engine::Transport;
 
 /// Taille maximale d'un bloc traité d'un seul tenant.
 pub const MAX_BLOCK: usize = 64;
 /// Nombre maximal d'entrées d'un module.
-pub(crate) const MAX_INPUTS: usize = 2;
+pub(crate) const MAX_INPUTS: usize = 4;
 /// Nombre maximal de sorties d'un module.
 pub(crate) const MAX_OUTPUTS: usize = 2;
 /// Note MIDI de référence : hauteur d'un oscillateur dont l'entrée de
@@ -63,7 +64,7 @@ pub(crate) struct Smoothed {
 impl Smoothed {
     const TIME: f32 = 0.005;
 
-    fn new(value: f32) -> Self {
+    pub(crate) fn new(value: f32) -> Self {
         Self {
             current: value,
             target: value,
@@ -71,25 +72,30 @@ impl Smoothed {
         }
     }
 
-    fn set(&mut self, value: f32) {
+    pub(crate) fn set(&mut self, value: f32) {
         self.target = value;
     }
 
-    fn prepare(&mut self, sample_rate: f32) {
-        self.coeff = 1.0 - (-1.0 / (Self::TIME * sample_rate)).exp();
+    pub(crate) fn prepare(&mut self, sample_rate: f32) {
+        self.prepare_with(sample_rate, Self::TIME);
+    }
+
+    /// Comme [`Smoothed::prepare`], avec un temps de lissage choisi.
+    pub(crate) fn prepare_with(&mut self, sample_rate: f32, time: f32) {
+        self.coeff = 1.0 - (-1.0 / (time * sample_rate)).exp();
     }
 
     /// Reprend la valeur courante d'un prédécesseur, en gardant sa propre cible.
-    fn adopt(&mut self, old: &Smoothed) {
+    pub(crate) fn adopt(&mut self, old: &Smoothed) {
         self.current = old.current;
     }
 
-    fn snap(&mut self) {
+    pub(crate) fn snap(&mut self) {
         self.current = self.target;
     }
 
     #[inline]
-    fn next(&mut self) -> f32 {
+    pub(crate) fn next(&mut self) -> f32 {
         self.current += self.coeff * (self.target - self.current);
         self.current
     }
@@ -350,12 +356,43 @@ pub(crate) enum Processor {
     Vca(Smoothed),
     /// Sortie : volume lissé.
     Output(Smoothed),
+    Noise(Noise),
+    Sampler(Sampler),
+    Delay(Delay),
+    /// En boîte : bien plus gros que les autres modules.
+    Reverb(Box<Reverb>),
+    Distortion(Distortion),
+    Mixer(Mixer),
+    Math(Math),
+}
+
+/// Applique la même expression à celui des modules de [`crate::effects`]
+/// que contient un `Processor` ; `$other` traite les autres cas.
+macro_rules! with_module {
+    ($processor:expr, $module:ident => $action:expr, $other:pat => $fallback:expr) => {
+        match $processor {
+            Processor::Noise($module) => $action,
+            Processor::Sampler($module) => $action,
+            Processor::Delay($module) => $action,
+            Processor::Reverb($module) => $action,
+            Processor::Distortion($module) => $action,
+            Processor::Mixer($module) => $action,
+            Processor::Math($module) => $action,
+            $other => $fallback,
+        }
+    };
 }
 
 impl Processor {
-    /// Crée le traitement d'un module ; `params` suit l'ordre de
-    /// [`ModuleKind::params`].
-    pub fn new(kind: ModuleKind, params: impl Iterator<Item = f32>) -> Self {
+    /// Crée le traitement d'un module pour la voix `voice` ; `params` suit
+    /// l'ordre de [`ModuleKind::params`]. `sample` est l'échantillon d'un
+    /// échantillonneur.
+    pub fn new(
+        kind: ModuleKind,
+        params: impl Iterator<Item = f32>,
+        voice: usize,
+        sample: Option<std::sync::Arc<SampleData>>,
+    ) -> Self {
         let mut processor = match kind {
             ModuleKind::Keyboard => Processor::Keyboard(Keyboard {
                 octave: 0.0,
@@ -393,6 +430,13 @@ impl Processor {
             }),
             ModuleKind::Vca => Processor::Vca(Smoothed::new(1.0)),
             ModuleKind::Output => Processor::Output(Smoothed::new(0.5)),
+            ModuleKind::Noise => Processor::Noise(Noise::new(voice)),
+            ModuleKind::Sampler => Processor::Sampler(Sampler::new(sample)),
+            ModuleKind::Delay => Processor::Delay(Delay::new()),
+            ModuleKind::Reverb => Processor::Reverb(Box::new(Reverb::new())),
+            ModuleKind::Distortion => Processor::Distortion(Distortion::new()),
+            ModuleKind::Mixer => Processor::Mixer(Mixer::new()),
+            ModuleKind::Math => Processor::Math(Math::new()),
         };
         for (index, value) in params.enumerate() {
             processor.set_param(index, value);
@@ -403,6 +447,7 @@ impl Processor {
 
     /// Règle un paramètre, désigné par son rang dans [`ModuleKind::params`].
     pub fn set_param(&mut self, index: usize, value: f32) {
+        with_module!(self, module => return module.set_param(index, value), _ => {});
         match (self, index) {
             (Processor::Keyboard(k), 0) => k.octave = value - KEYBOARD_OCTAVE_CENTER,
             (Processor::Oscillator(o), 0) => o.waveform = Waveform::from_param(value),
@@ -430,28 +475,30 @@ impl Processor {
         }
     }
 
-    fn smoothed(&mut self) -> [Option<&mut Smoothed>; 2] {
+    /// Présente chaque paramètre lissé du module.
+    fn for_each_smoothed(&mut self, f: &mut dyn FnMut(&mut Smoothed)) {
         match self {
-            Processor::Oscillator(o) => [Some(&mut o.detune), None],
-            Processor::Filter(f) => [Some(&mut f.cutoff), Some(&mut f.resonance)],
-            Processor::Keyboard(_) | Processor::Envelope(_) => [None, None],
-            Processor::Lfo(l) => [Some(&mut l.depth), None],
-            Processor::Vca(s) | Processor::Output(s) => [Some(s), None],
+            Processor::Oscillator(o) => f(&mut o.detune),
+            Processor::Filter(filter) => {
+                f(&mut filter.cutoff);
+                f(&mut filter.resonance);
+            }
+            Processor::Keyboard(_) | Processor::Envelope(_) => {}
+            Processor::Lfo(l) => f(&mut l.depth),
+            Processor::Vca(s) | Processor::Output(s) => f(s),
+            _ => {}
         }
+        with_module!(self, module => module.smoothed(f), _ => {});
     }
 
     fn snap(&mut self) {
-        self.smoothed()
-            .into_iter()
-            .flatten()
-            .for_each(Smoothed::snap);
+        self.for_each_smoothed(&mut Smoothed::snap);
     }
 
-    /// Adapte les lissages à la fréquence d'échantillonnage.
+    /// Adapte le module à la fréquence d'échantillonnage.
     pub fn prepare(&mut self, sample_rate: f32) {
-        for smoothed in self.smoothed().into_iter().flatten() {
-            smoothed.prepare(sample_rate);
-        }
+        self.for_each_smoothed(&mut |s| s.prepare(sample_rate));
+        with_module!(self, module => module.prepare(sample_rate), _ => {});
     }
 
     /// Reprend l'état (phase, mémoire du filtre, niveau d'enveloppe…) du
@@ -484,6 +531,13 @@ impl Processor {
             }
             (Processor::Vca(new), Processor::Vca(old))
             | (Processor::Output(new), Processor::Output(old)) => new.adopt(old),
+            (Processor::Noise(new), Processor::Noise(old)) => new.adopt(old),
+            (Processor::Sampler(new), Processor::Sampler(old)) => new.adopt(old),
+            (Processor::Delay(new), Processor::Delay(old)) => new.adopt(old),
+            (Processor::Reverb(new), Processor::Reverb(old)) => new.adopt(old),
+            (Processor::Distortion(new), Processor::Distortion(old)) => new.adopt(old),
+            (Processor::Mixer(new), Processor::Mixer(old)) => new.adopt(old),
+            (Processor::Math(new), Processor::Math(old)) => new.adopt(old),
             _ => {}
         }
     }
@@ -507,7 +561,9 @@ impl Processor {
             }
             Processor::Lfo(l) => l.phase = 0.0,
             Processor::Vca(_) | Processor::Output(_) => {}
+            _ => {}
         }
+        with_module!(self, module => module.reset(), _ => {});
         self.snap();
     }
 
@@ -533,6 +589,11 @@ impl Processor {
             return;
         };
         let out = &mut out[..len];
+        with_module!(
+            self,
+            module => return module.process(ctx, inputs, connected, out),
+            _ => {}
+        );
         match self {
             Processor::Keyboard(_) => {}
             Processor::Oscillator(o) => o.process(ctx, &inputs[0], out),
@@ -553,6 +614,8 @@ impl Processor {
                     *out = x * volume.next();
                 }
             }
+            // Traités plus haut par `with_module!`.
+            _ => {}
         }
     }
 }
@@ -585,7 +648,7 @@ mod tests {
         let mut inputs = [[0.0; MAX_BLOCK]; MAX_INPUTS];
         inputs[0] = [input; MAX_BLOCK];
         inputs[1] = [modulation.unwrap_or(0.0); MAX_BLOCK];
-        let connected = [true, modulation.is_some()];
+        let connected = [true, modulation.is_some(), false, false];
         let mut result = [Vec::new(), Vec::new()];
         while result[0].len() < n {
             let mut outputs = [[0.0; MAX_BLOCK]; MAX_OUTPUTS];
@@ -609,7 +672,7 @@ mod tests {
                 .find(|(id, _)| *id == p.id)
                 .map_or(p.default, |&(_, v)| v)
         });
-        let mut processor = Processor::new(kind, params);
+        let mut processor = Processor::new(kind, params, 0, None);
         processor.prepare(SR);
         processor
     }
@@ -710,7 +773,7 @@ mod tests {
             inputs[0].copy_from_slice(block);
             inputs[1] = [modulation.unwrap_or(0.0); MAX_BLOCK];
             let mut outputs = [[0.0; MAX_BLOCK]; 1];
-            let connected = [true, modulation.is_some()];
+            let connected = [true, modulation.is_some(), false, false];
             filter.process(&ctx, &inputs, connected, &mut outputs, MAX_BLOCK);
             all.extend_from_slice(&outputs[0]);
         }
@@ -777,7 +840,7 @@ mod tests {
         // Une note est tenue, mais rien n'est branché sur le gate.
         let inputs = [[0.0; MAX_BLOCK]; MAX_INPUTS];
         let mut outputs = [[1.0; MAX_BLOCK]; 1];
-        env.process(&ctx, &inputs, [false; 2], &mut outputs, MAX_BLOCK);
+        env.process(&ctx, &inputs, [false; MAX_INPUTS], &mut outputs, MAX_BLOCK);
         assert!(outputs[0].iter().all(|&x| x == 0.0));
     }
 

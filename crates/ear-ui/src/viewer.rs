@@ -14,6 +14,8 @@ use crate::knob::{KNOB_DIAMETER, format_value, knob};
 const COLUMN_WIDTH: f32 = 62.0;
 /// Nombre de réglages par rangée dans un module.
 const COLUMNS_PER_ROW: usize = 4;
+/// Largeur du champ de fichier de l'échantillonneur, avant mise à l'échelle.
+const SAMPLE_FIELD_WIDTH: f32 = 200.0;
 
 const AUDIO_COLOR: Color32 = Color32::from_rgb(0xE8, 0x9A, 0x3C);
 const CONTROL_COLOR: Color32 = Color32::from_rgb(0x4F, 0xB3, 0xD9);
@@ -110,6 +112,37 @@ impl Viewer<'_> {
         if let Some(note) = under_pointer {
             self.changes.push(Change::NoteOn(note));
             *self.pressed = Some((id, note));
+        }
+    }
+
+    /// Champ de saisie du fichier d'un échantillonneur. Le chemin n'est
+    /// appliqué qu'à la validation (Entrée ou clic ailleurs), pour ne pas
+    /// relire un fichier à chaque caractère.
+    fn show_sample(&mut self, id: NodeId, ui: &mut Ui, scale: f32) {
+        let Some(node) = self.patch.node(id) else {
+            return;
+        };
+        let current = node.sample.clone().unwrap_or_default();
+        let memory = ui.id().with(("ear-sample", id.0));
+        let mut text = ui
+            .data(|d| d.get_temp::<String>(memory))
+            .unwrap_or_else(|| current.clone());
+        let response = ui.add(
+            egui::TextEdit::singleline(&mut text)
+                .hint_text("Chemin d'un fichier WAV")
+                .desired_width(SAMPLE_FIELD_WIDTH * scale),
+        );
+        if response.lost_focus() {
+            ui.data_mut(|d| d.remove::<String>(memory));
+            let path = text.trim();
+            if path != current && self.patch.set_sample(id, Some(path.to_owned())).is_ok() {
+                self.changes.push(Change::Structure);
+            }
+        } else if response.has_focus() {
+            ui.data_mut(|d| d.insert_temp(memory, text));
+        }
+        if !current.is_empty() && !std::path::Path::new(&current).is_file() {
+            ui.colored_label(ui.visuals().warn_fg_color, "Fichier introuvable");
         }
     }
 
@@ -293,8 +326,10 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
         };
         let kind = patch_node.kind;
         ui.vertical(|ui| {
-            if kind == ModuleKind::Keyboard {
-                self.show_keys(id, ui, scale);
+            match kind {
+                ModuleKind::Keyboard => self.show_keys(id, ui, scale),
+                ModuleKind::Sampler => self.show_sample(id, ui, scale),
+                _ => {}
             }
             self.show_params(id, kind, ui, scale);
         });
