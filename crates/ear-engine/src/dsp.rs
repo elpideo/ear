@@ -6,7 +6,10 @@
 
 use std::f32::consts::{PI, TAU};
 
-use ear_patch::{KEYBOARD_OCTAVE_CENTER, ModuleKind};
+use ear_patch::{
+    KEYBOARD_OCTAVE_CENTER, ModuleKind, SEQUENCER_FIRST_STEP_PARAM, SEQUENCER_RATES,
+    SEQUENCER_STEPS,
+};
 
 use crate::effects::{Delay, Distortion, Math, Mixer, Module, Noise, Reverb, SampleData, Sampler};
 use crate::engine::Transport;
@@ -48,7 +51,6 @@ pub(crate) struct Context<'a> {
     /// Voix du traitement en cours.
     pub voice: &'a Voice,
     /// Position de lecture au début du bloc.
-    #[allow(dead_code)]
     pub transport: &'a Transport,
 }
 
@@ -344,10 +346,43 @@ impl Keyboard {
     }
 }
 
+/// Séquenceur à pas : sort la hauteur et le gate du pas courant, d'après la
+/// position de lecture de l'hôte. Il n'a pas d'état : deux lectures du même
+/// passage donnent le même résultat.
+#[derive(Clone, Debug)]
+pub(crate) struct Sequencer {
+    steps_per_beat: f64,
+    length: usize,
+    /// Part du pas pendant laquelle le gate est ouvert ; à 1, les pas se
+    /// lient sans réattaque.
+    gate_length: f64,
+    /// Hauteur de chaque pas, en demi-tons.
+    pitches: [f32; SEQUENCER_STEPS],
+    active: [bool; SEQUENCER_STEPS],
+}
+
+impl Sequencer {
+    fn process(&mut self, ctx: &Context, pitch: &mut [f32], gate: &mut [f32]) {
+        let transport = ctx.transport;
+        let beats_per_sample = transport.tempo / 60.0 / f64::from(ctx.sample_rate);
+        for (i, (pitch, gate)) in pitch.iter_mut().zip(gate.iter_mut()).enumerate() {
+            let beats = transport.beats + beats_per_sample * i as f64;
+            let position = beats * self.steps_per_beat;
+            let whole = position.floor();
+            let step = (whole as i64).rem_euclid(self.length as i64) as usize;
+            let open =
+                transport.playing && self.active[step] && position - whole < self.gate_length;
+            *pitch = self.pitches[step] / 12.0;
+            *gate = if open { 1.0 } else { 0.0 };
+        }
+    }
+}
+
 /// Traitement d'un nœud du graphe compilé.
 #[derive(Clone, Debug)]
 pub(crate) enum Processor {
     Keyboard(Keyboard),
+    Sequencer(Sequencer),
     Oscillator(Oscillator),
     Filter(Filter),
     Envelope(Envelope),
@@ -430,6 +465,13 @@ impl Processor {
             }),
             ModuleKind::Vca => Processor::Vca(Smoothed::new(1.0)),
             ModuleKind::Output => Processor::Output(Smoothed::new(0.5)),
+            ModuleKind::Sequencer => Processor::Sequencer(Sequencer {
+                steps_per_beat: 4.0,
+                length: SEQUENCER_STEPS,
+                gate_length: 0.5,
+                pitches: [0.0; SEQUENCER_STEPS],
+                active: [true; SEQUENCER_STEPS],
+            }),
             ModuleKind::Noise => Processor::Noise(Noise::new(voice)),
             ModuleKind::Sampler => Processor::Sampler(Sampler::new(sample)),
             ModuleKind::Delay => Processor::Delay(Delay::new()),
@@ -448,6 +490,23 @@ impl Processor {
     /// Règle un paramètre, désigné par son rang dans [`ModuleKind::params`].
     pub fn set_param(&mut self, index: usize, value: f32) {
         with_module!(self, module => return module.set_param(index, value), _ => {});
+        if let Processor::Sequencer(sequencer) = self {
+            let step = index.wrapping_sub(SEQUENCER_FIRST_STEP_PARAM);
+            match index {
+                0 => {
+                    let rate = SEQUENCER_RATES.get(value.round() as usize);
+                    sequencer.steps_per_beat = rate.map_or(4.0, |&(_, steps)| steps);
+                }
+                1 => sequencer.length = (value.round() as usize).clamp(1, SEQUENCER_STEPS),
+                2 => sequencer.gate_length = f64::from(value),
+                _ if step < SEQUENCER_STEPS => sequencer.pitches[step] = value,
+                _ if step < 2 * SEQUENCER_STEPS => {
+                    sequencer.active[step - SEQUENCER_STEPS] = value >= 0.5;
+                }
+                _ => {}
+            }
+            return;
+        }
         match (self, index) {
             (Processor::Keyboard(k), 0) => k.octave = value - KEYBOARD_OCTAVE_CENTER,
             (Processor::Oscillator(o), 0) => o.waveform = Waveform::from_param(value),
@@ -483,7 +542,7 @@ impl Processor {
                 f(&mut filter.cutoff);
                 f(&mut filter.resonance);
             }
-            Processor::Keyboard(_) | Processor::Envelope(_) => {}
+            Processor::Keyboard(_) | Processor::Sequencer(_) | Processor::Envelope(_) => {}
             Processor::Lfo(l) => f(&mut l.depth),
             Processor::Vca(s) | Processor::Output(s) => f(s),
             _ => {}
@@ -579,11 +638,18 @@ impl Processor {
         outputs: &mut [[f32; MAX_BLOCK]],
         len: usize,
     ) {
-        if let Processor::Keyboard(k) = self {
+        // Modules à deux sorties : hauteur et gate.
+        if matches!(self, Processor::Keyboard(_) | Processor::Sequencer(_)) {
             let [pitch, gate, ..] = outputs else {
                 return;
             };
-            return k.process(ctx, &mut pitch[..len], &mut gate[..len]);
+            let (pitch, gate) = (&mut pitch[..len], &mut gate[..len]);
+            match self {
+                Processor::Keyboard(keyboard) => keyboard.process(ctx, pitch, gate),
+                Processor::Sequencer(sequencer) => sequencer.process(ctx, pitch, gate),
+                _ => {}
+            }
+            return;
         }
         let Some(out) = outputs.first_mut() else {
             return;
@@ -595,7 +661,6 @@ impl Processor {
             _ => {}
         );
         match self {
-            Processor::Keyboard(_) => {}
             Processor::Oscillator(o) => o.process(ctx, &inputs[0], out),
             Processor::Filter(f) => {
                 let modulation = connected[1].then_some(&inputs[1][..]);
@@ -712,6 +777,84 @@ mod tests {
         assert_eq!(pitch[0], 1.75);
         assert_eq!(gate[0], 0.0);
         assert!(gate[1..].iter().all(|&g| g == 1.0));
+    }
+
+    /// Fait tourner un séquenceur pendant `n` échantillons de lecture.
+    fn run_sequencer(sequencer: &mut Processor, transport: Transport, n: usize) -> [Vec<f32>; 2] {
+        let voice = Voice::default();
+        let inputs = [[0.0; MAX_BLOCK]; MAX_INPUTS];
+        let mut result = [Vec::new(), Vec::new()];
+        let mut transport = transport;
+        while result[0].len() < n {
+            let ctx = Context {
+                sample_rate: SR,
+                voice: &voice,
+                transport: &transport,
+            };
+            let mut outputs = [[0.0; MAX_BLOCK]; MAX_OUTPUTS];
+            sequencer.process(&ctx, &inputs, [false; MAX_INPUTS], &mut outputs, MAX_BLOCK);
+            result[0].extend_from_slice(&outputs[0]);
+            result[1].extend_from_slice(&outputs[1]);
+            if transport.playing {
+                transport.beats += transport.tempo / 60.0 / f64::from(SR) * MAX_BLOCK as f64;
+            }
+        }
+        result
+    }
+
+    #[test]
+    fn sequencer_steps_through_its_notes_in_time_with_the_tempo() {
+        // Croches à 120 à la noire : un pas toutes les 12 000 échantillons.
+        let mut sequencer = make(
+            ModuleKind::Sequencer,
+            &[
+                ("rate", 1.0),
+                ("steps", 4.0),
+                ("gate", 0.5),
+                ("pitch1", 0.0),
+                ("pitch2", 12.0),
+                ("pitch3", -12.0),
+                ("pitch4", 6.0),
+                ("on3", 0.0),
+            ],
+        );
+        let playing = Transport {
+            playing: true,
+            tempo: 120.0,
+            beats: 0.0,
+        };
+        let [pitch, gate] = run_sequencer(&mut sequencer, playing, 60_000);
+        let step = 12_000;
+        let pitches: Vec<f32> = (0..5).map(|i| pitch[i * step + 10]).collect();
+        assert_eq!(pitches, [0.0, 1.0, -1.0, 0.5, 0.0], "retour au pas 1");
+        // Gate ouvert la première moitié du pas, fermé la seconde.
+        assert_eq!(gate[10], 1.0);
+        assert_eq!(gate[step / 2 - 10], 1.0);
+        assert_eq!(gate[step / 2 + 10], 0.0);
+        assert_eq!(gate[step + 10], 1.0);
+        // Le pas 3 est désactivé.
+        assert!(gate[2 * step..3 * step].iter().all(|&g| g == 0.0));
+    }
+
+    #[test]
+    fn sequencer_follows_the_host_position_and_waits_when_stopped() {
+        let mut sequencer = make(ModuleKind::Sequencer, &[("rate", 0.0), ("pitch3", 5.0)]);
+        // À l'arrêt : gate fermé.
+        let stopped = Transport {
+            playing: false,
+            tempo: 120.0,
+            beats: 2.25,
+        };
+        let [pitch, gate] = run_sequencer(&mut sequencer, stopped, 256);
+        assert!(gate.iter().all(|&g| g == 0.0));
+        assert!((pitch[0] - 5.0 / 12.0).abs() < 1e-6, "troisième noire");
+        // En lecture depuis la même position : le troisième pas joue.
+        let playing = Transport {
+            playing: true,
+            ..stopped
+        };
+        let [_, gate] = run_sequencer(&mut sequencer, playing, 256);
+        assert!(gate.iter().all(|&g| g == 1.0));
     }
 
     #[test]

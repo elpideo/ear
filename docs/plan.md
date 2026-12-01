@@ -85,7 +85,7 @@ l'éditeur à l'écran.
 - [x] Polyphonie (allocation de voix, mode mono / legato)
 - [x] Modules supplémentaires : bruit, échantillonneur, délai, réverbe,
   distorsion, mixeur, utilitaires mathématiques
-- Séquenceur à pas sous forme de nœud, synchronisé sur le tempo du DAW
+- [x] Séquenceur à pas sous forme de nœud, synchronisé sur le tempo du DAW
 - Macros : exposer quelques paramètres au DAW pour l'automation
 - Bibliothèque de presets fournie
 

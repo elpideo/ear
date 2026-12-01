@@ -280,3 +280,18 @@ fn a_held_key_is_released_when_the_mouse_button_is_up() {
     assert_eq!(editor.pressed, None);
     assert_eq!(frame(&ctx, &mut editor, &mut patch), []);
 }
+
+#[test]
+fn every_module_can_be_drawn() {
+    let mut patch = Patch::new();
+    for (index, kind) in ModuleKind::ALL.into_iter().enumerate() {
+        patch.add_node(kind, [index as f32 * 40.0, index as f32 * 30.0]);
+    }
+    let original = patch.clone();
+    let mut editor = editor(&patch);
+    let ctx = egui::Context::default();
+    for _ in 0..3 {
+        assert_eq!(frame(&ctx, &mut editor, &mut patch), []);
+    }
+    assert_eq!(patch, original);
+}

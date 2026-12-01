@@ -4,7 +4,7 @@ use std::path::Path;
 
 use ear_patch::{Patch, PatchError};
 
-use crate::engine::engine;
+use crate::engine::{Transport, engine};
 use crate::graph::compile;
 
 /// Événement de note dans un rendu hors ligne.
@@ -35,15 +35,29 @@ impl NoteEvent {
     }
 }
 
-/// Rend `duration` secondes du patch (mono). Le résultat est déterministe.
+/// Rend `duration` secondes du patch (mono), hôte à l'arrêt. Le résultat
+/// est déterministe.
 pub fn render(
     patch: &Patch,
     sample_rate: u32,
     duration: f64,
     events: &[NoteEvent],
 ) -> Result<Vec<f32>, PatchError> {
+    render_with(patch, sample_rate, duration, events, Transport::default())
+}
+
+/// Comme [`render`], avec la position de lecture de départ : pour les patchs
+/// calés sur le tempo (séquenceur).
+pub fn render_with(
+    patch: &Patch,
+    sample_rate: u32,
+    duration: f64,
+    events: &[NoteEvent],
+    transport: Transport,
+) -> Result<Vec<f32>, PatchError> {
     let (_handle, mut engine) = engine(sample_rate as f32);
     engine.install(compile(patch)?);
+    engine.set_transport(transport);
 
     let mut events = events.to_vec();
     events.sort_by(|a, b| a.time.total_cmp(&b.time));

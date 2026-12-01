@@ -88,7 +88,6 @@ impl Param {
     }
 
     /// Paramètre continu limité aux valeurs entières.
-    #[allow(dead_code)]
     const fn stepped(mut self) -> Self {
         self.integer = true;
         self
@@ -160,6 +159,8 @@ pub enum ModuleKind {
     Mixer,
     /// Opérations entre deux signaux, avec gain et décalage.
     Math,
+    /// Séquenceur à pas, calé sur le tempo de l'hôte.
+    Sequencer,
 }
 
 use Scale::{Linear, Logarithmic};
@@ -284,10 +285,43 @@ const MATH_PARAMS: &[Param] = &[
     Param::continuous("offset", "Décalage", -1.0, 1.0, 0.0, "", Linear),
 ];
 
+/// Nombre de pas du séquenceur.
+pub const SEQUENCER_STEPS: usize = 8;
+/// Durées de pas proposées, dans l'ordre des valeurs du paramètre `rate`,
+/// avec le nombre de pas par noire.
+pub const SEQUENCER_RATES: &[(&str, f64)] =
+    &[("1/4", 1.0), ("1/8", 2.0), ("1/16", 4.0), ("1/32", 8.0)];
+/// Rang du premier paramètre de hauteur (`pitch1`) ; les paramètres
+/// d'activation (`on1`…) suivent les huit hauteurs.
+pub const SEQUENCER_FIRST_STEP_PARAM: usize = 3;
+
+const SEQUENCER_PARAMS: &[Param] = &[
+    Param::choice("rate", "Pas", &["1/4", "1/8", "1/16", "1/32"], 2),
+    Param::continuous("steps", "Longueur", 1.0, 8.0, 8.0, "", Linear).stepped(),
+    Param::continuous("gate", "Durée", 0.05, 1.0, 0.5, "", Linear),
+    Param::continuous("pitch1", "Note 1", -24.0, 24.0, 0.0, "dt", Linear).stepped(),
+    Param::continuous("pitch2", "Note 2", -24.0, 24.0, 0.0, "dt", Linear).stepped(),
+    Param::continuous("pitch3", "Note 3", -24.0, 24.0, 7.0, "dt", Linear).stepped(),
+    Param::continuous("pitch4", "Note 4", -24.0, 24.0, 0.0, "dt", Linear).stepped(),
+    Param::continuous("pitch5", "Note 5", -24.0, 24.0, 12.0, "dt", Linear).stepped(),
+    Param::continuous("pitch6", "Note 6", -24.0, 24.0, 0.0, "dt", Linear).stepped(),
+    Param::continuous("pitch7", "Note 7", -24.0, 24.0, 7.0, "dt", Linear).stepped(),
+    Param::continuous("pitch8", "Note 8", -24.0, 24.0, 3.0, "dt", Linear).stepped(),
+    Param::choice("on1", "Pas 1", &["Non", "Oui"], 1),
+    Param::choice("on2", "Pas 2", &["Non", "Oui"], 1),
+    Param::choice("on3", "Pas 3", &["Non", "Oui"], 1),
+    Param::choice("on4", "Pas 4", &["Non", "Oui"], 1),
+    Param::choice("on5", "Pas 5", &["Non", "Oui"], 1),
+    Param::choice("on6", "Pas 6", &["Non", "Oui"], 1),
+    Param::choice("on7", "Pas 7", &["Non", "Oui"], 1),
+    Param::choice("on8", "Pas 8", &["Non", "Oui"], 1),
+];
+
 impl ModuleKind {
     /// Tous les modules, dans l'ordre du menu d'ajout.
-    pub const ALL: [ModuleKind; 14] = [
+    pub const ALL: [ModuleKind; 15] = [
         ModuleKind::Keyboard,
+        ModuleKind::Sequencer,
         ModuleKind::Oscillator,
         ModuleKind::Noise,
         ModuleKind::Sampler,
@@ -320,6 +354,7 @@ impl ModuleKind {
             ModuleKind::Distortion => "Distorsion",
             ModuleKind::Mixer => "Mixeur",
             ModuleKind::Math => "Maths",
+            ModuleKind::Sequencer => "Séquenceur",
         }
     }
 
@@ -327,7 +362,9 @@ impl ModuleKind {
         match self {
             ModuleKind::Oscillator => OSCILLATOR_INPUTS,
             ModuleKind::Filter => FILTER_INPUTS,
-            ModuleKind::Keyboard | ModuleKind::Lfo | ModuleKind::Noise => &[],
+            ModuleKind::Keyboard | ModuleKind::Lfo | ModuleKind::Noise | ModuleKind::Sequencer => {
+                &[]
+            }
             ModuleKind::Sampler => SAMPLER_INPUTS,
             ModuleKind::Delay | ModuleKind::Reverb | ModuleKind::Distortion => OUTPUT_INPUTS,
             ModuleKind::Mixer => MIXER_INPUTS,
@@ -340,7 +377,7 @@ impl ModuleKind {
 
     pub fn outputs(self) -> &'static [Port] {
         match self {
-            ModuleKind::Keyboard => KEYBOARD_OUTPUTS,
+            ModuleKind::Keyboard | ModuleKind::Sequencer => KEYBOARD_OUTPUTS,
             ModuleKind::Oscillator
             | ModuleKind::Filter
             | ModuleKind::Vca
@@ -372,6 +409,7 @@ impl ModuleKind {
             ModuleKind::Distortion => DISTORTION_PARAMS,
             ModuleKind::Mixer => MIXER_PARAMS,
             ModuleKind::Math => MATH_PARAMS,
+            ModuleKind::Sequencer => SEQUENCER_PARAMS,
         }
     }
 

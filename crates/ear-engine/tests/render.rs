@@ -1,6 +1,6 @@
 //! Rendu hors ligne : déterminisme et contenu du patch de référence.
 
-use ear_engine::{NoteEvent, render, render_to_wav};
+use ear_engine::{NoteEvent, Transport, render, render_to_wav, render_with};
 use ear_patch::{ModuleKind, Patch, PortRef};
 
 const SR: u32 = 48_000;
@@ -245,4 +245,39 @@ fn a_patch_using_every_module_renders_deterministically() {
     // Sans le fichier, l'échantillonneur est muet mais le patch joue.
     let without = render(&patch, SR, 0.3, &events).unwrap();
     assert!(peak(&without) > 0.02);
+}
+
+#[test]
+fn a_sequencer_plays_the_patch_in_time_without_any_key() {
+    let mut patch = Patch::default_synth();
+    let (osc, env) = (patch.nodes()[0].id, patch.nodes()[4].id);
+    let keyboard = patch.nodes()[5].id;
+    patch.remove_node(keyboard).unwrap();
+    let sequencer = patch.add_node(ModuleKind::Sequencer, [0.0, 0.0]);
+    patch
+        .connect(PortRef::new(sequencer, "pitch"), PortRef::new(osc, "pitch"))
+        .unwrap();
+    patch
+        .connect(PortRef::new(sequencer, "gate"), PortRef::new(env, "gate"))
+        .unwrap();
+    // Noires à 120 : un pas toutes les 0,5 s ; le deuxième pas est muet.
+    patch.set_param(sequencer, "rate", 0.0).unwrap();
+    patch.set_param(sequencer, "on2", 0.0).unwrap();
+    patch.set_param(env, "release", 0.02).unwrap();
+
+    let playing = Transport {
+        playing: true,
+        tempo: 120.0,
+        beats: 0.0,
+    };
+    let samples = render_with(&patch, SR, 2.0, &[], playing).unwrap();
+    assert!(peak(seconds(&samples, 0.05, 0.25)) > 0.1, "premier pas");
+    assert!(
+        peak(seconds(&samples, 0.6, 1.0)) < 1e-3,
+        "deuxième pas muet"
+    );
+    assert!(peak(seconds(&samples, 1.05, 1.25)) > 0.1, "troisième pas");
+
+    // Hôte à l'arrêt : silence.
+    assert_eq!(peak(&render(&patch, SR, 1.0, &[]).unwrap()), 0.0);
 }

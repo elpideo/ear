@@ -219,6 +219,9 @@ impl Plugin for Ear {
         _aux: &mut AuxiliaryBuffers,
         context: &mut impl ProcessContext<Self>,
     ) -> ProcessStatus {
+        let transport = context.transport();
+        self.engine
+            .set_host_transport(transport.playing, transport.tempo, transport.pos_beats());
         let samples = buffer.samples().min(self.mono.len());
         let mono = &mut self.mono[..samples];
         let events = std::iter::from_fn(|| context.next_event()).filter_map(|event| {

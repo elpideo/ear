@@ -1,7 +1,10 @@
 //! Lien entre egui-snarl et le patch : chaque geste de l'éditeur est d'abord
 //! appliqué au patch, qui peut le refuser.
 
-use ear_patch::{ModuleKind, NodeId, Param, Patch, PortRef, SignalKind};
+use ear_patch::{
+    ModuleKind, NodeId, Param, Patch, PortRef, SEQUENCER_FIRST_STEP_PARAM, SEQUENCER_STEPS,
+    SignalKind,
+};
 use egui::{Align, Color32, Layout, Pos2, Ui};
 use egui_snarl::ui::{PinInfo, SnarlViewer};
 use egui_snarl::{InPin, InPinId, NodeId as SnarlId, OutPin, OutPinId, Snarl};
@@ -16,6 +19,8 @@ const COLUMN_WIDTH: f32 = 62.0;
 const COLUMNS_PER_ROW: usize = 4;
 /// Largeur du champ de fichier de l'échantillonneur, avant mise à l'échelle.
 const SAMPLE_FIELD_WIDTH: f32 = 200.0;
+/// Largeur de la colonne d'un pas de séquenceur, avant mise à l'échelle.
+const STEP_WIDTH: f32 = 40.0;
 
 const AUDIO_COLOR: Color32 = Color32::from_rgb(0xE8, 0x9A, 0x3C);
 const CONTROL_COLOR: Color32 = Color32::from_rgb(0x4F, 0xB3, 0xD9);
@@ -151,16 +156,78 @@ impl Viewer<'_> {
     /// Chaque réglage occupe une colonne de même largeur, faite de trois
     /// lignes de hauteur fixe (nom, contrôle, valeur) : les colonnes restent
     /// alignées, qu'elles portent un potentiomètre ou une liste de choix.
-    fn show_params(&mut self, id: NodeId, kind: ModuleKind, ui: &mut Ui, scale: f32) {
+    fn show_params(
+        &mut self,
+        id: NodeId,
+        kind: ModuleKind,
+        range: std::ops::Range<usize>,
+        ui: &mut Ui,
+        scale: f32,
+    ) {
         let Some(node) = self.patch.node(id) else {
             return;
         };
         let values: Vec<f32> = node.param_values().collect();
-        let params: Vec<_> = kind.params().iter().zip(values).enumerate().collect();
+        let params: Vec<_> = kind
+            .params()
+            .iter()
+            .zip(values)
+            .enumerate()
+            .filter(|(index, _)| range.contains(index))
+            .collect();
         for row in params.chunks(COLUMNS_PER_ROW) {
             ui.horizontal_top(|ui| {
                 for &(index, (param, value)) in row {
                     self.show_param(id, index, param, value, ui, scale);
+                }
+            });
+        }
+    }
+
+    /// Dessine les pas d'un séquenceur : pour chacun, une case pour
+    /// l'activer et un potentiomètre de hauteur.
+    fn show_steps(&mut self, id: NodeId, ui: &mut Ui, scale: f32) {
+        let Some(node) = self.patch.node(id) else {
+            return;
+        };
+        let params = ModuleKind::Sequencer.params();
+        let values: Vec<f32> = node.param_values().collect();
+        let width = STEP_WIDTH * scale;
+        ui.horizontal_top(|ui| {
+            for step in 0..SEQUENCER_STEPS {
+                let pitch = SEQUENCER_FIRST_STEP_PARAM + step;
+                let active = pitch + SEQUENCER_STEPS;
+                let column = Layout::top_down(Align::Center);
+                ui.allocate_ui_with_layout(egui::vec2(width, 0.0), column, |ui| {
+                    ui.set_width(width);
+                    let mut on = values[active] >= 0.5;
+                    if ui
+                        .checkbox(&mut on, "")
+                        .on_hover_text(format!("Activer le pas {}", step + 1))
+                        .changed()
+                    {
+                        self.set_param(id, active, &params[active], f32::from(u8::from(on)));
+                    }
+                    let mut value = values[pitch];
+                    if knob(ui, &params[pitch], &mut value, scale) {
+                        self.set_param(id, pitch, &params[pitch], value);
+                    }
+                    ui.small(format!("{value:+.0}"));
+                });
+            }
+        });
+    }
+
+    /// Applique un réglage au patch et le signale au moteur.
+    fn set_param(&mut self, id: NodeId, index: usize, param: &Param, value: f32) {
+        if let Ok(value) = self.patch.set_param(id, param.id, value) {
+            self.changes.push(if param.structural {
+                Change::Structure
+            } else {
+                Change::Param {
+                    node: id,
+                    param: index,
+                    value,
                 }
             });
         }
@@ -203,18 +270,8 @@ impl Viewer<'_> {
                 ui.small(" ");
             }
         });
-        if value != before
-            && let Ok(value) = self.patch.set_param(id, param.id, value)
-        {
-            self.changes.push(if param.structural {
-                Change::Structure
-            } else {
-                Change::Param {
-                    node: id,
-                    param: index,
-                    value,
-                }
-            });
+        if value != before {
+            self.set_param(id, index, param, value);
         }
     }
 
@@ -331,7 +388,12 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
                 ModuleKind::Sampler => self.show_sample(id, ui, scale),
                 _ => {}
             }
-            self.show_params(id, kind, ui, scale);
+            if kind == ModuleKind::Sequencer {
+                self.show_params(id, kind, 0..SEQUENCER_FIRST_STEP_PARAM, ui, scale);
+                self.show_steps(id, ui, scale);
+            } else {
+                self.show_params(id, kind, 0..kind.params().len(), ui, scale);
+            }
         });
     }
 

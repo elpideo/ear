@@ -20,5 +20,5 @@ mod samples;
 pub use dsp::MAX_BLOCK;
 pub use engine::{Engine, EngineError, EngineHandle, Transport, engine};
 pub use graph::{CompiledGraph, compile, compile_with};
-pub use render::{NoteEvent, RenderError, render, render_to_wav, write_wav};
+pub use render::{NoteEvent, RenderError, render, render_to_wav, render_with, write_wav};
 pub use samples::{SampleCache, SampleData, load_wav};

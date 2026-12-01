@@ -223,6 +223,19 @@ impl Engine {
         self.transport = transport;
     }
 
+    /// Comme [`Engine::set_transport`], pour un hôte qui ne donne pas
+    /// toujours sa position : sans elle, le moteur continue de compter les
+    /// battements lui-même.
+    pub fn set_host_transport(&mut self, playing: bool, tempo: Option<f64>, beats: Option<f64>) {
+        self.transport.playing = playing;
+        if let Some(tempo) = tempo.filter(|t| t.is_finite() && *t > 0.0) {
+            self.transport.tempo = tempo;
+        }
+        if let Some(beats) = beats.filter(|b| b.is_finite()) {
+            self.transport.beats = beats;
+        }
+    }
+
     /// Jette les messages en attente. À appeler juste avant
     /// [`Engine::install`], hors du traitement audio : le graphe installé
     /// reflète déjà le patch courant, et des messages plus anciens le
