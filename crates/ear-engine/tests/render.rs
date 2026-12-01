@@ -293,7 +293,7 @@ fn every_factory_preset_makes_sound_and_falls_silent() {
         let has_sequencer = patch
             .nodes()
             .iter()
-            .any(|n| n.kind == ModuleKind::Sequencer);
+            .any(|n| matches!(n.kind, ModuleKind::Sequencer | ModuleKind::PianoRoll));
         let events = [
             NoteEvent::on(0.0, 60),
             NoteEvent::on(0.0, 67),

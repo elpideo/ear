@@ -2,8 +2,8 @@
 //! appliqué au patch, qui peut le refuser.
 
 use ear_patch::{
-    MACRO_COUNT, ModuleKind, NodeId, Param, Patch, PortRef, SEQUENCER_FIRST_STEP_PARAM,
-    SEQUENCER_STEPS, SignalKind,
+    MACRO_COUNT, ModuleKind, NodeId, PIANO_ROLL_BARS, Param, Patch, PortRef,
+    SEQUENCER_FIRST_STEP_PARAM, SEQUENCER_STEPS, SignalKind,
 };
 use egui::{Align, Color32, Layout, Pos2, Ui};
 use egui_snarl::ui::{PinInfo, SnarlViewer};
@@ -12,6 +12,7 @@ use egui_snarl::{InPin, InPinId, NodeId as SnarlId, OutPin, OutPinId, Snarl};
 use crate::Change;
 use crate::keys::keyboard;
 use crate::knob::{KNOB_DIAMETER, format_value, knob};
+use crate::roll::piano_roll;
 
 /// Largeur de la colonne d'un réglage, avant mise à l'échelle.
 const COLUMN_WIDTH: f32 = 62.0;
@@ -120,6 +121,20 @@ impl Viewer<'_> {
         if let Some(note) = under_pointer {
             self.changes.push(Change::NoteOn(note));
             *self.pressed = Some((id, note));
+        }
+    }
+
+    /// Dessine la grille d'un piano roll et applique les notes modifiées.
+    fn show_roll(&mut self, id: NodeId, ui: &mut Ui, scale: f32) {
+        let Some(node) = self.patch.node(id) else {
+            return;
+        };
+        let choice = node.param("bars").unwrap_or(0.0) as usize;
+        let bars = PIANO_ROLL_BARS.get(choice).copied().unwrap_or(1);
+        if let Some(notes) = piano_roll(ui, scale, bars, node.notes())
+            && self.patch.set_notes(id, notes).is_ok()
+        {
+            self.changes.push(Change::Structure);
         }
     }
 
@@ -427,6 +442,7 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
             match kind {
                 ModuleKind::Keyboard => self.show_keys(id, ui, scale),
                 ModuleKind::Sampler => self.show_sample(id, ui, scale),
+                ModuleKind::PianoRoll => self.show_roll(id, ui, scale),
                 _ => {}
             }
             if kind == ModuleKind::Sequencer {

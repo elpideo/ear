@@ -15,8 +15,8 @@ pub use error::PatchError;
 pub use factory::factory_presets;
 pub use module::{
     KEYBOARD_OCTAVE_CENTER, KEYBOARD_OCTAVES, KEYBOARD_VOICES, MATH_OPERATIONS, MAX_VOICES,
-    ModuleKind, Param, Port, SEQUENCER_FIRST_STEP_PARAM, SEQUENCER_RATES, SEQUENCER_STEPS, Scale,
-    SignalKind, WAVEFORMS,
+    ModuleKind, PIANO_ROLL_BARS, Param, Port, SEQUENCER_FIRST_STEP_PARAM, SEQUENCER_RATES,
+    SEQUENCER_STEPS, Scale, SignalKind, WAVEFORMS,
 };
 
 /// Version courante du format de patch sérialisé.
@@ -25,7 +25,8 @@ pub use module::{
 ///   toutes les enveloppes.
 /// - 2 : les notes passent par un module « Clavier », câblé explicitement.
 /// - 3 : nouveaux modules, polyphonie, fichier d'échantillon, macros.
-pub const FORMAT_VERSION: u32 = 3;
+/// - 4 : piano roll, sous-patchs, oscilloscope.
+pub const FORMAT_VERSION: u32 = 4;
 
 /// Identifiant stable d'un nœud : jamais réutilisé au sein d'un patch.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -45,6 +46,29 @@ pub struct Node {
     /// Chemin du fichier WAV d'un échantillonneur.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sample: Option<String>,
+    /// Notes d'un piano roll, triées par début.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    notes: Vec<ClipNote>,
+}
+
+/// Note d'un piano roll. Les temps sont en noires depuis le début de la
+/// boucle.
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ClipNote {
+    pub start: f32,
+    pub length: f32,
+    /// Note MIDI.
+    pub note: u8,
+}
+
+impl ClipNote {
+    fn is_valid(&self) -> bool {
+        self.start.is_finite()
+            && self.length.is_finite()
+            && self.start >= 0.0
+            && self.length > 0.0
+            && self.note <= 127
+    }
 }
 
 impl Node {
@@ -55,6 +79,7 @@ impl Node {
             position,
             params: BTreeMap::new(),
             sample: None,
+            notes: Vec::new(),
         };
         node.fill_defaults();
         node
@@ -72,6 +97,11 @@ impl Node {
     /// Valeur d'un paramètre ; `None` si le module n'a pas ce paramètre.
     pub fn param(&self, id: &str) -> Option<f32> {
         self.params.get(id).copied()
+    }
+
+    /// Notes d'un piano roll, triées par début.
+    pub fn notes(&self) -> &[ClipNote] {
+        &self.notes
     }
 
     /// Valeurs des paramètres, dans l'ordre de [`ModuleKind::params`].
@@ -387,6 +417,17 @@ impl Patch {
         Ok(())
     }
 
+    /// Remplace les notes d'un piano roll. Elles sont triées par début.
+    pub fn set_notes(&mut self, id: NodeId, mut notes: Vec<ClipNote>) -> Result<(), PatchError> {
+        let node = self.node_mut(id)?;
+        if node.kind != ModuleKind::PianoRoll || notes.iter().any(|n| !n.is_valid()) {
+            return Err(PatchError::InvalidNotes(id));
+        }
+        notes.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.note.cmp(&b.note)));
+        node.notes = notes;
+        Ok(())
+    }
+
     /// Vérifie qu'un câble relie deux ports existants et compatibles.
     fn check_cable(&self, cable: &Cable) -> Result<(), PatchError> {
         let from = self
@@ -555,6 +596,11 @@ impl Patch {
             }
             if self.nodes[..index].iter().any(|n| n.id == node.id) {
                 return Err(PatchError::DuplicateNode(node.id));
+            }
+            let sorted = node.notes.windows(2).all(|w| w[0].start <= w[1].start);
+            let allowed = node.kind == ModuleKind::PianoRoll || node.notes.is_empty();
+            if !allowed || !sorted || node.notes.iter().any(|n| !n.is_valid()) {
+                return Err(PatchError::InvalidNotes(node.id));
             }
             for (name, &value) in &node.params {
                 let Some(param) = node.kind.params().iter().find(|p| p.id == name) else {

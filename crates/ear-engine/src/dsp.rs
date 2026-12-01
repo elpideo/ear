@@ -7,8 +7,8 @@
 use std::f32::consts::{PI, TAU};
 
 use ear_patch::{
-    KEYBOARD_OCTAVE_CENTER, ModuleKind, SEQUENCER_FIRST_STEP_PARAM, SEQUENCER_RATES,
-    SEQUENCER_STEPS,
+    ClipNote, KEYBOARD_OCTAVE_CENTER, ModuleKind, PIANO_ROLL_BARS, SEQUENCER_FIRST_STEP_PARAM,
+    SEQUENCER_RATES, SEQUENCER_STEPS,
 };
 
 use crate::effects::{Delay, Distortion, Math, Mixer, Module, Noise, Reverb, SampleData, Sampler};
@@ -378,11 +378,67 @@ impl Sequencer {
     }
 }
 
+/// Piano roll : joue ses notes en boucle d'après la position de lecture de
+/// l'hôte. Monophonique : si des notes se recouvrent, la dernière commencée
+/// l'emporte.
+#[derive(Clone, Debug)]
+pub(crate) struct PianoRoll {
+    /// Notes triées par début.
+    notes: Vec<ClipNote>,
+    /// Longueur de la boucle, en noires.
+    length: f64,
+    /// Note en cours à l'échantillon précédent.
+    playing: Option<usize>,
+    /// Dernière hauteur jouée, tenue pendant les silences.
+    pitch: f32,
+}
+
+impl PianoRoll {
+    pub fn new(notes: &[ClipNote]) -> Self {
+        Self {
+            notes: notes.to_vec(),
+            length: 4.0,
+            playing: None,
+            pitch: 0.0,
+        }
+    }
+
+    fn process(&mut self, ctx: &Context, pitch: &mut [f32], gate: &mut [f32]) {
+        let transport = ctx.transport;
+        let beats_per_sample = transport.tempo / 60.0 / f64::from(ctx.sample_rate);
+        for (i, (pitch, gate)) in pitch.iter_mut().zip(gate.iter_mut()).enumerate() {
+            let position = (transport.beats + beats_per_sample * i as f64).rem_euclid(self.length);
+            let current = if transport.playing {
+                self.notes.iter().rposition(|note| {
+                    let start = f64::from(note.start);
+                    start <= position && position < start + f64::from(note.length)
+                })
+            } else {
+                None
+            };
+            if let Some(index) = current {
+                self.pitch = (f32::from(self.notes[index].note) - REFERENCE_NOTE) / 12.0;
+            }
+            // Deux notes qui s'enchaînent : le gate retombe un échantillon
+            // pour redéclencher les enveloppes.
+            let chained = current.is_some() && self.playing.is_some() && current != self.playing;
+            *gate = if current.is_some() && !chained {
+                1.0
+            } else {
+                0.0
+            };
+            *pitch = self.pitch;
+            self.playing = current;
+        }
+    }
+}
+
 /// Traitement d'un nœud du graphe compilé.
 #[derive(Clone, Debug)]
 pub(crate) enum Processor {
     Keyboard(Keyboard),
     Sequencer(Sequencer),
+    PianoRoll(PianoRoll),
     Oscillator(Oscillator),
     Filter(Filter),
     Envelope(Envelope),
@@ -427,6 +483,7 @@ impl Processor {
         params: impl Iterator<Item = f32>,
         voice: usize,
         sample: Option<std::sync::Arc<SampleData>>,
+        notes: &[ClipNote],
     ) -> Self {
         let mut processor = match kind {
             ModuleKind::Keyboard => Processor::Keyboard(Keyboard {
@@ -472,6 +529,7 @@ impl Processor {
                 pitches: [0.0; SEQUENCER_STEPS],
                 active: [true; SEQUENCER_STEPS],
             }),
+            ModuleKind::PianoRoll => Processor::PianoRoll(PianoRoll::new(notes)),
             ModuleKind::Noise => Processor::Noise(Noise::new(voice)),
             ModuleKind::Sampler => Processor::Sampler(Sampler::new(sample)),
             ModuleKind::Delay => Processor::Delay(Delay::new()),
@@ -508,6 +566,10 @@ impl Processor {
             return;
         }
         match (self, index) {
+            (Processor::PianoRoll(roll), 0) => {
+                let bars = PIANO_ROLL_BARS.get(value.round() as usize).copied();
+                roll.length = 4.0 * bars.unwrap_or(1) as f64;
+            }
             (Processor::Keyboard(k), 0) => k.octave = value - KEYBOARD_OCTAVE_CENTER,
             (Processor::Oscillator(o), 0) => o.waveform = Waveform::from_param(value),
             (Processor::Oscillator(o), 1) => {
@@ -542,7 +604,10 @@ impl Processor {
                 f(&mut filter.cutoff);
                 f(&mut filter.resonance);
             }
-            Processor::Keyboard(_) | Processor::Sequencer(_) | Processor::Envelope(_) => {}
+            Processor::Keyboard(_)
+            | Processor::Sequencer(_)
+            | Processor::PianoRoll(_)
+            | Processor::Envelope(_) => {}
             Processor::Lfo(l) => f(&mut l.depth),
             Processor::Vca(s) | Processor::Output(s) => f(s),
             _ => {}
@@ -578,6 +643,10 @@ impl Processor {
             (Processor::Keyboard(new), Processor::Keyboard(old)) => {
                 new.seen_trigger = old.seen_trigger;
                 new.held = old.held;
+            }
+            (Processor::PianoRoll(new), Processor::PianoRoll(old)) => {
+                // Les notes ont pu changer : seule la hauteur tenue se reprend.
+                new.pitch = old.pitch;
             }
             (Processor::Envelope(new), Processor::Envelope(old)) => {
                 new.stage = old.stage;
@@ -619,7 +688,10 @@ impl Processor {
                 e.gate = false;
             }
             Processor::Lfo(l) => l.phase = 0.0,
-            Processor::Vca(_) | Processor::Output(_) => {}
+            Processor::PianoRoll(roll) => {
+                roll.playing = None;
+                roll.pitch = 0.0;
+            }
             _ => {}
         }
         with_module!(self, module => module.reset(), _ => {});
@@ -639,7 +711,10 @@ impl Processor {
         len: usize,
     ) {
         // Modules à deux sorties : hauteur et gate.
-        if matches!(self, Processor::Keyboard(_) | Processor::Sequencer(_)) {
+        if matches!(
+            self,
+            Processor::Keyboard(_) | Processor::Sequencer(_) | Processor::PianoRoll(_)
+        ) {
             let [pitch, gate, ..] = outputs else {
                 return;
             };
@@ -647,6 +722,7 @@ impl Processor {
             match self {
                 Processor::Keyboard(keyboard) => keyboard.process(ctx, pitch, gate),
                 Processor::Sequencer(sequencer) => sequencer.process(ctx, pitch, gate),
+                Processor::PianoRoll(roll) => roll.process(ctx, pitch, gate),
                 _ => {}
             }
             return;
@@ -737,7 +813,7 @@ mod tests {
                 .find(|(id, _)| *id == p.id)
                 .map_or(p.default, |&(_, v)| v)
         });
-        let mut processor = Processor::new(kind, params, 0, None);
+        let mut processor = Processor::new(kind, params, 0, None, &[]);
         processor.prepare(SR);
         processor
     }
@@ -855,6 +931,53 @@ mod tests {
         };
         let [_, gate] = run_sequencer(&mut sequencer, playing, 256);
         assert!(gate.iter().all(|&g| g == 1.0));
+    }
+
+    #[test]
+    fn piano_roll_plays_its_notes_in_a_loop() {
+        let note = |start, length, note| ClipNote {
+            start,
+            length,
+            note,
+        };
+        // Une mesure : do, puis mi et sol enchaînés, puis un silence.
+        let notes = [note(0.0, 0.5, 60), note(1.0, 1.0, 64), note(2.0, 0.5, 67)];
+        let mut roll = Processor::new(ModuleKind::PianoRoll, [0.0].into_iter(), 0, None, &notes);
+        roll.prepare(SR);
+        let playing = Transport {
+            playing: true,
+            tempo: 120.0,
+            beats: 0.0,
+        };
+        // 120 à la noire : 24 000 échantillons par temps, 96 000 par mesure.
+        let [pitch, gate] = run_sequencer(&mut roll, playing, 120_000);
+        let beat = 24_000;
+        assert_eq!((pitch[100], gate[100]), (0.0, 1.0), "do");
+        assert_eq!(gate[beat / 2 + 100], 0.0, "silence après le do");
+        assert_eq!(pitch[beat / 2 + 100], 0.0, "la hauteur est tenue");
+        assert_eq!(
+            (pitch[beat + 100], gate[beat + 100]),
+            (4.0 / 12.0, 1.0),
+            "mi"
+        );
+        // Le sol s'enchaîne au mi : le gate retombe un seul échantillon.
+        let seam = &gate[2 * beat - 4..2 * beat + 4];
+        assert_eq!(seam.iter().filter(|&&g| g == 0.0).count(), 1, "{seam:?}");
+        assert_eq!((pitch[2 * beat + 4], gate[2 * beat + 4]), (7.0 / 12.0, 1.0));
+        assert_eq!(gate[3 * beat + 100], 0.0, "silence en fin de mesure");
+        assert_eq!(
+            (pitch[4 * beat + 100], gate[4 * beat + 100]),
+            (0.0, 1.0),
+            "la boucle reprend"
+        );
+
+        // À l'arrêt, rien ne joue.
+        let stopped = Transport {
+            playing: false,
+            ..playing
+        };
+        let [_, gate] = run_sequencer(&mut roll, stopped, 256);
+        assert!(gate.iter().all(|&g| g == 0.0));
     }
 
     #[test]

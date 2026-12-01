@@ -431,3 +431,55 @@ fn factory_presets_are_valid_and_laid_out() {
     names.dedup();
     assert_eq!(names.len(), presets.len());
 }
+
+#[test]
+fn piano_roll_notes_are_sorted_checked_and_saved() {
+    let mut patch = Patch::new();
+    let roll = patch.add_node(ModuleKind::PianoRoll, [0.0, 0.0]);
+    let osc = patch.add_node(ModuleKind::Oscillator, [0.0, 0.0]);
+    let note = |start, length, note| ClipNote {
+        start,
+        length,
+        note,
+    };
+    patch
+        .set_notes(
+            roll,
+            vec![note(2.0, 1.0, 64), note(0.0, 0.5, 60), note(1.0, 0.25, 67)],
+        )
+        .unwrap();
+    let starts: Vec<f32> = patch
+        .node(roll)
+        .unwrap()
+        .notes()
+        .iter()
+        .map(|n| n.start)
+        .collect();
+    assert_eq!(starts, [0.0, 1.0, 2.0]);
+    assert_eq!(Patch::from_json(&patch.to_json()).unwrap(), patch);
+
+    assert_eq!(
+        patch.set_notes(osc, vec![note(0.0, 1.0, 60)]),
+        Err(PatchError::InvalidNotes(osc))
+    );
+    for bad in [
+        note(-1.0, 1.0, 60),
+        note(0.0, 0.0, 60),
+        note(f32::NAN, 1.0, 60),
+        note(0.0, 1.0, 200),
+    ] {
+        assert_eq!(
+            patch.set_notes(roll, vec![bad]),
+            Err(PatchError::InvalidNotes(roll))
+        );
+    }
+    assert_eq!(
+        patch.node(roll).unwrap().notes().len(),
+        3,
+        "le patch est resté intact"
+    );
+    assert_eq!(
+        patch.connect(port(roll, "pitch"), port(osc, "pitch")),
+        Ok(())
+    );
+}

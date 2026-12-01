@@ -31,6 +31,8 @@ pub enum PatchError {
         to: SignalKind,
     },
     DuplicateCable,
+    /// Notes de piano roll invalides, ou posées sur un autre module.
+    InvalidNotes(NodeId),
     /// Numéro de macro hors limites, ou macros incohérentes.
     UnknownMacro(usize),
     /// Le câblage forme une boucle sans retard.
@@ -67,6 +69,7 @@ impl fmt::Display for PatchError {
                 )
             }
             Self::DuplicateCable => write!(f, "ce câble existe déjà"),
+            Self::InvalidNotes(id) => write!(f, "notes invalides sur le nœud {}", id.0),
             Self::UnknownMacro(index) => write!(f, "macro {} invalide", index + 1),
             Self::Cycle => write!(f, "le câblage forme une boucle"),
             Self::UnsupportedVersion(v) => write!(f, "version de format {v} non prise en charge"),

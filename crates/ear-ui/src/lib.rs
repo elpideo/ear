@@ -8,6 +8,7 @@ mod history;
 mod keys;
 mod knob;
 mod presets;
+mod roll;
 mod viewer;
 
 use std::path::PathBuf;

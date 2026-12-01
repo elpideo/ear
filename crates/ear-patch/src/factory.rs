@@ -1,6 +1,6 @@
 //! Presets fournis avec Ear.
 
-use crate::{ModuleKind, NodeId, Patch, PortRef};
+use crate::{ClipNote, ModuleKind, NodeId, Patch, PortRef};
 
 /// Petit constructeur de patch, pour écrire les presets lisiblement.
 struct Builder {
@@ -46,8 +46,8 @@ impl Builder {
 }
 
 use ModuleKind::{
-    Delay, Envelope, Filter, Keyboard, Lfo, Mixer, Noise, Oscillator, Output, Reverb, Sequencer,
-    Vca,
+    Delay, Envelope, Filter, Keyboard, Lfo, Mixer, Noise, Oscillator, Output, PianoRoll, Reverb,
+    Sequencer, Vca,
 };
 
 const SAW: f32 = 1.0;
@@ -239,6 +239,48 @@ fn wind() -> Patch {
     b.finish()
 }
 
+fn melody() -> Patch {
+    let mut b = Builder::new();
+    let roll = b.add(PianoRoll, &[("bars", 1.0)]);
+    // Deux mesures : une montée en croches, puis une note tenue.
+    let line = [60, 63, 67, 70, 72, 70, 67, 63, 58, 62, 65, 69];
+    let mut notes: Vec<ClipNote> = line
+        .into_iter()
+        .enumerate()
+        .map(|(index, note)| ClipNote {
+            start: index as f32 * 0.5,
+            length: 0.5,
+            note,
+        })
+        .collect();
+    notes.push(ClipNote {
+        start: 6.0,
+        length: 2.0,
+        note: 67,
+    });
+    b.patch
+        .set_notes(roll, notes)
+        .expect("notes de preset valides");
+    let osc = b.add(Oscillator, &[("waveform", TRIANGLE)]);
+    let env = b.add(
+        Envelope,
+        &[
+            ("attack", 0.005),
+            ("decay", 0.2),
+            ("sustain", 0.5),
+            ("release", 0.15),
+        ],
+    );
+    let vca = b.add(Vca, &[]);
+    let reverb = b.add(Reverb, &[("size", 0.5), ("mix", 0.25)]);
+    let out = b.add(Output, &[("volume", 0.5)]);
+    b.wire((roll, "pitch"), (osc, "pitch"));
+    b.wire((roll, "gate"), (env, "gate"));
+    b.chain(&[osc, vca, reverb, out]);
+    b.wire((env, "out"), (vca, "cv"));
+    b.finish()
+}
+
 /// Les presets fournis, avec leur nom.
 pub fn factory_presets() -> Vec<(&'static str, Patch)> {
     vec![
@@ -247,6 +289,7 @@ pub fn factory_presets() -> Vec<(&'static str, Patch)> {
         ("Lead", lead()),
         ("Carillon", bells()),
         ("Séquence", sequence()),
+        ("Mélodie", melody()),
         ("Vent", wind()),
     ]
 }

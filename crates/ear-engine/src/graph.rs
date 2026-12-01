@@ -139,7 +139,15 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
         nodes.push(GraphNode {
             id,
             processors: (0..node_voices)
-                .map(|voice| Processor::new(node.kind, node.param_values(), voice, sample.clone()))
+                .map(|voice| {
+                    Processor::new(
+                        node.kind,
+                        node.param_values(),
+                        voice,
+                        sample.clone(),
+                        node.notes(),
+                    )
+                })
                 .collect(),
             inputs,
             first_buffer: buffer_total,

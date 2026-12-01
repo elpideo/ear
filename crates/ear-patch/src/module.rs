@@ -186,6 +186,8 @@ pub enum ModuleKind {
     Math,
     /// Séquenceur à pas, calé sur le tempo de l'hôte.
     Sequencer,
+    /// Mélodie dessinée sur une grille, jouée en boucle au tempo de l'hôte.
+    PianoRoll,
 }
 
 use Scale::{Linear, Logarithmic};
@@ -342,11 +344,17 @@ const SEQUENCER_PARAMS: &[Param] = &[
     Param::choice("on8", "Pas 8", &["Non", "Oui"], 1),
 ];
 
+/// Longueurs de boucle du piano roll, en mesures de quatre temps, dans
+/// l'ordre des valeurs du paramètre `bars`.
+pub const PIANO_ROLL_BARS: &[usize] = &[1, 2, 4];
+const PIANO_ROLL_PARAMS: &[Param] = &[Param::choice("bars", "Mesures", &["1", "2", "4"], 0)];
+
 impl ModuleKind {
     /// Tous les modules, dans l'ordre du menu d'ajout.
-    pub const ALL: [ModuleKind; 15] = [
+    pub const ALL: [ModuleKind; 16] = [
         ModuleKind::Keyboard,
         ModuleKind::Sequencer,
+        ModuleKind::PianoRoll,
         ModuleKind::Oscillator,
         ModuleKind::Noise,
         ModuleKind::Sampler,
@@ -380,6 +388,7 @@ impl ModuleKind {
             ModuleKind::Mixer => "Mixeur",
             ModuleKind::Math => "Maths",
             ModuleKind::Sequencer => "Séquenceur",
+            ModuleKind::PianoRoll => "Piano roll",
         }
     }
 
@@ -387,9 +396,11 @@ impl ModuleKind {
         match self {
             ModuleKind::Oscillator => OSCILLATOR_INPUTS,
             ModuleKind::Filter => FILTER_INPUTS,
-            ModuleKind::Keyboard | ModuleKind::Lfo | ModuleKind::Noise | ModuleKind::Sequencer => {
-                &[]
-            }
+            ModuleKind::Keyboard
+            | ModuleKind::Lfo
+            | ModuleKind::Noise
+            | ModuleKind::Sequencer
+            | ModuleKind::PianoRoll => &[],
             ModuleKind::Sampler => SAMPLER_INPUTS,
             ModuleKind::Delay | ModuleKind::Reverb | ModuleKind::Distortion => OUTPUT_INPUTS,
             ModuleKind::Mixer => MIXER_INPUTS,
@@ -402,7 +413,9 @@ impl ModuleKind {
 
     pub fn outputs(self) -> &'static [Port] {
         match self {
-            ModuleKind::Keyboard | ModuleKind::Sequencer => KEYBOARD_OUTPUTS,
+            ModuleKind::Keyboard | ModuleKind::Sequencer | ModuleKind::PianoRoll => {
+                KEYBOARD_OUTPUTS
+            }
             ModuleKind::Oscillator
             | ModuleKind::Filter
             | ModuleKind::Vca
@@ -435,6 +448,7 @@ impl ModuleKind {
             ModuleKind::Mixer => MIXER_PARAMS,
             ModuleKind::Math => MATH_PARAMS,
             ModuleKind::Sequencer => SEQUENCER_PARAMS,
+            ModuleKind::PianoRoll => PIANO_ROLL_PARAMS,
         }
     }
 
