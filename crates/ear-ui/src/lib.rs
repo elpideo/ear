@@ -121,12 +121,18 @@ impl PatchEditor {
         patch: &mut Patch,
     ) -> Result<Vec<Change>, PresetError> {
         let loaded = self.presets.load(name)?;
+        Ok(self.load_patch(loaded, patch))
+    }
+
+    /// Remplace le patch par `new` (preset fourni, par exemple) ;
+    /// l'opération est annulable.
+    pub fn load_patch(&mut self, new: Patch, patch: &mut Patch) -> Vec<Change> {
         let mut changes = Vec::new();
         self.history.commit(patch);
-        self.replace(patch, loaded, &mut changes);
+        self.replace(patch, new, &mut changes);
         self.history.commit(patch);
         self.mirror = patch.clone();
-        Ok(changes)
+        changes
     }
 
     fn toolbar(&mut self, ui: &mut Ui, patch: &mut Patch, changes: &mut Vec<Change>) {
@@ -142,6 +148,16 @@ impl PatchEditor {
             ui.separator();
 
             ui.menu_button("Presets", |ui| {
+                ui.label("Presets fournis");
+                for (name, preset) in ear_patch::factory_presets() {
+                    if ui.button(name).clicked() {
+                        changes.extend(self.load_patch(preset, patch));
+                        self.status = Some(format!("Preset « {name} » chargé."));
+                        ui.close_menu();
+                    }
+                }
+                ui.separator();
+                ui.label("Mes presets");
                 let names = self.presets.list();
                 if names.is_empty() {
                     ui.weak("Aucun preset enregistré");

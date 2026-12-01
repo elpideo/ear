@@ -296,3 +296,25 @@ fn every_module_can_be_drawn() {
     }
     assert_eq!(patch, original);
 }
+
+#[test]
+fn factory_presets_load_into_the_editor_and_can_be_undone() {
+    let mut patch = Patch::default_synth();
+    let original = patch.clone();
+    let mut editor = editor(&patch);
+    let ctx = egui::Context::default();
+    for (name, preset) in ear_patch::factory_presets() {
+        assert_eq!(
+            editor.load_patch(preset.clone(), &mut patch),
+            [Change::Structure],
+            "{name}"
+        );
+        assert_eq!(patch, preset);
+        assert_eq!(editor.snarl.node_ids().count(), preset.nodes().len());
+        assert_eq!(editor.snarl.wires().count(), preset.cables().len());
+        assert_eq!(frame(&ctx, &mut editor, &mut patch), [], "{name}");
+        assert_eq!(patch, preset, "dessiner le preset ne le modifie pas");
+    }
+    while !editor.undo(&mut patch).is_empty() {}
+    assert_eq!(patch, original);
+}

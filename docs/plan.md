@@ -87,7 +87,7 @@ l'éditeur à l'écran.
   distorsion, mixeur, utilitaires mathématiques
 - [x] Séquenceur à pas sous forme de nœud, synchronisé sur le tempo du DAW
 - [x] Macros : exposer quelques paramètres au DAW pour l'automation
-- Bibliothèque de presets fournie
+- [x] Bibliothèque de presets fournie
 
 ## Jalon 3 : finition et ouverture
 

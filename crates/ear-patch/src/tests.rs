@@ -396,3 +396,38 @@ fn normalizing_a_parameter_round_trips() {
     let cutoff = &ModuleKind::Filter.params()[0];
     assert!((cutoff.denormalize(0.5) - 632.5).abs() < 1.0);
 }
+
+#[test]
+fn factory_presets_are_valid_and_laid_out() {
+    let presets = factory_presets();
+    assert!(presets.len() >= 5);
+    for (name, patch) in &presets {
+        assert_eq!(patch.validate(), Ok(()), "{name}");
+        assert!(
+            patch.nodes().iter().any(|n| n.kind == ModuleKind::Output),
+            "{name}"
+        );
+        assert_eq!(
+            &Patch::from_json(&patch.to_json()).unwrap(),
+            patch,
+            "{name}"
+        );
+        // Aucun module n'est posé sur un autre, et le signal va vers la droite.
+        for (index, node) in patch.nodes().iter().enumerate() {
+            assert!(
+                patch.nodes()[..index]
+                    .iter()
+                    .all(|n| n.position != node.position),
+                "{name}"
+            );
+        }
+        for cable in patch.cables() {
+            let from = patch.node(cable.from.node).unwrap().position[0];
+            let to = patch.node(cable.to.node).unwrap().position[0];
+            assert!(from < to, "{name}");
+        }
+    }
+    let mut names: Vec<&str> = presets.iter().map(|(name, _)| *name).collect();
+    names.dedup();
+    assert_eq!(names.len(), presets.len());
+}

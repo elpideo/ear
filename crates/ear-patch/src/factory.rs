@@ -1,0 +1,252 @@
+//! Presets fournis avec Ear.
+
+use crate::{ModuleKind, NodeId, Patch, PortRef};
+
+/// Petit constructeur de patch, pour écrire les presets lisiblement.
+struct Builder {
+    patch: Patch,
+}
+
+impl Builder {
+    fn new() -> Self {
+        Self {
+            patch: Patch::new(),
+        }
+    }
+
+    /// Ajoute un module et règle ses paramètres.
+    fn add(&mut self, kind: ModuleKind, params: &[(&str, f32)]) -> NodeId {
+        let id = self.patch.add_node(kind, [0.0, 0.0]);
+        for &(param, value) in params {
+            self.patch
+                .set_param(id, param, value)
+                .expect("paramètre de preset valide");
+        }
+        id
+    }
+
+    /// Câble `from.port` vers `to.port`.
+    fn wire(&mut self, from: (NodeId, &str), to: (NodeId, &str)) {
+        self.patch
+            .connect(PortRef::new(from.0, from.1), PortRef::new(to.0, to.1))
+            .expect("câble de preset valide");
+    }
+
+    /// Enchaîne des modules par leurs ports `out` et `in`.
+    fn chain(&mut self, nodes: &[NodeId]) {
+        for pair in nodes.windows(2) {
+            self.wire((pair[0], "out"), (pair[1], "in"));
+        }
+    }
+
+    fn finish(mut self) -> Patch {
+        self.patch.auto_layout();
+        self.patch
+    }
+}
+
+use ModuleKind::{
+    Delay, Envelope, Filter, Keyboard, Lfo, Mixer, Noise, Oscillator, Output, Reverb, Sequencer,
+    Vca,
+};
+
+const SAW: f32 = 1.0;
+const SQUARE: f32 = 2.0;
+const SINE: f32 = 0.0;
+const TRIANGLE: f32 = 3.0;
+
+fn bass() -> Patch {
+    let mut b = Builder::new();
+    let keys = b.add(Keyboard, &[("octave", 2.0), ("legato", 1.0)]);
+    let osc = b.add(Oscillator, &[("waveform", SAW)]);
+    let filter = b.add(
+        Filter,
+        &[("cutoff", 180.0), ("resonance", 0.35), ("mod_amount", 3.5)],
+    );
+    let env = b.add(
+        Envelope,
+        &[
+            ("attack", 0.003),
+            ("decay", 0.25),
+            ("sustain", 0.35),
+            ("release", 0.12),
+        ],
+    );
+    let vca = b.add(Vca, &[]);
+    let out = b.add(Output, &[("volume", 0.6)]);
+    b.wire((keys, "pitch"), (osc, "pitch"));
+    b.wire((keys, "gate"), (env, "gate"));
+    b.chain(&[osc, filter, vca, out]);
+    b.wire((env, "out"), (filter, "cutoff"));
+    b.wire((env, "out"), (vca, "cv"));
+    b.finish()
+}
+
+fn pad() -> Patch {
+    let mut b = Builder::new();
+    let keys = b.add(Keyboard, &[("voices", 3.0)]);
+    let osc_a = b.add(Oscillator, &[("waveform", SAW), ("fine", -8.0)]);
+    let osc_b = b.add(Oscillator, &[("waveform", SAW), ("fine", 9.0)]);
+    let mixer = b.add(Mixer, &[("level1", 0.5), ("level2", 0.5)]);
+    let lfo = b.add(Lfo, &[("rate", 0.15), ("depth", 0.4)]);
+    let filter = b.add(
+        Filter,
+        &[("cutoff", 900.0), ("resonance", 0.15), ("mod_amount", 1.0)],
+    );
+    let env = b.add(
+        Envelope,
+        &[
+            ("attack", 0.8),
+            ("decay", 1.0),
+            ("sustain", 0.8),
+            ("release", 1.8),
+        ],
+    );
+    let vca = b.add(Vca, &[]);
+    let reverb = b.add(Reverb, &[("size", 0.85), ("damping", 0.5), ("mix", 0.45)]);
+    let out = b.add(Output, &[("volume", 0.25)]);
+    for osc in [osc_a, osc_b] {
+        b.wire((keys, "pitch"), (osc, "pitch"));
+    }
+    b.wire((keys, "gate"), (env, "gate"));
+    b.wire((osc_a, "out"), (mixer, "in1"));
+    b.wire((osc_b, "out"), (mixer, "in2"));
+    b.chain(&[mixer, filter, vca, reverb, out]);
+    b.wire((lfo, "out"), (filter, "cutoff"));
+    b.wire((env, "out"), (vca, "cv"));
+    b.finish()
+}
+
+fn lead() -> Patch {
+    let mut b = Builder::new();
+    let keys = b.add(Keyboard, &[("octave", 4.0), ("legato", 1.0)]);
+    let vibrato = b.add(Lfo, &[("rate", 5.5), ("depth", 0.012)]);
+    let osc = b.add(Oscillator, &[("waveform", SQUARE)]);
+    let filter = b.add(Filter, &[("cutoff", 2_400.0), ("resonance", 0.45)]);
+    let env = b.add(
+        Envelope,
+        &[
+            ("attack", 0.01),
+            ("decay", 0.3),
+            ("sustain", 0.75),
+            ("release", 0.25),
+        ],
+    );
+    let vca = b.add(Vca, &[]);
+    let delay = b.add(Delay, &[("time", 0.33), ("feedback", 0.4), ("mix", 0.3)]);
+    let out = b.add(Output, &[("volume", 0.4)]);
+    b.wire((keys, "pitch"), (osc, "pitch"));
+    b.wire((vibrato, "out"), (osc, "pitch"));
+    b.wire((keys, "gate"), (env, "gate"));
+    b.chain(&[osc, filter, vca, delay, out]);
+    b.wire((env, "out"), (vca, "cv"));
+    b.finish()
+}
+
+fn bells() -> Patch {
+    let mut b = Builder::new();
+    let keys = b.add(Keyboard, &[("voices", 3.0), ("octave", 4.0)]);
+    let body = b.add(Oscillator, &[("waveform", SINE)]);
+    let shimmer = b.add(Oscillator, &[("waveform", TRIANGLE), ("tune", 19.0)]);
+    let mixer = b.add(Mixer, &[("level1", 0.7), ("level2", 0.2)]);
+    let env = b.add(
+        Envelope,
+        &[
+            ("attack", 0.002),
+            ("decay", 1.2),
+            ("sustain", 0.0),
+            ("release", 1.2),
+        ],
+    );
+    let vca = b.add(Vca, &[]);
+    let reverb = b.add(Reverb, &[("size", 0.7), ("damping", 0.3), ("mix", 0.35)]);
+    let out = b.add(Output, &[("volume", 0.35)]);
+    for osc in [body, shimmer] {
+        b.wire((keys, "pitch"), (osc, "pitch"));
+    }
+    b.wire((keys, "gate"), (env, "gate"));
+    b.wire((body, "out"), (mixer, "in1"));
+    b.wire((shimmer, "out"), (mixer, "in2"));
+    b.chain(&[mixer, vca, reverb, out]);
+    b.wire((env, "out"), (vca, "cv"));
+    b.finish()
+}
+
+fn sequence() -> Patch {
+    let mut b = Builder::new();
+    let steps = [0.0, 12.0, 7.0, 3.0, 10.0, 7.0, 15.0, 12.0];
+    let names = [
+        "pitch1", "pitch2", "pitch3", "pitch4", "pitch5", "pitch6", "pitch7", "pitch8",
+    ];
+    let mut params = vec![("rate", 2.0), ("gate", 0.45)];
+    params.extend(names.into_iter().zip(steps));
+    let sequencer = b.add(Sequencer, &params);
+    let osc = b.add(Oscillator, &[("waveform", SAW), ("tune", -12.0)]);
+    let filter = b.add(
+        Filter,
+        &[("cutoff", 400.0), ("resonance", 0.55), ("mod_amount", 3.0)],
+    );
+    let env = b.add(
+        Envelope,
+        &[
+            ("attack", 0.002),
+            ("decay", 0.12),
+            ("sustain", 0.2),
+            ("release", 0.08),
+        ],
+    );
+    let vca = b.add(Vca, &[]);
+    let delay = b.add(Delay, &[("time", 0.375), ("feedback", 0.35), ("mix", 0.25)]);
+    let out = b.add(Output, &[("volume", 0.4)]);
+    b.wire((sequencer, "pitch"), (osc, "pitch"));
+    b.wire((sequencer, "gate"), (env, "gate"));
+    b.chain(&[osc, filter, vca, delay, out]);
+    b.wire((env, "out"), (filter, "cutoff"));
+    b.wire((env, "out"), (vca, "cv"));
+    b.finish()
+}
+
+fn wind() -> Patch {
+    let mut b = Builder::new();
+    let keys = b.add(Keyboard, &[]);
+    let noise = b.add(Noise, &[("level", 0.8)]);
+    let lfo = b.add(
+        Lfo,
+        &[("rate", 0.25), ("depth", 0.9), ("waveform", TRIANGLE)],
+    );
+    let filter = b.add(
+        Filter,
+        &[("cutoff", 700.0), ("resonance", 0.75), ("mod_amount", 1.5)],
+    );
+    let env = b.add(
+        Envelope,
+        &[
+            ("attack", 1.2),
+            ("decay", 1.0),
+            ("sustain", 0.9),
+            ("release", 2.5),
+        ],
+    );
+    let vca = b.add(Vca, &[]);
+    let reverb = b.add(Reverb, &[("size", 0.9), ("damping", 0.6), ("mix", 0.4)]);
+    let out = b.add(Output, &[("volume", 0.3)]);
+    b.wire((keys, "gate"), (env, "gate"));
+    b.wire((noise, "out"), (filter, "in"));
+    b.chain(&[filter, vca, reverb, out]);
+    b.wire((lfo, "out"), (filter, "cutoff"));
+    b.wire((keys, "pitch"), (filter, "cutoff"));
+    b.wire((env, "out"), (vca, "cv"));
+    b.finish()
+}
+
+/// Les presets fournis, avec leur nom.
+pub fn factory_presets() -> Vec<(&'static str, Patch)> {
+    vec![
+        ("Basse ronde", bass()),
+        ("Nappe", pad()),
+        ("Lead", lead()),
+        ("Carillon", bells()),
+        ("Séquence", sequence()),
+        ("Vent", wind()),
+    ]
+}

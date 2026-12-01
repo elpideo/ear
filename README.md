@@ -22,8 +22,15 @@ distribué comme plugin CLAP / VST3 (avec une version autonome).
   l'écran, jouable à la souris (une voix, priorité à la dernière note).
 - Un oscillateur sans câble de hauteur joue le do central en continu ; une
   enveloppe sans câble de gate reste fermée.
-- Les presets sont des fichiers JSON rangés dans le dossier de données de
-  l'utilisateur (`Ear/Presets`).
+- Le module « Clavier » règle aussi le nombre de voix (jusqu'à 8) et le
+  mode legato.
+- Le module « Séquenceur » joue huit pas, calés sur le tempo de l'hôte ; il
+  ne joue que pendant la lecture.
+- Clic droit sur un potentiomètre : le confier à l'une des huit macros, que
+  l'hôte peut automatiser.
+- Le menu « Presets » propose des presets fournis ; les vôtres sont des
+  fichiers JSON rangés dans le dossier de données de l'utilisateur
+  (`Ear/Presets`).
 
 ## Développement
 

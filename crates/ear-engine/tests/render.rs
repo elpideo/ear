@@ -281,3 +281,38 @@ fn a_sequencer_plays_the_patch_in_time_without_any_key() {
     // Hôte à l'arrêt : silence.
     assert_eq!(peak(&render(&patch, SR, 1.0, &[]).unwrap()), 0.0);
 }
+
+#[test]
+fn every_factory_preset_makes_sound_and_falls_silent() {
+    let playing = Transport {
+        playing: true,
+        tempo: 120.0,
+        beats: 0.0,
+    };
+    for (name, patch) in ear_patch::factory_presets() {
+        let has_sequencer = patch
+            .nodes()
+            .iter()
+            .any(|n| n.kind == ModuleKind::Sequencer);
+        let events = [
+            NoteEvent::on(0.0, 60),
+            NoteEvent::on(0.0, 67),
+            NoteEvent::off(2.5, 60),
+            NoteEvent::off(2.5, 67),
+        ];
+        let samples = render_with(&patch, SR, 3.0, &events, playing).unwrap();
+        assert!(samples.iter().all(|x| x.is_finite()), "{name}");
+        let loudest = peak(seconds(&samples, 0.0, 2.5));
+        assert!(loudest > 0.02, "{name} est trop faible : {loudest}");
+        assert!(loudest <= 1.0, "{name} sature : {loudest}");
+
+        // Hôte à l'arrêt et touches relâchées : le son finit par s'éteindre.
+        if !has_sequencer {
+            let tail = render(&patch, SR, 14.0, &events[..]).unwrap();
+            assert!(
+                peak(seconds(&tail, 13.5, 14.0)) < 1e-3,
+                "{name} ne s'éteint pas"
+            );
+        }
+    }
+}

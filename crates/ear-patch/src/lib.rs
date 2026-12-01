@@ -4,6 +4,7 @@
 //! audio ne connaît que lui, l'interface ne fait que le lire et le modifier.
 
 mod error;
+mod factory;
 mod module;
 
 use std::collections::BTreeMap;
@@ -11,6 +12,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 pub use error::PatchError;
+pub use factory::factory_presets;
 pub use module::{
     KEYBOARD_OCTAVE_CENTER, KEYBOARD_OCTAVES, KEYBOARD_VOICES, MATH_OPERATIONS, MAX_VOICES,
     ModuleKind, Param, Port, SEQUENCER_FIRST_STEP_PARAM, SEQUENCER_RATES, SEQUENCER_STEPS, Scale,
@@ -506,6 +508,42 @@ impl Patch {
             Ok(order)
         } else {
             Err(PatchError::Cycle)
+        }
+    }
+
+    /// Dispose les modules en colonnes, de gauche à droite dans le sens du
+    /// signal : chaque module est placé à droite de ceux qui l'alimentent.
+    pub fn auto_layout(&mut self) {
+        const COLUMN: f32 = 300.0;
+        const ROW: f32 = 250.0;
+        let Ok(order) = self.topological_order() else {
+            return;
+        };
+        let mut columns: Vec<(NodeId, usize)> = Vec::with_capacity(order.len());
+        for &id in &order {
+            let column = self
+                .cables
+                .iter()
+                .filter(|c| c.to.node == id)
+                .filter_map(|c| columns.iter().find(|(n, _)| *n == c.from.node))
+                .map(|&(_, column)| column + 1)
+                .max()
+                .unwrap_or(0);
+            columns.push((id, column));
+        }
+        let mut rows: Vec<usize> = Vec::new();
+        for (id, column) in columns {
+            if rows.len() <= column {
+                rows.resize(column + 1, 0);
+            }
+            let position = [
+                20.0 + column as f32 * COLUMN,
+                20.0 + rows[column] as f32 * ROW,
+            ];
+            rows[column] += 1;
+            if let Ok(node) = self.node_mut(id) {
+                node.position = position;
+            }
         }
     }
 
