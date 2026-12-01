@@ -3,6 +3,13 @@
 //! L'état du plugin est le patch sérialisé : l'hôte le sauvegarde avec son
 //! projet et le rend à l'ouverture.
 
+// La macro `nih_export_vst3!` (via `vst3_com`) produit un point-virgule de trop
+// que les compilateurs récents signalent. Le code fautif est dans une
+// dépendance : l'avertissement est neutralisé ici, et `unknown_lints` couvre
+// les compilateurs qui ne connaissent pas encore ce nom.
+#![allow(unknown_lints)]
+#![allow(semicolon_in_expressions_from_non_local_macros)]
+
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
