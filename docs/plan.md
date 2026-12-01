@@ -92,7 +92,7 @@ l'éditeur à l'écran.
 ## Jalon 3 : finition et ouverture
 
 - [x] Piano roll intégré (module monophonique, boucle de 1 à 4 mesures)
-- Sous-patchs (un groupe de nœuds devient un module réutilisable)
+- [x] Sous-patchs (un groupe de nœuds devient un module réutilisable)
 - Visualisation sur les câbles (niveau, oscilloscope)
 - Évaluation de `Vizia` ou d'un rendu sur mesure pour un look « instrument »
 - Mode script pour utilisateurs avancés, qui produit le même `Patch`

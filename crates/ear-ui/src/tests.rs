@@ -59,6 +59,9 @@ fn act(
         removal: &mut removal,
         pressed: &mut editor.pressed,
         macro_values: editor.macro_values,
+        inside: !editor.path.is_empty(),
+        open: &mut None,
+        modules: &editor.modules,
     };
     gesture(&mut viewer, &mut editor.snarl);
     viewer.apply_removal(&mut editor.snarl);
@@ -317,4 +320,96 @@ fn factory_presets_load_into_the_editor_and_can_be_undone() {
     }
     while !editor.undo(&mut patch).is_empty() {}
     assert_eq!(patch, original);
+}
+
+#[test]
+fn modules_can_be_grouped_then_opened_and_edited_inside() {
+    let mut patch = Patch::default_synth();
+    let (osc, filter) = (patch.nodes()[0].id, patch.nodes()[1].id);
+    let mut editor = editor(&patch);
+    let ctx = egui::Context::default();
+    frame(&ctx, &mut editor, &mut patch);
+
+    assert_eq!(
+        editor.group(&[osc, filter], &mut patch),
+        [Change::Structure]
+    );
+    let group = patch.nodes().last().unwrap().id;
+    assert_eq!(
+        editor.snarl.node_ids().count(),
+        5,
+        "la vue montre le sous-patch"
+    );
+    assert_eq!(editor.snarl.wires().count(), patch.cables().len());
+    frame(&ctx, &mut editor, &mut patch);
+
+    // On entre : la vue montre le contenu, avec ses frontières.
+    editor.open_subpatch(group, &patch);
+    assert_eq!(editor.path(), [group]);
+    assert_eq!(editor.snarl.node_ids().count(), 4);
+    assert_eq!(frame(&ctx, &mut editor, &mut patch), []);
+
+    // Un réglage fait à l'intérieur recompile le patch.
+    let cutoff = &ModuleKind::Filter.params()[0];
+    let changes = act(&mut editor, patch_at(&mut patch, &[group]), |v, _| {
+        v.set_param_for_test(filter, 0, cutoff, 300.0)
+    });
+    assert_eq!(changes, [Change::Structure]);
+    let inner = patch.subpatch(&[group]).unwrap();
+    assert_eq!(inner.node(filter).unwrap().param("cutoff"), Some(300.0));
+    frame(&ctx, &mut editor, &mut patch);
+
+    // Annuler deux fois : le réglage, puis le regroupement. Le sous-patch
+    // ouvert n'existe plus, la vue remonte au patch principal.
+    editor.undo(&mut patch);
+    assert_eq!(editor.path(), [group]);
+    editor.undo(&mut patch);
+    assert_eq!(editor.path(), []);
+    assert_eq!(patch, Patch::default_synth());
+    assert_eq!(editor.snarl.node_ids().count(), 6);
+}
+
+/// Le niveau affiché par l'éditeur, comme le prend [`PatchEditor::show`].
+fn patch_at<'a>(patch: &'a mut Patch, path: &[NodeId]) -> &'a mut Patch {
+    patch.subpatch_mut(path).unwrap()
+}
+
+#[test]
+fn an_impossible_grouping_is_explained() {
+    let mut patch = Patch::default_synth();
+    let original = patch.clone();
+    let (osc, vca) = (patch.nodes()[0].id, patch.nodes()[2].id);
+    let mut editor = editor(&patch);
+    assert_eq!(editor.group(&[osc, vca], &mut patch), []);
+    assert_eq!(patch, original);
+    assert!(
+        editor
+            .status
+            .as_deref()
+            .unwrap()
+            .starts_with("Regroupement impossible")
+    );
+}
+
+#[test]
+fn a_subpatch_saved_as_a_module_can_be_inserted_again() {
+    let mut patch = Patch::default_synth();
+    let (osc, filter) = (patch.nodes()[0].id, patch.nodes()[1].id);
+    let dir = std::env::temp_dir().join(format!("ear-ui-modules-{}", std::process::id()));
+    let mut editor = PatchEditor::new(&patch, dir.join("Presets"));
+    editor.group(&[osc, filter], &mut patch);
+    let group = patch.nodes().last().unwrap().id;
+    let inner = patch.node(group).unwrap().inner().unwrap().clone();
+
+    editor.modules.save("Voix filtrée", &inner).unwrap();
+    assert_eq!(editor.modules.list(), ["Voix filtrée"]);
+    assert_eq!(editor.modules.dir(), dir.join("Modules"));
+    let copy = patch.add_subpatch(
+        editor.modules.load("Voix filtrée").unwrap(),
+        None,
+        [0.0, 0.0],
+    );
+    assert_eq!(patch.node(copy).unwrap().inner(), Some(&inner));
+    assert_eq!(patch.validate(), Ok(()));
+    std::fs::remove_dir_all(dir).unwrap();
 }

@@ -13,12 +13,14 @@
 mod dsp;
 mod effects;
 mod engine;
+mod flatten;
 mod graph;
 mod render;
 mod samples;
 
 pub use dsp::MAX_BLOCK;
 pub use engine::{Engine, EngineError, EngineHandle, Transport, engine};
+pub use flatten::{FlatId, flat_id, flat_id_at};
 pub use graph::{CompiledGraph, compile, compile_with};
 pub use render::{NoteEvent, RenderError, render, render_to_wav, render_with, write_wav};
 pub use samples::{SampleCache, SampleData, load_wav};

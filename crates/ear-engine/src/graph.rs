@@ -4,6 +4,7 @@ use ear_patch::{KEYBOARD_VOICES, MACRO_COUNT, ModuleKind, NodeId, Param, Patch, 
 
 use crate::dsp::{Context, MAX_BLOCK, MAX_INPUTS, MAX_OUTPUTS, Processor, Voice};
 use crate::engine::Transport;
+use crate::flatten::{FlatId, FlatNode, flatten};
 use crate::samples::SampleCache;
 
 /// Sortie d'un nœud, vue depuis une entrée qu'elle alimente.
@@ -18,7 +19,8 @@ struct Source {
 }
 
 struct GraphNode {
-    id: NodeId,
+    /// Identifiant à plat : celui du nœud pour le patch principal.
+    id: FlatId,
     /// Un traitement par voix ; un seul pour un nœud monophonique.
     processors: Vec<Processor>,
     /// Pour chaque entrée, les sorties qui y arrivent.
@@ -42,7 +44,7 @@ pub struct CompiledGraph {
     /// Tampons de sortie des nœuds, dans l'ordre des nœuds.
     buffers: Vec<[f32; MAX_BLOCK]>,
     /// Rang de chaque nœud, trié par identifiant.
-    lookup: Vec<(NodeId, usize)>,
+    lookup: Vec<(FlatId, usize)>,
     /// Tampons des modules de sortie.
     outputs: Vec<usize>,
     voices: usize,
@@ -60,11 +62,12 @@ fn per_voice(kind: ModuleKind) -> bool {
     )
 }
 
-/// Nombre de voix et mode legato demandés par les claviers du patch.
-fn voice_settings(patch: &Patch) -> (usize, bool) {
+/// Nombre de voix et mode legato demandés par les claviers du patch, sous-patchs
+/// compris.
+fn voice_settings(nodes: &[FlatNode]) -> (usize, bool) {
     let mut voices = 1;
     let mut legato = false;
-    for node in patch.nodes() {
+    for node in nodes.iter().map(|n| n.node) {
         if node.kind != ModuleKind::Keyboard {
             continue;
         }
@@ -83,46 +86,31 @@ pub fn compile(patch: &Patch) -> Result<CompiledGraph, PatchError> {
 /// Compile un patch en prenant les échantillons dans `samples`, qui garde en
 /// mémoire les fichiers déjà lus. À appeler hors du thread audio.
 pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<CompiledGraph, PatchError> {
-    let order = patch.topological_order()?;
-    let rank = |id: NodeId| order.iter().position(|&n| n == id);
-    let (voices, legato) = voice_settings(patch);
+    // Les sous-patchs disparaissent ici : il ne reste que des modules
+    // ordinaires, dans l'ordre d'évaluation.
+    let flat = flatten(patch)?;
+    let (voices, legato) = voice_settings(&flat);
 
-    // Les nœuds sont visités dans l'ordre topologique : la polyphonie d'un
-    // nœud se déduit de celle de ses sources, déjà connue.
-    let mut nodes: Vec<GraphNode> = Vec::with_capacity(order.len());
+    // La polyphonie d'un nœud se déduit de celle de ses sources, déjà
+    // connue puisqu'elles le précèdent.
+    let mut nodes: Vec<GraphNode> = Vec::with_capacity(flat.len());
     let mut outputs = Vec::new();
     let mut buffer_total = 0;
-    for &id in &order {
-        let node = patch.node(id).ok_or(PatchError::UnknownNode(id))?;
+    for flat_node in &flat {
+        let node = flat_node.node;
         assert!(node.kind.inputs().len() <= MAX_INPUTS);
         assert!(node.kind.outputs().len() <= MAX_OUTPUTS);
 
         let mut inputs: [Vec<Source>; MAX_INPUTS] = Default::default();
-        for cable in patch.cables().iter().filter(|c| c.to.node == id) {
-            let from = patch
-                .node(cable.from.node)
-                .ok_or(PatchError::UnknownNode(cable.from.node))?;
-            let output = from.kind.output_index(&cable.from.port).ok_or_else(|| {
-                PatchError::UnknownOutput {
-                    node: from.id,
-                    port: cable.from.port.clone(),
-                }
-            })?;
-            let port =
-                node.kind
-                    .input_index(&cable.to.port)
-                    .ok_or_else(|| PatchError::UnknownInput {
-                        node: id,
-                        port: cable.to.port.clone(),
-                    })?;
-            let source = rank(from.id)
-                .and_then(|index| nodes.get(index))
-                .ok_or(PatchError::Cycle)?;
-            inputs[port].push(Source {
-                buffer: source.first_buffer + output,
-                stride: source.buffer_count,
-                voices: source.processors.len(),
-            });
+        for (port, sources) in flat_node.sources.iter().enumerate() {
+            for &(source, output) in sources {
+                let source = nodes.get(source).ok_or(PatchError::Cycle)?;
+                inputs[port].push(Source {
+                    buffer: source.first_buffer + output,
+                    stride: source.buffer_count,
+                    voices: source.processors.len(),
+                });
+            }
         }
 
         let fed_by_voices = inputs.iter().flatten().any(|s| s.voices > 1);
@@ -137,7 +125,7 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
         // Un fichier illisible donne un échantillonneur muet, pas une erreur.
         let sample = node.sample.as_deref().and_then(|path| samples.get(path));
         nodes.push(GraphNode {
-            id,
+            id: flat_node.id,
             processors: (0..node_voices)
                 .map(|voice| {
                     Processor::new(
@@ -156,13 +144,20 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
         buffer_total += buffer_count * node_voices;
     }
 
-    let mut lookup: Vec<_> = order.iter().enumerate().map(|(i, &id)| (id, i)).collect();
+    let mut lookup: Vec<_> = nodes.iter().enumerate().map(|(i, n)| (n.id, i)).collect();
     lookup.sort_unstable();
+    let rank = |id: FlatId| {
+        lookup
+            .binary_search_by_key(&id, |&(id, _)| id)
+            .ok()
+            .map(|i| lookup[i].1)
+    };
+    // Les macros ne pilotent que des modules du patch principal.
     let mut macros = [None; MACRO_COUNT];
     for (index, slot) in macros.iter_mut().enumerate() {
         *slot = patch
             .macro_binding(index)
-            .and_then(|(node, param, description)| Some((rank(node)?, param, description)));
+            .and_then(|(node, param, description)| Some((rank(node.0)?, param, description)));
     }
     Ok(CompiledGraph {
         buffers: vec![[0.0; MAX_BLOCK]; buffer_total],
@@ -187,7 +182,7 @@ impl CompiledGraph {
         self.legato
     }
 
-    fn index_of(&self, id: NodeId) -> Option<usize> {
+    fn index_of(&self, id: FlatId) -> Option<usize> {
         self.lookup
             .binary_search_by_key(&id, |&(id, _)| id)
             .ok()
@@ -219,7 +214,7 @@ impl CompiledGraph {
     }
 
     pub(crate) fn set_param(&mut self, node: NodeId, param: usize, value: f32) {
-        if let Some(index) = self.index_of(node) {
+        if let Some(index) = self.index_of(node.0) {
             for processor in &mut self.nodes[index].processors {
                 processor.set_param(param, value);
             }

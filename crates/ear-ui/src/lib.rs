@@ -58,13 +58,23 @@ pub struct PatchEditor {
     pressed: Option<(NodeId, u8)>,
     /// Position de chaque macro chez l'hôte, si elle est connue.
     macro_values: Option<[f32; MACRO_COUNT]>,
+    /// Sous-patchs ouverts, du patch principal vers celui qui est affiché.
+    path: Vec<NodeId>,
+    /// Modules réutilisables : des sous-patchs enregistrés.
+    modules: PresetStore,
 }
+
+/// Identifiant de la vue egui-snarl, pour retrouver sa sélection.
+const SNARL_ID: &str = "ear-patch";
 
 impl PatchEditor {
     /// Crée un éditeur pour `patch`. Les presets sont lus et écrits dans
     /// `presets_dir`.
     pub fn new(patch: &Patch, presets_dir: impl Into<PathBuf>) -> Self {
+        let presets_dir = presets_dir.into();
         Self {
+            path: Vec::new(),
+            modules: PresetStore::new(presets_dir.with_file_name("Modules")),
             snarl: build_snarl(patch),
             mirror: patch.clone(),
             history: History::new(patch),
@@ -82,10 +92,55 @@ impl PatchEditor {
         self.macro_values = Some(values);
     }
 
+    /// Sous-patchs ouverts, du patch principal vers celui qui est affiché.
+    pub fn path(&self) -> &[NodeId] {
+        &self.path
+    }
+
+    /// Reconstruit la vue pour le niveau affiché. Si le sous-patch ouvert
+    /// n'existe plus (annulation, état restauré), on remonte.
+    fn rebuild(&mut self, patch: &Patch) {
+        while patch.subpatch(&self.path).is_none() {
+            self.path.pop();
+        }
+        self.snarl = build_snarl(patch.subpatch(&self.path).unwrap_or(patch));
+    }
+
+    /// Entre dans le sous-patch `id` du niveau affiché.
+    pub fn open_subpatch(&mut self, id: NodeId, patch: &Patch) {
+        self.path.push(id);
+        self.rebuild(patch);
+    }
+
+    /// Revient à un niveau qui contient le niveau affiché : `depth` est le
+    /// nombre de sous-patchs qui restent ouverts.
+    pub fn close_to(&mut self, depth: usize, patch: &Patch) {
+        self.path.truncate(depth);
+        self.rebuild(patch);
+    }
+
+    /// Regroupe des modules du niveau affiché dans un sous-patch.
+    pub fn group(&mut self, ids: &[NodeId], patch: &mut Patch) -> Vec<Change> {
+        let Some(current) = patch.subpatch_mut(&self.path) else {
+            return Vec::new();
+        };
+        match current.group(ids) {
+            Ok(_) => {
+                self.status = Some("Modules regroupés dans un sous-patch.".to_owned());
+                self.rebuild(patch);
+                vec![Change::Structure]
+            }
+            Err(error) => {
+                self.status = Some(format!("Regroupement impossible : {error}."));
+                Vec::new()
+            }
+        }
+    }
+
     /// Remplace tout le patch (annulation, chargement de preset).
     fn replace(&mut self, patch: &mut Patch, new: Patch, changes: &mut Vec<Change>) {
         *patch = new;
-        self.snarl = build_snarl(patch);
+        self.rebuild(patch);
         changes.push(Change::Structure);
     }
 
@@ -134,6 +189,55 @@ impl PatchEditor {
         self.history.commit(patch);
         self.mirror = patch.clone();
         changes
+    }
+
+    /// Fil d'Ariane des sous-patchs ouverts, et regroupement de la sélection.
+    fn navigation(
+        &mut self,
+        ui: &mut Ui,
+        patch: &mut Patch,
+        selected: &[NodeId],
+        changes: &mut Vec<Change>,
+    ) {
+        ui.horizontal(|ui| {
+            let mut target = None;
+            if ui
+                .add_enabled(!self.path.is_empty(), egui::Button::new("Patch principal"))
+                .clicked()
+            {
+                target = Some(0);
+            }
+            for depth in 1..=self.path.len() {
+                let name = patch
+                    .subpatch(&self.path[..depth - 1])
+                    .and_then(|level| level.node(self.path[depth - 1]))
+                    .and_then(|node| node.label.clone())
+                    .unwrap_or_else(|| "Sous-patch".to_owned());
+                ui.label("›");
+                if ui
+                    .add_enabled(depth < self.path.len(), egui::Button::new(name))
+                    .clicked()
+                {
+                    target = Some(depth);
+                }
+            }
+            if let Some(depth) = target {
+                self.close_to(depth, patch);
+            }
+            ui.separator();
+            let group = ui
+                .add_enabled(
+                    !selected.is_empty(),
+                    egui::Button::new("Grouper la sélection"),
+                )
+                .on_hover_text(
+                    "Regroupe les modules sélectionnés dans un sous-patch.\n\
+                     Maj + glisser sur le fond pour sélectionner plusieurs modules.",
+                );
+            if group.clicked() {
+                changes.extend(self.group(selected, patch));
+            }
+        });
     }
 
     fn toolbar(&mut self, ui: &mut Ui, patch: &mut Patch, changes: &mut Vec<Change>) {
@@ -207,7 +311,7 @@ impl PatchEditor {
         // Le patch a changé sans nous (l'hôte a restauré un état) : la vue
         // est reconstruite.
         if *patch != self.mirror {
-            self.snarl = build_snarl(patch);
+            self.rebuild(patch);
         }
 
         let typing = ui.ctx().wants_keyboard_input();
@@ -216,42 +320,57 @@ impl PatchEditor {
         } else if !typing && ui.input_mut(|i| i.consume_shortcut(&UNDO)) {
             changes.extend(self.undo(patch));
         }
+        let selected: Vec<NodeId> = Snarl::<NodeId>::get_selected_nodes(SNARL_ID, ui)
+            .into_iter()
+            .filter_map(|id| self.snarl.get_node(id).copied())
+            .collect();
         self.toolbar(ui, patch, &mut changes);
+        self.navigation(ui, patch, &selected, &mut changes);
         ui.separator();
 
-        let mut removal = None;
-        let mut viewer = Viewer {
-            patch,
-            changes: &mut changes,
-            status: &mut self.status,
-            removal: &mut removal,
-            pressed: &mut self.pressed,
-            macro_values: self.macro_values,
-        };
-        let style = SnarlStyle {
-            collapsible: Some(false),
-            pin_placement: Some(PinPlacement::Edge),
-            ..SnarlStyle::new()
-        };
-        self.snarl.show(&mut viewer, &style, "ear-patch", ui);
-        viewer.apply_removal(&mut self.snarl);
-
-        // Les déplacements de modules font partie du patch.
-        for (position, &node) in self.snarl.nodes_pos() {
-            let position = [position.x, position.y];
-            if patch.node(node).is_some_and(|n| n.position != position) {
-                let _ = patch.set_position(node, position);
-            }
-        }
-
-        // Bouton relâché, ou module supprimé pendant qu'une touche était
-        // tenue : la note ne doit pas rester bloquée.
         let pointer_down = ui.input(|i| i.pointer.any_down());
-        if let Some((node, note)) = self.pressed
-            && (!pointer_down || patch.node(node).is_none())
-        {
+        let inside = !self.path.is_empty();
+        let mut open = None;
+        let mut key_released = false;
+        if let Some(current) = patch.subpatch_mut(&self.path) {
+            let mut removal = None;
+            let mut viewer = Viewer {
+                patch: current,
+                changes: &mut changes,
+                status: &mut self.status,
+                removal: &mut removal,
+                pressed: &mut self.pressed,
+                macro_values: self.macro_values.filter(|_| !inside),
+                inside,
+                open: &mut open,
+                modules: &self.modules,
+            };
+            let style = SnarlStyle {
+                collapsible: Some(false),
+                pin_placement: Some(PinPlacement::Edge),
+                ..SnarlStyle::new()
+            };
+            self.snarl.show(&mut viewer, &style, SNARL_ID, ui);
+            viewer.apply_removal(&mut self.snarl);
+
+            // Les déplacements de modules font partie du patch.
+            for (position, &node) in self.snarl.nodes_pos() {
+                let position = [position.x, position.y];
+                if current.node(node).is_some_and(|n| n.position != position) {
+                    let _ = current.set_position(node, position);
+                }
+            }
+            // Bouton relâché, ou module supprimé pendant qu'une touche était
+            // tenue : la note ne doit pas rester bloquée.
+            key_released = self
+                .pressed
+                .is_some_and(|(node, _)| !pointer_down || current.node(node).is_none());
+        }
+        if key_released && let Some((_, note)) = self.pressed.take() {
             changes.push(Change::NoteOff(note));
-            self.pressed = None;
+        }
+        if let Some(id) = open {
+            self.open_subpatch(id, patch);
         }
 
         // Un geste (glisser un potentiomètre, déplacer un module) ne devient

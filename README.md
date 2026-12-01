@@ -28,6 +28,12 @@ distribué comme plugin CLAP / VST3 (avec une version autonome).
   ne joue que pendant la lecture.
 - Clic droit sur un potentiomètre : le confier à l'une des huit macros, que
   l'hôte peut automatiser.
+- Le module « Piano roll » joue en boucle une mélodie dessinée sur sa
+  grille : un clic pose ou retire une note, glisser vers la droite l'allonge.
+- « Grouper la sélection » range les modules sélectionnés (Maj + glisser sur
+  le fond) dans un sous-patch. Son bouton « Ouvrir » montre son contenu ;
+  « Enregistrer » en fait un module réutilisable, proposé dans le menu
+  d'ajout.
 - Le menu « Presets » propose des presets fournis ; les vôtres sont des
   fichiers JSON rangés dans le dossier de données de l'utilisateur
   (`Ear/Presets`).

@@ -5,6 +5,7 @@
 
 mod error;
 mod factory;
+mod group;
 mod module;
 
 use std::collections::BTreeMap;
@@ -14,9 +15,9 @@ use serde::{Deserialize, Serialize};
 pub use error::PatchError;
 pub use factory::factory_presets;
 pub use module::{
-    KEYBOARD_OCTAVE_CENTER, KEYBOARD_OCTAVES, KEYBOARD_VOICES, MATH_OPERATIONS, MAX_VOICES,
-    ModuleKind, PIANO_ROLL_BARS, Param, Port, SEQUENCER_FIRST_STEP_PARAM, SEQUENCER_RATES,
-    SEQUENCER_STEPS, Scale, SignalKind, WAVEFORMS,
+    BOUNDARY_PORTS, KEYBOARD_OCTAVE_CENTER, KEYBOARD_OCTAVES, KEYBOARD_VOICES, MATH_OPERATIONS,
+    MAX_VOICES, ModuleKind, PIANO_ROLL_BARS, Param, Port, SEQUENCER_FIRST_STEP_PARAM,
+    SEQUENCER_RATES, SEQUENCER_STEPS, Scale, SignalKind, WAVEFORMS,
 };
 
 /// Version courante du format de patch sérialisé.
@@ -49,6 +50,12 @@ pub struct Node {
     /// Notes d'un piano roll, triées par début.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     notes: Vec<ClipNote>,
+    /// Nom donné à un sous-patch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// Contenu d'un sous-patch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    inner: Option<Box<Patch>>,
 }
 
 /// Note d'un piano roll. Les temps sont en noires depuis le début de la
@@ -80,6 +87,8 @@ impl Node {
             params: BTreeMap::new(),
             sample: None,
             notes: Vec::new(),
+            label: None,
+            inner: (kind == ModuleKind::SubPatch).then(|| Box::new(Patch::new())),
         };
         node.fill_defaults();
         node
@@ -97,6 +106,11 @@ impl Node {
     /// Valeur d'un paramètre ; `None` si le module n'a pas ce paramètre.
     pub fn param(&self, id: &str) -> Option<f32> {
         self.params.get(id).copied()
+    }
+
+    /// Contenu d'un sous-patch ; `None` pour les autres modules.
+    pub fn inner(&self) -> Option<&Patch> {
+        self.inner.as_deref()
     }
 
     /// Notes d'un piano roll, triées par début.
@@ -588,14 +602,72 @@ impl Patch {
         }
     }
 
+    /// Patch contenu dans le sous-patch désigné par `path` : la suite des
+    /// sous-patchs à ouvrir depuis ce patch. Un chemin vide désigne ce patch.
+    pub fn subpatch(&self, path: &[NodeId]) -> Option<&Patch> {
+        match path.split_first() {
+            None => Some(self),
+            Some((&first, rest)) => self.node(first)?.inner()?.subpatch(rest),
+        }
+    }
+
+    /// Comme [`Patch::subpatch`], en écriture.
+    pub fn subpatch_mut(&mut self, path: &[NodeId]) -> Option<&mut Patch> {
+        match path.split_first() {
+            None => Some(self),
+            Some((&first, rest)) => self
+                .nodes
+                .iter_mut()
+                .find(|n| n.id == first)?
+                .inner
+                .as_deref_mut()?
+                .subpatch_mut(rest),
+        }
+    }
+
+    /// Ajoute un sous-patch contenant `inner`.
+    pub fn add_subpatch(
+        &mut self,
+        inner: Patch,
+        label: Option<String>,
+        position: [f32; 2],
+    ) -> NodeId {
+        let id = self.add_node(ModuleKind::SubPatch, position);
+        if let Ok(node) = self.node_mut(id) {
+            node.inner = Some(Box::new(inner));
+            node.label = label.filter(|l| !l.trim().is_empty());
+        }
+        id
+    }
+
+    /// Nomme un sous-patch.
+    pub fn set_label(&mut self, id: NodeId, label: Option<String>) -> Result<(), PatchError> {
+        self.node_mut(id)?.label = label.filter(|l| !l.trim().is_empty());
+        Ok(())
+    }
+
+    /// Profondeur maximale d'imbrication des sous-patchs.
+    pub const MAX_DEPTH: usize = 8;
+
     /// Vérifie la cohérence de tout le patch.
     pub fn validate(&self) -> Result<(), PatchError> {
+        self.validate_at(0)
+    }
+
+    fn validate_at(&self, depth: usize) -> Result<(), PatchError> {
         for (index, node) in self.nodes.iter().enumerate() {
             if node.id.0 == 0 || node.id.0 >= self.next_id {
                 return Err(PatchError::InvalidNodeId(node.id));
             }
             if self.nodes[..index].iter().any(|n| n.id == node.id) {
                 return Err(PatchError::DuplicateNode(node.id));
+            }
+            match (&node.inner, node.kind) {
+                (Some(inner), ModuleKind::SubPatch) if depth < Self::MAX_DEPTH => {
+                    inner.validate_at(depth + 1)?;
+                }
+                (None, kind) if kind != ModuleKind::SubPatch => {}
+                _ => return Err(PatchError::InvalidSubPatch(node.id)),
             }
             let sorted = node.notes.windows(2).all(|w| w[0].start <= w[1].start);
             let allowed = node.kind == ModuleKind::PianoRoll || node.notes.is_empty();

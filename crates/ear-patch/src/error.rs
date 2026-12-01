@@ -31,6 +31,14 @@ pub enum PatchError {
         to: SignalKind,
     },
     DuplicateCable,
+    /// Sous-patch sans contenu, trop imbriqué, ou contenu posé sur un autre
+    /// module.
+    InvalidSubPatch(NodeId),
+    /// Le regroupement demanderait plus d'entrées ou de sorties qu'un
+    /// sous-patch n'en a.
+    TooManyPorts,
+    /// Rien à regrouper.
+    EmptySelection,
     /// Notes de piano roll invalides, ou posées sur un autre module.
     InvalidNotes(NodeId),
     /// Numéro de macro hors limites, ou macros incohérentes.
@@ -69,6 +77,12 @@ impl fmt::Display for PatchError {
                 )
             }
             Self::DuplicateCable => write!(f, "ce câble existe déjà"),
+            Self::InvalidSubPatch(id) => write!(f, "sous-patch {} invalide", id.0),
+            Self::TooManyPorts => write!(
+                f,
+                "trop de câbles traversent la sélection (4 entrées et 4 sorties au plus)"
+            ),
+            Self::EmptySelection => write!(f, "aucun module sélectionné"),
             Self::InvalidNotes(id) => write!(f, "notes invalides sur le nœud {}", id.0),
             Self::UnknownMacro(index) => write!(f, "macro {} invalide", index + 1),
             Self::Cycle => write!(f, "le câblage forme une boucle"),

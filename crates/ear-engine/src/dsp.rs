@@ -19,7 +19,7 @@ pub const MAX_BLOCK: usize = 64;
 /// Nombre maximal d'entrées d'un module.
 pub(crate) const MAX_INPUTS: usize = 4;
 /// Nombre maximal de sorties d'un module.
-pub(crate) const MAX_OUTPUTS: usize = 2;
+pub(crate) const MAX_OUTPUTS: usize = 4;
 /// Note MIDI de référence : hauteur d'un oscillateur dont l'entrée de
 /// hauteur vaut zéro (do central).
 const REFERENCE_NOTE: f32 = 60.0;
@@ -530,6 +530,12 @@ impl Processor {
                 active: [true; SEQUENCER_STEPS],
             }),
             ModuleKind::PianoRoll => Processor::PianoRoll(PianoRoll::new(notes)),
+            // Les sous-patchs et leurs frontières disparaissent à la mise à
+            // plat : ces modules ne sont jamais exécutés. Un mixeur sans
+            // entrée, donc muet, tient leur place.
+            ModuleKind::SubPatch | ModuleKind::SubInput | ModuleKind::SubOutput => {
+                Processor::Mixer(Mixer::new())
+            }
             ModuleKind::Noise => Processor::Noise(Noise::new(voice)),
             ModuleKind::Sampler => Processor::Sampler(Sampler::new(sample)),
             ModuleKind::Delay => Processor::Delay(Delay::new()),

@@ -9,10 +9,10 @@ use egui::{Align, Color32, Layout, Pos2, Ui};
 use egui_snarl::ui::{PinInfo, SnarlViewer};
 use egui_snarl::{InPin, InPinId, NodeId as SnarlId, OutPin, OutPinId, Snarl};
 
-use crate::Change;
 use crate::keys::keyboard;
 use crate::knob::{KNOB_DIAMETER, format_value, knob};
 use crate::roll::piano_roll;
+use crate::{Change, PresetStore};
 
 /// Largeur de la colonne d'un réglage, avant mise à l'échelle.
 const COLUMN_WIDTH: f32 = 62.0;
@@ -80,6 +80,12 @@ pub(crate) struct Viewer<'a> {
     /// Position de chaque macro chez l'hôte, si elle est connue : un
     /// potentiomètre piloté par une macro la suit.
     pub macro_values: Option<[f32; MACRO_COUNT]>,
+    /// Le niveau affiché est un sous-patch.
+    pub inside: bool,
+    /// Sous-patch dans lequel entrer une fois le dessin terminé.
+    pub open: &'a mut Option<NodeId>,
+    /// Modules réutilisables enregistrés.
+    pub modules: &'a PresetStore,
 }
 
 impl Viewer<'_> {
@@ -122,6 +128,49 @@ impl Viewer<'_> {
             self.changes.push(Change::NoteOn(note));
             *self.pressed = Some((id, note));
         }
+    }
+
+    /// Corps d'un sous-patch : son nom, et les boutons pour l'ouvrir ou
+    /// l'enregistrer comme module réutilisable.
+    fn show_subpatch(&mut self, id: NodeId, ui: &mut Ui, scale: f32) {
+        let Some(node) = self.patch.node(id) else {
+            return;
+        };
+        let current = node.label.clone().unwrap_or_default();
+        let memory = ui.id().with(("ear-label", id.0));
+        let mut text = ui
+            .data(|d| d.get_temp::<String>(memory))
+            .unwrap_or_else(|| current.clone());
+        let response = ui.add(
+            egui::TextEdit::singleline(&mut text)
+                .hint_text("Nom du sous-patch")
+                .desired_width(SAMPLE_FIELD_WIDTH * scale * 0.7),
+        );
+        if response.lost_focus() {
+            ui.data_mut(|d| d.remove::<String>(memory));
+            let _ = self.patch.set_label(id, Some(text.trim().to_owned()));
+        } else if response.has_focus() {
+            ui.data_mut(|d| d.insert_temp(memory, text));
+        }
+        ui.horizontal(|ui| {
+            if ui.button("Ouvrir").clicked() {
+                *self.open = Some(id);
+            }
+            if ui
+                .button("Enregistrer")
+                .on_hover_text(format!(
+                    "Enregistre ce sous-patch comme module réutilisable, sous son nom.\nDossier : {}",
+                    self.modules.dir().display()
+                ))
+                .clicked()
+                && let Some(inner) = self.patch.node(id).and_then(|n| n.inner())
+            {
+                *self.status = Some(match self.modules.save(&current, inner) {
+                    Ok(()) => format!("Module « {current} » enregistré."),
+                    Err(error) => format!("Enregistrement impossible : {error}."),
+                });
+            }
+        });
     }
 
     /// Dessine la grille d'un piano roll et applique les notes modifiées.
@@ -263,10 +312,17 @@ impl Viewer<'_> {
         }
     }
 
+    #[cfg(test)]
+    pub fn set_param_for_test(&mut self, id: NodeId, index: usize, param: &Param, value: f32) {
+        self.set_param(id, index, param, value);
+    }
+
     /// Applique un réglage au patch et le signale au moteur.
     fn set_param(&mut self, id: NodeId, index: usize, param: &Param, value: f32) {
         if let Ok(value) = self.patch.set_param(id, param.id, value) {
-            self.changes.push(if param.structural {
+            // Le moteur ne règle directement que les modules du patch
+            // principal : dans un sous-patch, on recompile.
+            self.changes.push(if param.structural || self.inside {
                 Change::Structure
             } else {
                 Change::Param {
@@ -288,7 +344,8 @@ impl Viewer<'_> {
         scale: f32,
     ) {
         // Un paramètre piloté par une macro affiche la valeur automatisée.
-        let macro_index = self.patch.macro_of(id, param.id);
+        // Les macros ne pilotent que les modules du patch principal.
+        let macro_index = self.patch.macro_of(id, param.id).filter(|_| !self.inside);
         if let (Some(index), Some(values)) = (macro_index, self.macro_values) {
             value = param.denormalize(values[index]);
         }
@@ -304,7 +361,7 @@ impl Viewer<'_> {
             };
             if param.choices.is_empty() {
                 let (_, response) = knob(ui, param, &mut value, scale);
-                if !param.structural {
+                if !param.structural && !self.inside {
                     response.context_menu(|ui| self.show_macro_menu(id, param, macro_index, ui));
                 }
                 ui.small(format_value(param, value));
@@ -348,8 +405,11 @@ impl Viewer<'_> {
 
 impl SnarlViewer<NodeId> for Viewer<'_> {
     fn title(&mut self, node: &NodeId) -> String {
-        self.kind(*node)
-            .map_or_else(String::new, |kind| kind.label().to_owned())
+        self.patch.node(*node).map_or_else(String::new, |node| {
+            node.label
+                .clone()
+                .unwrap_or_else(|| node.kind.label().to_owned())
+        })
     }
 
     fn show_header(
@@ -443,6 +503,7 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
                 ModuleKind::Keyboard => self.show_keys(id, ui, scale),
                 ModuleKind::Sampler => self.show_sample(id, ui, scale),
                 ModuleKind::PianoRoll => self.show_roll(id, ui, scale),
+                ModuleKind::SubPatch => self.show_subpatch(id, ui, scale),
                 _ => {}
             }
             if kind == ModuleKind::Sequencer {
@@ -461,11 +522,35 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
     fn show_graph_menu(&mut self, pos: Pos2, ui: &mut Ui, _scale: f32, snarl: &mut Snarl<NodeId>) {
         ui.label("Ajouter un module");
         ui.separator();
-        for kind in ModuleKind::ALL {
+        // Les frontières n'ont de sens que dans un sous-patch.
+        let boundaries = [ModuleKind::SubInput, ModuleKind::SubOutput];
+        let kinds = ModuleKind::ALL
+            .into_iter()
+            .chain([ModuleKind::SubPatch])
+            .chain(boundaries.into_iter().filter(|_| self.inside));
+        for kind in kinds {
             if ui.button(kind.label()).clicked() {
                 let id = self.patch.add_node(kind, [pos.x, pos.y]);
                 snarl.insert_node(pos, id);
                 self.changes.push(Change::Structure);
+                ui.close_menu();
+            }
+        }
+        let modules = self.modules.list();
+        if !modules.is_empty() {
+            ui.separator();
+            ui.label("Mes modules");
+        }
+        for name in modules {
+            if ui.button(&name).clicked() {
+                match self.modules.load(&name) {
+                    Ok(inner) => {
+                        let id = self.patch.add_subpatch(inner, Some(name), [pos.x, pos.y]);
+                        snarl.insert_node(pos, id);
+                        self.changes.push(Change::Structure);
+                    }
+                    Err(error) => *self.status = Some(format!("Module illisible : {error}.")),
+                }
                 ui.close_menu();
             }
         }

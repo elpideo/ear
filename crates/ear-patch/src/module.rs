@@ -188,6 +188,12 @@ pub enum ModuleKind {
     Sequencer,
     /// Mélodie dessinée sur une grille, jouée en boucle au tempo de l'hôte.
     PianoRoll,
+    /// Module qui contient un patch.
+    SubPatch,
+    /// Dans un sous-patch : ce qui arrive sur les entrées du module.
+    SubInput,
+    /// Dans un sous-patch : ce qui part vers les sorties du module.
+    SubOutput,
 }
 
 use Scale::{Linear, Logarithmic};
@@ -349,6 +355,24 @@ const SEQUENCER_PARAMS: &[Param] = &[
 pub const PIANO_ROLL_BARS: &[usize] = &[1, 2, 4];
 const PIANO_ROLL_PARAMS: &[Param] = &[Param::choice("bars", "Mesures", &["1", "2", "4"], 0)];
 
+/// Nombre d'entrées et de sorties d'un sous-patch.
+pub const BOUNDARY_PORTS: usize = 4;
+/// Entrées d'un sous-patch. Le type du signal n'est pas connu à la
+/// frontière : ces entrées de contrôle acceptent aussi l'audio.
+const BOUNDARY_INPUTS: &[Port] = &[
+    port("in1", "Entrée 1", Control),
+    port("in2", "Entrée 2", Control),
+    port("in3", "Entrée 3", Control),
+    port("in4", "Entrée 4", Control),
+];
+/// Sorties d'un sous-patch : de type audio, elles peuvent tout alimenter.
+const BOUNDARY_OUTPUTS: &[Port] = &[
+    port("out1", "Sortie 1", Audio),
+    port("out2", "Sortie 2", Audio),
+    port("out3", "Sortie 3", Audio),
+    port("out4", "Sortie 4", Audio),
+];
+
 impl ModuleKind {
     /// Tous les modules, dans l'ordre du menu d'ajout.
     pub const ALL: [ModuleKind; 16] = [
@@ -389,6 +413,9 @@ impl ModuleKind {
             ModuleKind::Math => "Maths",
             ModuleKind::Sequencer => "Séquenceur",
             ModuleKind::PianoRoll => "Piano roll",
+            ModuleKind::SubPatch => "Sous-patch",
+            ModuleKind::SubInput => "Entrées",
+            ModuleKind::SubOutput => "Sorties",
         }
     }
 
@@ -400,7 +427,9 @@ impl ModuleKind {
             | ModuleKind::Lfo
             | ModuleKind::Noise
             | ModuleKind::Sequencer
-            | ModuleKind::PianoRoll => &[],
+            | ModuleKind::PianoRoll
+            | ModuleKind::SubInput => &[],
+            ModuleKind::SubPatch | ModuleKind::SubOutput => BOUNDARY_INPUTS,
             ModuleKind::Sampler => SAMPLER_INPUTS,
             ModuleKind::Delay | ModuleKind::Reverb | ModuleKind::Distortion => OUTPUT_INPUTS,
             ModuleKind::Mixer => MIXER_INPUTS,
@@ -427,7 +456,8 @@ impl ModuleKind {
             | ModuleKind::Mixer
             | ModuleKind::Math => AUDIO_OUTPUT,
             ModuleKind::Envelope | ModuleKind::Lfo => CONTROL_OUTPUT,
-            ModuleKind::Output => &[],
+            ModuleKind::Output | ModuleKind::SubOutput => &[],
+            ModuleKind::SubPatch | ModuleKind::SubInput => BOUNDARY_OUTPUTS,
         }
     }
 
@@ -449,7 +479,13 @@ impl ModuleKind {
             ModuleKind::Math => MATH_PARAMS,
             ModuleKind::Sequencer => SEQUENCER_PARAMS,
             ModuleKind::PianoRoll => PIANO_ROLL_PARAMS,
+            ModuleKind::SubPatch | ModuleKind::SubInput | ModuleKind::SubOutput => &[],
         }
+    }
+
+    /// Modules qui n'ont de sens qu'à l'intérieur d'un sous-patch.
+    pub fn is_boundary(self) -> bool {
+        matches!(self, ModuleKind::SubInput | ModuleKind::SubOutput)
     }
 
     /// Un module qui introduit un retard peut fermer une boucle. Aucun des

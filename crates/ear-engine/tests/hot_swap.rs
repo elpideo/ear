@@ -230,3 +230,25 @@ fn a_macro_drives_its_parameter_and_survives_a_graph_swap() {
     let open = run(&mut engine, 20);
     assert!(open.iter().any(|x| x.abs() > 0.9), "volume au maximum");
 }
+
+#[test]
+fn grouping_while_playing_does_not_click() {
+    let (mut patch, osc, _) = sine_patch();
+    let (mut handle, mut engine) = playing(&patch);
+    let mut samples = run(&mut engine, 5);
+    // L'oscillateur change d'identifiant à plat en entrant dans le
+    // sous-patch : il repart de zéro, et le fondu masque la transition.
+    patch.group(&[osc]).unwrap();
+    handle.set_patch(&patch).unwrap();
+    samples.extend(run(&mut engine, 10));
+    assert!(
+        largest_step(&samples) < 2.0 * SINE_STEP,
+        "{}",
+        largest_step(&samples)
+    );
+    assert!(
+        samples[samples.len() - BLOCK..]
+            .iter()
+            .any(|x| x.abs() > 0.4)
+    );
+}

@@ -316,3 +316,43 @@ fn every_factory_preset_makes_sound_and_falls_silent() {
         }
     }
 }
+
+#[test]
+fn grouping_modules_into_a_subpatch_does_not_change_the_sound() {
+    let events = reference_events();
+    let flat = Patch::default_synth();
+    let expected = render(&flat, SR, 2.0, &events).unwrap();
+    let ids: Vec<_> = flat.nodes().iter().map(|n| n.id).collect();
+
+    // Oscillateur et filtre dans un sous-patch.
+    let mut grouped = flat.clone();
+    let first = grouped.group(&[ids[0], ids[1]]).unwrap();
+    assert_eq!(render(&grouped, SR, 2.0, &events).unwrap(), expected);
+
+    // Puis ce sous-patch, le VCA et l'enveloppe dans un second : le signal
+    // traverse deux frontières dans chaque sens.
+    grouped.group(&[first, ids[2], ids[4]]).unwrap();
+    assert_eq!(render(&grouped, SR, 2.0, &events).unwrap(), expected);
+
+    // Un clavier placé dans un sous-patch reçoit aussi les notes, et la
+    // polyphonie réglée à l'intérieur vaut pour tout le patch.
+    let mut inside = flat.clone();
+    inside.set_param(ids[5], "voices", 2.0).unwrap();
+    let chord = [NoteEvent::on(0.0, 57), NoteEvent::on(0.0, 64)];
+    let expected = render(&inside, SR, 0.5, &chord).unwrap();
+    inside.group(&[ids[5], ids[0]]).unwrap();
+    assert_eq!(render(&inside, SR, 0.5, &chord).unwrap(), expected);
+}
+
+#[test]
+fn an_empty_or_unconnected_subpatch_is_silent_and_harmless() {
+    let mut patch = Patch::default_synth();
+    let out = patch.nodes()[3].id;
+    let sub = patch.add_node(ModuleKind::SubPatch, [0.0, 0.0]);
+    patch
+        .connect(PortRef::new(sub, "out2"), PortRef::new(out, "in"))
+        .unwrap();
+    let events = reference_events();
+    let expected = render(&Patch::default_synth(), SR, 1.0, &events).unwrap();
+    assert_eq!(render(&patch, SR, 1.0, &events).unwrap(), expected);
+}
