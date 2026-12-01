@@ -483,3 +483,21 @@ fn piano_roll_notes_are_sorted_checked_and_saved() {
         Ok(())
     );
 }
+
+#[test]
+fn module_identifiers_match_the_file_format() {
+    assert!(
+        ModuleKind::ALL
+            .iter()
+            .all(|kind| ModuleKind::EVERY.contains(kind))
+    );
+    for (index, kind) in ModuleKind::EVERY.into_iter().enumerate() {
+        assert!(
+            !ModuleKind::EVERY[..index].contains(&kind),
+            "{kind:?} en double"
+        );
+        assert_eq!(serde_json::to_value(kind).unwrap(), kind.id());
+        assert_eq!(ModuleKind::from_id(kind.id()), Some(kind));
+    }
+    assert_eq!(ModuleKind::from_id("theremin"), None);
+}

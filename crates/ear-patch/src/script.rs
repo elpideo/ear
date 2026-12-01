@@ -1,0 +1,880 @@
+//! Mode script : un patch écrit en texte.
+//!
+//! ```text
+//! clavier = keyboard(voices="4")
+//! osc = oscillator(waveform="Scie", tune=-12)
+//! sortie = output()
+//! clavier.pitch -> osc.pitch
+//! osc -> sortie
+//! macro 1 = osc.tune
+//! ```
+//!
+//! [`from_script`] produit le même [`Patch`] que l'éditeur de nœuds, et
+//! [`to_script`] écrit n'importe quel patch sous cette forme.
+
+use std::fmt;
+
+use crate::{ClipNote, MACRO_COUNT, ModuleKind, NodeId, Param, Patch, PortRef};
+
+/// Erreur de lecture d'un script, avec la ligne fautive.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScriptError {
+    /// Numéro de ligne, à partir de 1.
+    pub line: usize,
+    pub message: String,
+}
+
+impl fmt::Display for ScriptError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "ligne {} : {}", self.line, self.message)
+    }
+}
+
+impl std::error::Error for ScriptError {}
+
+type Result<T> = std::result::Result<T, ScriptError>;
+
+fn error<T>(line: usize, message: impl Into<String>) -> Result<T> {
+    Err(ScriptError {
+        line,
+        message: message.into(),
+    })
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Token {
+    Word(String),
+    Number(f32),
+    Text(String),
+    /// `=`, `(`, `)`, `{`, `}`, `[`, `]`, `,`, `.`, `:`, `@`.
+    Symbol(char),
+    Arrow,
+}
+
+impl Token {
+    fn describe(&self) -> String {
+        match self {
+            Token::Word(word) => format!("« {word} »"),
+            Token::Number(number) => format!("« {number} »"),
+            Token::Text(text) => format!("\"{text}\""),
+            Token::Symbol(symbol) => format!("« {symbol} »"),
+            Token::Arrow => "« -> »".to_owned(),
+        }
+    }
+}
+
+fn tokenize(source: &str) -> Result<Vec<(Token, usize)>> {
+    let mut tokens = Vec::new();
+    let mut chars = source.chars().peekable();
+    let mut line = 1;
+    while let Some(&c) = chars.peek() {
+        match c {
+            '\n' => {
+                line += 1;
+                chars.next();
+            }
+            c if c.is_whitespace() => {
+                chars.next();
+            }
+            '#' => {
+                while chars.peek().is_some_and(|&c| c != '\n') {
+                    chars.next();
+                }
+            }
+            '"' => {
+                chars.next();
+                let mut text = String::new();
+                loop {
+                    match chars.next() {
+                        Some('"') => break,
+                        Some('\\') => match chars.next() {
+                            Some(escaped) => text.push(escaped),
+                            None => return error(line, "texte non terminé"),
+                        },
+                        Some('\n') | None => return error(line, "texte non terminé"),
+                        Some(c) => text.push(c),
+                    }
+                }
+                tokens.push((Token::Text(text), line));
+            }
+            '-' | '+' | '0'..='9' => {
+                let mut number = String::new();
+                number.push(c);
+                chars.next();
+                if c == '-' && chars.peek() == Some(&'>') {
+                    chars.next();
+                    tokens.push((Token::Arrow, line));
+                    continue;
+                }
+                while let Some(&c) = chars.peek() {
+                    // Un point n'appartient au nombre que s'il est suivi
+                    // d'un chiffre.
+                    if c.is_ascii_digit() || c == 'e' || c == 'E' {
+                        number.push(c);
+                        chars.next();
+                    } else if c == '.' {
+                        let mut ahead = chars.clone();
+                        ahead.next();
+                        if !ahead.peek().is_some_and(char::is_ascii_digit) {
+                            break;
+                        }
+                        number.push(c);
+                        chars.next();
+                    } else if (c == '-' || c == '+') && number.ends_with(['e', 'E']) {
+                        number.push(c);
+                        chars.next();
+                    } else {
+                        break;
+                    }
+                }
+                match number.parse::<f32>() {
+                    Ok(value) if value.is_finite() => tokens.push((Token::Number(value), line)),
+                    _ => return error(line, format!("nombre illisible : « {number} »")),
+                }
+            }
+            c if c.is_alphabetic() || c == '_' => {
+                let mut word = String::new();
+                while let Some(&c) = chars.peek() {
+                    if c.is_alphanumeric() || c == '_' {
+                        word.push(c);
+                        chars.next();
+                    } else {
+                        break;
+                    }
+                }
+                tokens.push((Token::Word(word), line));
+            }
+            '=' | '(' | ')' | '{' | '}' | '[' | ']' | ',' | '.' | ':' | '@' => {
+                tokens.push((Token::Symbol(c), line));
+                chars.next();
+            }
+            other => return error(line, format!("caractère inattendu : « {other} »")),
+        }
+    }
+    Ok(tokens)
+}
+
+struct Parser {
+    tokens: Vec<(Token, usize)>,
+    position: usize,
+}
+
+/// Modules déclarés à un niveau, par nom.
+type Names = Vec<(String, NodeId)>;
+
+impl Parser {
+    fn peek(&self) -> Option<&Token> {
+        self.tokens.get(self.position).map(|(token, _)| token)
+    }
+
+    fn peek_at(&self, offset: usize) -> Option<&Token> {
+        self.tokens
+            .get(self.position + offset)
+            .map(|(token, _)| token)
+    }
+
+    /// Ligne du prochain mot, ou de la fin du script.
+    fn line(&self) -> usize {
+        self.tokens
+            .get(self.position)
+            .or(self.tokens.last())
+            .map_or(1, |&(_, line)| line)
+    }
+
+    fn next(&mut self) -> Option<Token> {
+        let token = self
+            .tokens
+            .get(self.position)
+            .map(|(token, _)| token.clone());
+        self.position += 1;
+        token
+    }
+
+    fn unexpected<T>(&self, wanted: &str) -> Result<T> {
+        let found = match self.peek() {
+            Some(token) => token.describe(),
+            None => "la fin du script".to_owned(),
+        };
+        error(
+            self.line(),
+            format!("{wanted} attendu, mais {found} trouvé"),
+        )
+    }
+
+    fn symbol(&mut self, symbol: char) -> Result<()> {
+        if self.peek() == Some(&Token::Symbol(symbol)) {
+            self.position += 1;
+            Ok(())
+        } else {
+            self.unexpected(&format!("« {symbol} »"))
+        }
+    }
+
+    fn accept(&mut self, symbol: char) -> bool {
+        let found = self.peek() == Some(&Token::Symbol(symbol));
+        if found {
+            self.position += 1;
+        }
+        found
+    }
+
+    fn word(&mut self, wanted: &str) -> Result<String> {
+        match self.peek() {
+            Some(Token::Word(word)) => {
+                let word = word.clone();
+                self.position += 1;
+                Ok(word)
+            }
+            _ => self.unexpected(wanted),
+        }
+    }
+
+    fn number(&mut self, wanted: &str) -> Result<f32> {
+        match self.peek() {
+            Some(&Token::Number(number)) => {
+                self.position += 1;
+                Ok(number)
+            }
+            _ => self.unexpected(wanted),
+        }
+    }
+
+    /// Lit les instructions d'un niveau, jusqu'à la fin du script ou à
+    /// l'accolade fermante d'un sous-patch.
+    fn level(&mut self, root: bool) -> Result<Patch> {
+        let mut patch = Patch::new();
+        let mut names: Names = Vec::new();
+        let mut placed = false;
+        loop {
+            match self.peek() {
+                None if root => break,
+                Some(Token::Symbol('}')) if !root => break,
+                Some(Token::Word(word)) if word == "macro" && self.is_macro() => {
+                    if !root {
+                        return error(self.line(), "les macros se déclarent au niveau principal");
+                    }
+                    self.macro_statement(&mut patch, &names)?;
+                }
+                Some(Token::Word(_)) if self.peek_at(1) == Some(&Token::Symbol('=')) => {
+                    placed |= self.declaration(&mut patch, &mut names)?;
+                }
+                Some(Token::Word(_)) => self.cable(&mut patch, &names)?,
+                _ => return self.unexpected("un nom de module"),
+            }
+        }
+        // Un script sans aucune position : les modules sont disposés
+        // automatiquement.
+        if !placed {
+            patch.auto_layout();
+        }
+        Ok(patch)
+    }
+
+    fn is_macro(&self) -> bool {
+        matches!(self.peek_at(1), Some(Token::Number(_)))
+    }
+
+    fn lookup(&self, names: &Names, name: &str, line: usize) -> Result<NodeId> {
+        names
+            .iter()
+            .find(|(known, _)| known == name)
+            .map(|&(_, id)| id)
+            .ok_or(ScriptError {
+                line,
+                message: format!("module inconnu : « {name} »"),
+            })
+    }
+
+    /// `nom = type(réglages) @ x, y`. Renvoie `true` si une position est
+    /// donnée.
+    fn declaration(&mut self, patch: &mut Patch, names: &mut Names) -> Result<bool> {
+        let line = self.line();
+        let name = self.word("un nom de module")?;
+        if names.iter().any(|(known, _)| *known == name) {
+            return error(line, format!("le nom « {name} » est déjà pris"));
+        }
+        self.symbol('=')?;
+        let kind_line = self.line();
+        let kind_name = self.word("un type de module")?;
+        let Some(kind) = ModuleKind::from_id(&kind_name) else {
+            let known: Vec<&str> = ModuleKind::EVERY.iter().map(|k| k.id()).collect();
+            return error(
+                kind_line,
+                format!(
+                    "type de module inconnu : « {kind_name} » (types : {})",
+                    known.join(", ")
+                ),
+            );
+        };
+
+        let id = if kind == ModuleKind::SubPatch {
+            let label = match self.peek() {
+                Some(Token::Text(text)) => {
+                    let text = text.clone();
+                    self.position += 1;
+                    Some(text)
+                }
+                _ => None,
+            };
+            self.symbol('{')?;
+            let inner = self.level(false)?;
+            self.symbol('}')?;
+            patch.add_subpatch(inner, label, [0.0, 0.0])
+        } else {
+            let id = patch.add_node(kind, [0.0, 0.0]);
+            self.symbol('(')?;
+            while !self.accept(')') {
+                self.setting(patch, id, kind)?;
+                if !self.accept(',') && self.peek() != Some(&Token::Symbol(')')) {
+                    return self.unexpected("« , » ou « ) »");
+                }
+            }
+            id
+        };
+        names.push((name, id));
+
+        if !self.accept('@') {
+            return Ok(false);
+        }
+        let x = self.number("une position")?;
+        self.symbol(',')?;
+        let y = self.number("une position")?;
+        let _ = patch.set_position(id, [x, y]);
+        Ok(true)
+    }
+
+    /// `réglage=valeur`, à l'intérieur des parenthèses d'un module.
+    fn setting(&mut self, patch: &mut Patch, id: NodeId, kind: ModuleKind) -> Result<()> {
+        let line = self.line();
+        let name = self.word("un nom de réglage")?;
+        self.symbol('=')?;
+        match (kind, name.as_str()) {
+            (ModuleKind::Sampler, "sample") => {
+                let Some(Token::Text(path)) = self.next() else {
+                    return error(
+                        line,
+                        "le fichier d'un échantillonneur s'écrit entre guillemets",
+                    );
+                };
+                let _ = patch.set_sample(id, Some(path));
+                return Ok(());
+            }
+            (ModuleKind::PianoRoll, "notes") => {
+                let notes = self.notes()?;
+                return patch
+                    .set_notes(id, notes)
+                    .or_else(|e| error(line, e.to_string()));
+            }
+            _ => {}
+        }
+        let Some(param) = kind.params().iter().find(|p| p.id == name) else {
+            let known: Vec<&str> = kind.params().iter().map(|p| p.id).collect();
+            return error(
+                line,
+                format!(
+                    "« {} » n'a pas de réglage « {name} » (réglages : {})",
+                    kind.id(),
+                    known.join(", ")
+                ),
+            );
+        };
+        let value = match self.next() {
+            // Quand les choix sont des nombres (« 4 » voix, « +1 » octave),
+            // un nombre désigne le choix de cette valeur, pas son rang.
+            Some(Token::Number(value)) => {
+                let numeric = !param.choices.is_empty()
+                    && param.choices.iter().all(|c| c.parse::<f32>().is_ok());
+                let choice = param
+                    .choices
+                    .iter()
+                    .position(|choice| choice.parse::<f32>() == Ok(value));
+                match choice {
+                    Some(choice) => param.min + choice as f32,
+                    None if numeric => {
+                        return error(
+                            line,
+                            format!(
+                                "{value} n'est pas une valeur de « {name} » (valeurs : {})",
+                                param.choices.join(", ")
+                            ),
+                        );
+                    }
+                    None => value,
+                }
+            }
+            // Une liste de choix accepte aussi le nom du choix.
+            Some(Token::Text(text)) => {
+                let lowered = text.to_lowercase();
+                match param
+                    .choices
+                    .iter()
+                    .position(|c| c.to_lowercase() == lowered)
+                {
+                    Some(choice) => param.min + choice as f32,
+                    None => {
+                        return error(
+                            line,
+                            format!(
+                                "« {text} » n'est pas une valeur de « {name} » (valeurs : {})",
+                                param.choices.join(", ")
+                            ),
+                        );
+                    }
+                }
+            }
+            _ => return error(line, format!("valeur attendue pour « {name} »")),
+        };
+        if !param.accepts(value) {
+            return error(
+                line,
+                format!(
+                    "{value} est hors limites pour « {name} » (de {} à {})",
+                    param.min, param.max
+                ),
+            );
+        }
+        let _ = patch.set_param(id, param.id, value);
+        Ok(())
+    }
+
+    /// `[début:durée:note, …]`
+    fn notes(&mut self) -> Result<Vec<ClipNote>> {
+        self.symbol('[')?;
+        let mut notes = Vec::new();
+        while !self.accept(']') {
+            let start = self.number("le début d'une note")?;
+            self.symbol(':')?;
+            let length = self.number("la durée d'une note")?;
+            self.symbol(':')?;
+            let line = self.line();
+            let note = self.number("une note MIDI")?;
+            if !(0.0..=127.0).contains(&note) || note.fract() != 0.0 {
+                return error(line, format!("{note} n'est pas une note MIDI (de 0 à 127)"));
+            }
+            notes.push(ClipNote {
+                start,
+                length,
+                note: note as u8,
+            });
+            if !self.accept(',') && self.peek() != Some(&Token::Symbol(']')) {
+                return self.unexpected("« , » ou « ] »");
+            }
+        }
+        Ok(notes)
+    }
+
+    /// `module` ou `module.port`.
+    fn endpoint(&mut self, names: &Names) -> Result<(NodeId, Option<String>, usize)> {
+        let line = self.line();
+        let name = self.word("un nom de module")?;
+        let id = self.lookup(names, &name, line)?;
+        let port = if self.accept('.') {
+            Some(self.word("un nom de port")?)
+        } else {
+            None
+        };
+        Ok((id, port, line))
+    }
+
+    /// `source.sortie -> cible.entrée`. Le port peut être omis quand le
+    /// module n'en a qu'un.
+    fn cable(&mut self, patch: &mut Patch, names: &Names) -> Result<()> {
+        let (from, from_port, line) = self.endpoint(names)?;
+        if self.peek() != Some(&Token::Arrow) {
+            return self.unexpected("« -> »");
+        }
+        self.position += 1;
+        let (to, to_port, _) = self.endpoint(names)?;
+
+        let only = |ports: &'static [crate::Port], side: &str| match ports {
+            [port] => Ok(port.id.to_owned()),
+            _ => error(
+                line,
+                format!(
+                    "précisez {side} ({})",
+                    ports.iter().map(|p| p.id).collect::<Vec<_>>().join(", ")
+                ),
+            ),
+        };
+        let kind_of = |id: NodeId| patch.node(id).map(|n| n.kind);
+        let (Some(from_kind), Some(to_kind)) = (kind_of(from), kind_of(to)) else {
+            return error(line, "module inconnu");
+        };
+        let from_port = match from_port {
+            Some(port) => port,
+            None => only(from_kind.outputs(), "la sortie")?,
+        };
+        let to_port = match to_port {
+            Some(port) => port,
+            None => only(to_kind.inputs(), "l'entrée")?,
+        };
+        patch
+            .connect(PortRef::new(from, &from_port), PortRef::new(to, &to_port))
+            .or_else(|e| error(line, e.to_string()))
+    }
+
+    /// `macro 1 = module.réglage`
+    fn macro_statement(&mut self, patch: &mut Patch, names: &Names) -> Result<()> {
+        let line = self.line();
+        self.position += 1;
+        let number = self.number("un numéro de macro")?;
+        if number.fract() != 0.0 || !(1.0..=MACRO_COUNT as f32).contains(&number) {
+            return error(line, format!("les macros vont de 1 à {MACRO_COUNT}"));
+        }
+        self.symbol('=')?;
+        let (id, param, _) = self.endpoint(names)?;
+        let Some(param) = param else {
+            return error(line, "une macro pilote un réglage : « module.réglage »");
+        };
+        patch
+            .assign_macro(number as usize - 1, id, &param)
+            .or_else(|e| error(line, e.to_string()))
+    }
+}
+
+/// Lit un script et construit le patch qu'il décrit.
+pub fn from_script(source: &str) -> Result<Patch> {
+    let mut parser = Parser {
+        tokens: tokenize(source)?,
+        position: 0,
+    };
+    let patch = parser.level(true)?;
+    patch
+        .validate()
+        .or_else(|e| error(parser.line(), e.to_string()))?;
+    Ok(patch)
+}
+
+fn quote(text: &str) -> String {
+    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+fn write_value(param: &Param, value: f32) -> String {
+    match param.choices.get((value - param.min).round() as usize) {
+        Some(choice) => quote(choice),
+        None => value.to_string(),
+    }
+}
+
+/// Noms donnés aux modules d'un niveau : le type suivi d'un numéro.
+fn names_of(patch: &Patch) -> Vec<(NodeId, String)> {
+    let mut names: Vec<(NodeId, String)> = Vec::new();
+    for node in patch.nodes() {
+        let count = patch
+            .nodes()
+            .iter()
+            .take_while(|other| other.id != node.id)
+            .filter(|other| other.kind == node.kind)
+            .count();
+        names.push((node.id, format!("{}{}", node.kind.id(), count + 1)));
+    }
+    names
+}
+
+fn write_level(patch: &Patch, indent: usize, out: &mut String) {
+    let pad = "    ".repeat(indent);
+    let names = names_of(patch);
+    let name = |id: NodeId| {
+        names
+            .iter()
+            .find(|(known, _)| *known == id)
+            .map_or("?", |(_, name)| name.as_str())
+    };
+    for node in patch.nodes() {
+        out.push_str(&format!("{pad}{} = {}", name(node.id), node.kind.id()));
+        if let Some(inner) = node.inner() {
+            if let Some(label) = &node.label {
+                out.push_str(&format!(" {}", quote(label)));
+            }
+            out.push_str(" {\n");
+            write_level(inner, indent + 1, out);
+            out.push_str(&format!("{pad}}}"));
+        } else {
+            let mut settings: Vec<String> = node
+                .kind
+                .params()
+                .iter()
+                .zip(node.param_values())
+                .filter(|(param, value)| *value != param.default)
+                .map(|(param, value)| format!("{}={}", param.id, write_value(param, value)))
+                .collect();
+            if let Some(sample) = &node.sample {
+                settings.push(format!("sample={}", quote(sample)));
+            }
+            if !node.notes().is_empty() {
+                let notes: Vec<String> = node
+                    .notes()
+                    .iter()
+                    .map(|n| format!("{}:{}:{}", n.start, n.length, n.note))
+                    .collect();
+                settings.push(format!("notes=[{}]", notes.join(", ")));
+            }
+            out.push_str(&format!("({})", settings.join(", ")));
+        }
+        out.push_str(&format!(" @ {}, {}\n", node.position[0], node.position[1]));
+    }
+    if !patch.cables().is_empty() {
+        out.push('\n');
+    }
+    for cable in patch.cables() {
+        out.push_str(&format!(
+            "{pad}{}.{} -> {}.{}\n",
+            name(cable.from.node),
+            cable.from.port,
+            name(cable.to.node),
+            cable.to.port
+        ));
+    }
+    let macros: Vec<String> = patch
+        .macros()
+        .iter()
+        .enumerate()
+        .filter_map(|(index, target)| {
+            let target = target.as_ref()?;
+            Some(format!(
+                "{pad}macro {} = {}.{}\n",
+                index + 1,
+                name(target.node),
+                target.param
+            ))
+        })
+        .collect();
+    if !macros.is_empty() {
+        out.push('\n');
+        out.extend(macros);
+    }
+}
+
+/// Écrit un patch sous forme de script. Seuls les réglages qui diffèrent de
+/// leur valeur par défaut sont écrits.
+pub fn to_script(patch: &Patch) -> String {
+    let mut out = String::from("# Patch Ear\n");
+    write_level(patch, 0, &mut out);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Cable, factory_presets};
+
+    #[test]
+    fn a_script_builds_the_patch_it_describes() {
+        let patch = from_script(
+            r#"
+            # Un synthé minimal.
+            clavier = keyboard(voices="4")
+            osc = oscillator(waveform="scie", tune=-12)   # insensible à la casse
+            filtre = filter(cutoff=800, resonance=0.5)
+            env = envelope()
+            ampli = vca()
+            sortie = output(volume=0.3)
+
+            clavier.pitch -> osc.pitch
+            clavier.gate -> env    # une seule entrée : le port est implicite
+            osc -> filtre.in
+            filtre -> ampli.in
+            env -> ampli.cv
+            ampli -> sortie
+            macro 2 = filtre.cutoff
+            "#,
+        )
+        .unwrap();
+        assert_eq!(patch.validate(), Ok(()));
+        let kinds: Vec<ModuleKind> = patch.nodes().iter().map(|n| n.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                ModuleKind::Keyboard,
+                ModuleKind::Oscillator,
+                ModuleKind::Filter,
+                ModuleKind::Envelope,
+                ModuleKind::Vca,
+                ModuleKind::Output
+            ]
+        );
+        let ids: Vec<NodeId> = patch.nodes().iter().map(|n| n.id).collect();
+        assert_eq!(patch.node(ids[0]).unwrap().param("voices"), Some(2.0));
+        // Un choix numérique s'écrit aussi sans guillemets, par sa valeur.
+        let poly = from_script("k = keyboard(voices=4, octave=-1)").unwrap();
+        assert_eq!(poly.nodes()[0].param("voices"), Some(2.0), "quatre voix");
+        assert_eq!(
+            poly.nodes()[0].param("octave"),
+            Some(2.0),
+            "une octave plus bas"
+        );
+        // Un choix nommé s'écrit aussi par son rang.
+        let square = from_script("o = oscillator(waveform=2)").unwrap();
+        assert_eq!(square.nodes()[0].param("waveform"), Some(2.0));
+        assert!(
+            from_script("k = keyboard(voices=3)").is_err(),
+            "pas de réglage à 3 voix"
+        );
+        assert_eq!(patch.node(ids[1]).unwrap().param("waveform"), Some(1.0));
+        assert_eq!(patch.node(ids[1]).unwrap().param("tune"), Some(-12.0));
+        assert_eq!(patch.node(ids[2]).unwrap().param("resonance"), Some(0.5));
+        assert_eq!(patch.cables().len(), 6);
+        assert!(patch.cables().contains(&Cable {
+            from: PortRef::new(ids[0], "gate"),
+            to: PortRef::new(ids[3], "gate"),
+        }));
+        assert_eq!(patch.macro_of(ids[2], "cutoff"), Some(1));
+        // Sans position dans le script, les modules sont disposés tout seuls.
+        assert!(patch.nodes().iter().any(|n| n.position != [0.0, 0.0]));
+    }
+
+    #[test]
+    fn writing_then_reading_a_patch_gives_the_same_patch() {
+        let mut patches: Vec<(String, Patch)> = factory_presets()
+            .into_iter()
+            .map(|(name, patch)| (name.to_owned(), patch))
+            .collect();
+        let mut tuned = Patch::default_synth();
+        let filter = tuned.nodes()[1].id;
+        tuned.set_param(filter, "cutoff", 1234.5).unwrap();
+        tuned.assign_macro(7, filter, "resonance").unwrap();
+        patches.push(("réglé".to_owned(), tuned));
+
+        for (name, patch) in patches {
+            let script = to_script(&patch);
+            let read = from_script(&script).unwrap_or_else(|e| panic!("{name} : {e}\n{script}"));
+            assert_eq!(read, patch, "{name}\n{script}");
+            assert_eq!(to_script(&read), script, "{name}");
+        }
+    }
+
+    #[test]
+    fn subpatches_samples_and_notes_survive_the_round_trip() {
+        let mut patch = Patch::default_synth();
+        let ids: Vec<NodeId> = patch.nodes().iter().map(|n| n.id).collect();
+        let group = patch.group(&[ids[0], ids[1]]).unwrap();
+        patch
+            .set_label(group, Some("Voix \"A\"".to_owned()))
+            .unwrap();
+        let sampler = patch.add_node(ModuleKind::Sampler, [10.0, 400.0]);
+        patch
+            .set_sample(sampler, Some("/sons/grosse caisse.wav".to_owned()))
+            .unwrap();
+        let roll = patch.add_node(ModuleKind::PianoRoll, [10.0, 600.0]);
+        patch
+            .set_notes(
+                roll,
+                vec![
+                    ClipNote {
+                        start: 0.0,
+                        length: 0.5,
+                        note: 60,
+                    },
+                    ClipNote {
+                        start: 1.25,
+                        length: 2.0,
+                        note: 67,
+                    },
+                ],
+            )
+            .unwrap();
+
+        let script = to_script(&patch);
+        let read = from_script(&script).unwrap_or_else(|e| panic!("{e}\n{script}"));
+        assert_eq!(read.validate(), Ok(()));
+        // Les identifiants sont renumérotés, mais le script est le même.
+        assert_eq!(to_script(&read), script);
+        let sub = read
+            .nodes()
+            .iter()
+            .find(|n| n.kind == ModuleKind::SubPatch)
+            .unwrap();
+        assert_eq!(sub.label.as_deref(), Some("Voix \"A\""));
+        assert_eq!(sub.inner().unwrap().nodes().len(), 4);
+        let sampler = read
+            .nodes()
+            .iter()
+            .find(|n| n.kind == ModuleKind::Sampler)
+            .unwrap();
+        assert_eq!(sampler.sample.as_deref(), Some("/sons/grosse caisse.wav"));
+        let roll = read
+            .nodes()
+            .iter()
+            .find(|n| n.kind == ModuleKind::PianoRoll)
+            .unwrap();
+        assert_eq!(roll.notes().len(), 2);
+        assert_eq!(roll.notes()[1].start, 1.25);
+    }
+
+    fn fails(script: &str) -> ScriptError {
+        from_script(script).expect_err(script)
+    }
+
+    #[test]
+    fn mistakes_are_reported_with_their_line() {
+        let error = fails("a = oscillator()\nb = oscilateur()");
+        assert_eq!(error.line, 2);
+        assert!(error.message.contains("type de module inconnu"), "{error}");
+        assert!(
+            error.message.contains("oscillator"),
+            "les types sont listés"
+        );
+
+        let error = fails("a = oscillator(volume=1)");
+        assert!(
+            error.message.contains("n'a pas de réglage « volume »"),
+            "{error}"
+        );
+        assert!(
+            error.message.contains("waveform"),
+            "les réglages sont listés"
+        );
+
+        let error = fails("a = filter(\n  cutoff=5\n)");
+        assert_eq!(error.line, 2);
+        assert!(error.message.contains("hors limites"), "{error}");
+
+        let error = fails("a = oscillator(waveform=\"Rond\")");
+        assert!(error.message.contains("Sinus"), "{error}");
+
+        let error = fails("a = oscillator()\n\na.out -> b.in");
+        assert_eq!(
+            (error.line, error.message.as_str()),
+            (3, "module inconnu : « b »")
+        );
+
+        let error = fails("a = oscillator()\na = filter()");
+        assert!(error.message.contains("déjà pris"), "{error}");
+
+        // Un filtre a deux entrées : il faut dire laquelle.
+        let error = fails("a = oscillator()\nf = filter()\na -> f");
+        assert!(
+            error.message.contains("précisez l'entrée (in, cutoff)"),
+            "{error}"
+        );
+
+        // Les règles du patch s'appliquent : types de ports, boucles.
+        let error = fails("e = envelope()\nf = filter()\ne.out -> f.in");
+        assert_eq!(error.line, 3);
+        let error = fails("f = filter()\ng = filter()\nf.out -> g.in\ng.out -> f.in");
+        assert!(error.message.contains("boucle"), "{error}");
+
+        let error = fails("a = oscillator()\nmacro 9 = a.tune");
+        assert!(error.message.contains("de 1 à 8"), "{error}");
+        let error = fails("a = sub_patch {\n b = oscillator()\n macro 1 = b.tune\n}");
+        assert_eq!(error.line, 3);
+
+        for broken in [
+            "a = ",
+            "a = oscillator(",
+            "a oscillator()",
+            "a = sub_patch {",
+            "\"x",
+            "a = oscillator() §",
+        ] {
+            fails(broken);
+        }
+    }
+
+    #[test]
+    fn an_empty_script_is_an_empty_patch() {
+        assert_eq!(from_script("").unwrap(), Patch::new());
+        assert_eq!(from_script("# rien\n\n").unwrap(), Patch::new());
+        assert_eq!(to_script(&Patch::new()), "# Patch Ear\n");
+    }
+}

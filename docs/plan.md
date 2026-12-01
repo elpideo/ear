@@ -96,7 +96,13 @@ l'éditeur à l'écran.
 - [x] Visualisation sur les câbles (niveau) et module « Oscilloscope »
 - [x] Évaluation de `Vizia` ou d'un rendu sur mesure pour un look « instrument » :
   voir [evaluation-interface.md](evaluation-interface.md)
-- Mode script pour utilisateurs avancés, qui produit le même `Patch`
+- [x] Mode script pour utilisateurs avancés, qui produit le même `Patch`
+
+État des jalons 2 et 3 : tout est codé et couvert par des tests automatiques,
+mais rien n'a encore été essayé à la main dans un DAW ni à l'écran. Restent
+à vérifier ainsi : l'automation des macros par l'hôte, la synchronisation du
+séquenceur et du piano roll sur le tempo, et l'ergonomie des nouveaux
+modules dans l'éditeur.
 
 ## Points à trancher
 

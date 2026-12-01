@@ -450,3 +450,40 @@ fn cables_brighten_with_the_signal_level() {
     assert!(faint.r() > 70, "un signal faible reste visible");
     assert_eq!(wire_color(base, 7.0), base, "un niveau excessif est borné");
 }
+
+#[test]
+fn a_script_replaces_the_patch_and_can_be_undone() {
+    let mut patch = Patch::default_synth();
+    let original = patch.clone();
+    let mut editor = editor(&patch);
+    let ctx = egui::Context::default();
+    frame(&ctx, &mut editor, &mut patch);
+
+    let script = "osc = oscillator(waveform=\"Sinus\")\nsortie = output()\nosc -> sortie";
+    assert_eq!(
+        editor.apply_script(script, &mut patch).unwrap(),
+        [Change::Structure]
+    );
+    assert_eq!(patch.nodes().len(), 2);
+    assert_eq!(editor.snarl.node_ids().count(), 2);
+    assert_eq!(editor.snarl.wires().count(), 1);
+
+    // Un script fautif ne touche pas au patch.
+    let before = patch.clone();
+    let error = editor
+        .apply_script("osc = theremin()", &mut patch)
+        .unwrap_err();
+    assert_eq!(error.line, 1);
+    assert_eq!(patch, before);
+
+    editor.undo(&mut patch);
+    assert_eq!(patch, original);
+
+    // La fenêtre de script s'affiche sans modifier le patch.
+    editor.script = Some(ScriptWindow {
+        text: ear_patch::to_script(&patch),
+        error: Some("exemple".to_owned()),
+    });
+    assert_eq!(frame(&ctx, &mut editor, &mut patch), []);
+    assert_eq!(patch, original);
+}

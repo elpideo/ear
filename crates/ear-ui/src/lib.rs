@@ -70,6 +70,14 @@ pub struct PatchEditor {
     path: Vec<NodeId>,
     /// Modules réutilisables : des sous-patchs enregistrés.
     modules: PresetStore,
+    /// Fenêtre du mode script, quand elle est ouverte.
+    script: Option<ScriptWindow>,
+}
+
+/// État de la fenêtre du mode script.
+struct ScriptWindow {
+    text: String,
+    error: Option<String>,
 }
 
 /// Identifiant de la vue egui-snarl, pour retrouver sa sélection.
@@ -84,6 +92,7 @@ impl PatchEditor {
             path: Vec::new(),
             levels: HashMap::new(),
             scopes: HashMap::new(),
+            script: None,
             modules: PresetStore::new(presets_dir.with_file_name("Modules")),
             snarl: build_snarl(patch),
             mirror: patch.clone(),
@@ -156,6 +165,69 @@ impl PatchEditor {
                 self.status = Some(format!("Regroupement impossible : {error}."));
                 Vec::new()
             }
+        }
+    }
+
+    /// Remplace le patch par celui que décrit `source` ; l'opération est
+    /// annulable. En cas d'erreur, le patch est inchangé.
+    pub fn apply_script(
+        &mut self,
+        source: &str,
+        patch: &mut Patch,
+    ) -> Result<Vec<Change>, ear_patch::ScriptError> {
+        let new = ear_patch::from_script(source)?;
+        Ok(self.load_patch(new, patch))
+    }
+
+    /// Fenêtre du mode script : le patch sous forme de texte, modifiable.
+    fn script_window(&mut self, ui: &mut Ui, patch: &mut Patch, changes: &mut Vec<Change>) {
+        let Some(mut window) = self.script.take() else {
+            return;
+        };
+        let mut open = true;
+        let mut apply = false;
+        egui::Window::new("Script")
+            .open(&mut open)
+            .default_size([520.0, 420.0])
+            .show(ui.ctx(), |ui| {
+                ui.horizontal(|ui| {
+                    apply = ui
+                        .button("Appliquer")
+                        .on_hover_text("Remplace le patch par celui que décrit le script.")
+                        .clicked();
+                    if ui
+                        .button("Relire le patch")
+                        .on_hover_text("Réécrit le script d'après le patch actuel.")
+                        .clicked()
+                    {
+                        window.text = ear_patch::to_script(patch);
+                        window.error = None;
+                    }
+                });
+                if let Some(error) = &window.error {
+                    ui.colored_label(ui.visuals().error_fg_color, error);
+                }
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.add(
+                        egui::TextEdit::multiline(&mut window.text)
+                            .code_editor()
+                            .desired_rows(18)
+                            .desired_width(f32::INFINITY),
+                    );
+                });
+            });
+        if apply {
+            match self.apply_script(&window.text, patch) {
+                Ok(applied) => {
+                    changes.extend(applied);
+                    window.error = None;
+                    self.status = Some("Script appliqué.".to_owned());
+                }
+                Err(error) => window.error = Some(format!("Erreur, {error}.")),
+            }
+        }
+        if open {
+            self.script = Some(window);
         }
     }
 
@@ -319,6 +391,19 @@ impl PatchEditor {
                     Err(error) => format!("Enregistrement impossible : {error}."),
                 });
             }
+            if ui
+                .selectable_label(self.script.is_some(), "Script")
+                .on_hover_text("Affiche le patch sous forme de texte, pour le lire ou l'écrire.")
+                .clicked()
+            {
+                self.script = match self.script {
+                    Some(_) => None,
+                    None => Some(ScriptWindow {
+                        text: ear_patch::to_script(patch),
+                        error: None,
+                    }),
+                };
+            }
             ui.separator();
             match &self.status {
                 Some(status) => ui.label(status),
@@ -348,6 +433,7 @@ impl PatchEditor {
             .collect();
         self.toolbar(ui, patch, &mut changes);
         self.navigation(ui, patch, &selected, &mut changes);
+        self.script_window(ui, patch, &mut changes);
         ui.separator();
 
         let pointer_down = ui.input(|i| i.pointer.any_down());

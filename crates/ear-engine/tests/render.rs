@@ -356,3 +356,30 @@ fn an_empty_or_unconnected_subpatch_is_silent_and_harmless() {
     let expected = render(&Patch::default_synth(), SR, 1.0, &events).unwrap();
     assert_eq!(render(&patch, SR, 1.0, &events).unwrap(), expected);
 }
+
+#[test]
+fn a_patch_written_as_a_script_sounds_the_same() {
+    let playing = Transport {
+        playing: true,
+        tempo: 120.0,
+        beats: 0.0,
+    };
+    let events = [NoteEvent::on(0.0, 60), NoteEvent::off(0.5, 60)];
+    for (name, patch) in ear_patch::factory_presets() {
+        let script = ear_patch::to_script(&patch);
+        let read = ear_patch::from_script(&script).unwrap();
+        let expected = render_with(&patch, SR, 1.0, &events, playing).unwrap();
+        let actual = render_with(&read, SR, 1.0, &events, playing).unwrap();
+        assert!(expected == actual, "{name}");
+    }
+
+    // Avec un sous-patch, les identifiants changent mais pas le son.
+    let mut grouped = Patch::default_synth();
+    let ids: Vec<_> = grouped.nodes().iter().map(|n| n.id).collect();
+    grouped.group(&[ids[0], ids[1]]).unwrap();
+    let read = ear_patch::from_script(&ear_patch::to_script(&grouped)).unwrap();
+    assert_eq!(
+        render(&read, SR, 1.0, &events).unwrap(),
+        render(&grouped, SR, 1.0, &events).unwrap()
+    );
+}

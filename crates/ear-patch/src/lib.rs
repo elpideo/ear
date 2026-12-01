@@ -7,6 +7,7 @@ mod error;
 mod factory;
 mod group;
 mod module;
+mod script;
 
 use std::collections::BTreeMap;
 
@@ -19,6 +20,7 @@ pub use module::{
     MAX_VOICES, ModuleKind, PIANO_ROLL_BARS, Param, Port, SCOPE_DECIMATIONS,
     SEQUENCER_FIRST_STEP_PARAM, SEQUENCER_RATES, SEQUENCER_STEPS, Scale, SignalKind, WAVEFORMS,
 };
+pub use script::{ScriptError, from_script, to_script};
 
 /// Version courante du format de patch sérialisé.
 ///

@@ -409,6 +409,61 @@ impl ModuleKind {
         ModuleKind::Output,
     ];
 
+    /// Tous les types de module, y compris ceux des sous-patchs.
+    pub const EVERY: [ModuleKind; 20] = [
+        ModuleKind::Keyboard,
+        ModuleKind::Sequencer,
+        ModuleKind::PianoRoll,
+        ModuleKind::Oscillator,
+        ModuleKind::Noise,
+        ModuleKind::Sampler,
+        ModuleKind::Filter,
+        ModuleKind::Envelope,
+        ModuleKind::Lfo,
+        ModuleKind::Vca,
+        ModuleKind::Mixer,
+        ModuleKind::Math,
+        ModuleKind::Distortion,
+        ModuleKind::Delay,
+        ModuleKind::Reverb,
+        ModuleKind::Scope,
+        ModuleKind::Output,
+        ModuleKind::SubPatch,
+        ModuleKind::SubInput,
+        ModuleKind::SubOutput,
+    ];
+
+    /// Identifiant stable du type, celui du format de fichier et des scripts.
+    pub fn id(self) -> &'static str {
+        match self {
+            ModuleKind::Keyboard => "keyboard",
+            ModuleKind::Oscillator => "oscillator",
+            ModuleKind::Filter => "filter",
+            ModuleKind::Envelope => "envelope",
+            ModuleKind::Lfo => "lfo",
+            ModuleKind::Vca => "vca",
+            ModuleKind::Output => "output",
+            ModuleKind::Noise => "noise",
+            ModuleKind::Sampler => "sampler",
+            ModuleKind::Delay => "delay",
+            ModuleKind::Reverb => "reverb",
+            ModuleKind::Distortion => "distortion",
+            ModuleKind::Mixer => "mixer",
+            ModuleKind::Math => "math",
+            ModuleKind::Sequencer => "sequencer",
+            ModuleKind::PianoRoll => "piano_roll",
+            ModuleKind::SubPatch => "sub_patch",
+            ModuleKind::SubInput => "sub_input",
+            ModuleKind::SubOutput => "sub_output",
+            ModuleKind::Scope => "scope",
+        }
+    }
+
+    /// Type désigné par un identifiant.
+    pub fn from_id(id: &str) -> Option<ModuleKind> {
+        Self::EVERY.into_iter().find(|kind| kind.id() == id)
+    }
+
     /// Nom affiché.
     pub fn label(self) -> &'static str {
         match self {

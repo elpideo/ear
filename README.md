@@ -41,6 +41,41 @@ distribué comme plugin CLAP / VST3 (avec une version autonome).
   fichiers JSON rangés dans le dossier de données de l'utilisateur
   (`Ear/Presets`).
 
+## Mode script
+
+Le bouton « Script » affiche le patch sous forme de texte. On peut le lire,
+le modifier, ou en écrire un autre, puis « Appliquer » :
+
+```text
+clavier = keyboard(voices=4)
+osc = oscillator(waveform="Scie", tune=-12)
+filtre = filter(cutoff=800, resonance=0.5)
+env = envelope()
+ampli = vca()
+sortie = output(volume=0.3)
+
+clavier.pitch -> osc.pitch
+clavier.gate -> env          # port implicite : l'enveloppe n'a qu'une entrée
+osc -> filtre.in
+filtre -> ampli.in
+env -> ampli.cv
+ampli -> sortie
+macro 1 = filtre.cutoff
+```
+
+- Un module s'écrit `nom = type(réglage=valeur, …)`. Les réglages omis
+  gardent leur valeur par défaut ; une position `@ x, y` est facultative.
+- Un câble s'écrit `source.sortie -> cible.entrée`.
+- Un sous-patch s'écrit `nom = sub_patch "Titre" { … }`, avec `sub_input()`
+  et `sub_output()` pour ses frontières.
+- Les erreurs sont signalées avec leur numéro de ligne, et un script fautif
+  ne modifie pas le patch.
+
+Les types de module sont ceux du format de fichier : `keyboard`,
+`sequencer`, `piano_roll`, `oscillator`, `noise`, `sampler`, `filter`,
+`envelope`, `lfo`, `vca`, `mixer`, `math`, `distortion`, `delay`, `reverb`,
+`scope`, `output`.
+
 ## Développement
 
 Le projet est un workspace Cargo (`crates/`). Les vérifications lancées par la
