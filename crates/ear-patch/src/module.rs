@@ -194,6 +194,8 @@ pub enum ModuleKind {
     SubInput,
     /// Dans un sous-patch : ce qui part vers les sorties du module.
     SubOutput,
+    /// Affiche la forme du signal qui lui arrive.
+    Scope,
 }
 
 use Scale::{Linear, Logarithmic};
@@ -373,9 +375,21 @@ const BOUNDARY_OUTPUTS: &[Port] = &[
     port("out4", "Sortie 4", Audio),
 ];
 
+/// L'oscilloscope accepte tout signal, audio ou contrôle.
+const SCOPE_INPUTS: &[Port] = &[port("in", "Entrée", Control)];
+/// Nombre d'échantillons représentés par un point de la trace, dans l'ordre
+/// des valeurs du paramètre `time`.
+pub const SCOPE_DECIMATIONS: &[usize] = &[1, 4, 16, 64];
+const SCOPE_PARAMS: &[Param] = &[Param::choice(
+    "time",
+    "Fenêtre",
+    &["Courte", "Moyenne", "Longue", "Très longue"],
+    1,
+)];
+
 impl ModuleKind {
     /// Tous les modules, dans l'ordre du menu d'ajout.
-    pub const ALL: [ModuleKind; 16] = [
+    pub const ALL: [ModuleKind; 17] = [
         ModuleKind::Keyboard,
         ModuleKind::Sequencer,
         ModuleKind::PianoRoll,
@@ -391,6 +405,7 @@ impl ModuleKind {
         ModuleKind::Distortion,
         ModuleKind::Delay,
         ModuleKind::Reverb,
+        ModuleKind::Scope,
         ModuleKind::Output,
     ];
 
@@ -416,6 +431,7 @@ impl ModuleKind {
             ModuleKind::SubPatch => "Sous-patch",
             ModuleKind::SubInput => "Entrées",
             ModuleKind::SubOutput => "Sorties",
+            ModuleKind::Scope => "Oscilloscope",
         }
     }
 
@@ -430,6 +446,7 @@ impl ModuleKind {
             | ModuleKind::PianoRoll
             | ModuleKind::SubInput => &[],
             ModuleKind::SubPatch | ModuleKind::SubOutput => BOUNDARY_INPUTS,
+            ModuleKind::Scope => SCOPE_INPUTS,
             ModuleKind::Sampler => SAMPLER_INPUTS,
             ModuleKind::Delay | ModuleKind::Reverb | ModuleKind::Distortion => OUTPUT_INPUTS,
             ModuleKind::Mixer => MIXER_INPUTS,
@@ -456,7 +473,7 @@ impl ModuleKind {
             | ModuleKind::Mixer
             | ModuleKind::Math => AUDIO_OUTPUT,
             ModuleKind::Envelope | ModuleKind::Lfo => CONTROL_OUTPUT,
-            ModuleKind::Output | ModuleKind::SubOutput => &[],
+            ModuleKind::Output | ModuleKind::SubOutput | ModuleKind::Scope => &[],
             ModuleKind::SubPatch | ModuleKind::SubInput => BOUNDARY_OUTPUTS,
         }
     }
@@ -480,6 +497,7 @@ impl ModuleKind {
             ModuleKind::Sequencer => SEQUENCER_PARAMS,
             ModuleKind::PianoRoll => PIANO_ROLL_PARAMS,
             ModuleKind::SubPatch | ModuleKind::SubInput | ModuleKind::SubOutput => &[],
+            ModuleKind::Scope => SCOPE_PARAMS,
         }
     }
 

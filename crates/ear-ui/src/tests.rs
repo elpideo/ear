@@ -62,6 +62,8 @@ fn act(
         inside: !editor.path.is_empty(),
         open: &mut None,
         modules: &editor.modules,
+        levels: &editor.levels,
+        scopes: &editor.scopes,
     };
     gesture(&mut viewer, &mut editor.snarl);
     viewer.apply_removal(&mut editor.snarl);
@@ -412,4 +414,39 @@ fn a_subpatch_saved_as_a_module_can_be_inserted_again() {
     assert_eq!(patch.node(copy).unwrap().inner(), Some(&inner));
     assert_eq!(patch.validate(), Ok(()));
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn meters_are_drawn_without_touching_the_patch() {
+    let mut patch = Patch::default_synth();
+    let osc = patch.nodes()[0].id;
+    let scope = patch.add_node(ModuleKind::Scope, [900.0, 300.0]);
+    patch
+        .connect(PortRef::new(osc, "out"), PortRef::new(scope, "in"))
+        .unwrap();
+    let original = patch.clone();
+    let mut editor = editor(&patch);
+    let trace: Vec<f32> = (0..256).map(|i| (i as f32 * 0.2).sin()).collect();
+    editor.set_meters(
+        HashMap::from([((osc, 0), 0.8)]),
+        HashMap::from([(scope, trace)]),
+    );
+    let ctx = egui::Context::default();
+    for _ in 0..3 {
+        assert_eq!(frame(&ctx, &mut editor, &mut patch), []);
+    }
+    assert_eq!(patch, original);
+}
+
+#[test]
+fn cables_brighten_with_the_signal_level() {
+    use crate::viewer::wire_color;
+    let base = egui::Color32::from_rgb(200, 100, 50);
+    let quiet = wire_color(base, 0.0);
+    let faint = wire_color(base, 0.01);
+    let loud = wire_color(base, 1.0);
+    assert_eq!(loud, base);
+    assert!(quiet.r() < faint.r() && faint.r() < loud.r());
+    assert!(faint.r() > 70, "un signal faible reste visible");
+    assert_eq!(wire_color(base, 7.0), base, "un niveau excessif est borné");
 }

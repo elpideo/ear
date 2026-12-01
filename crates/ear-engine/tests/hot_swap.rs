@@ -1,6 +1,6 @@
 //! Remplacement du graphe et changement de paramètres pendant la lecture.
 
-use ear_engine::{Engine, EngineHandle, compile, engine};
+use ear_engine::{Engine, EngineHandle, SCOPE_POINTS, compile, engine, flat_id_at, meter_layout};
 use ear_patch::{ModuleKind, NodeId, Patch, PortRef};
 
 const SR: f32 = 48_000.0;
@@ -251,4 +251,62 @@ fn grouping_while_playing_does_not_click() {
             .iter()
             .any(|x| x.abs() > 0.4)
     );
+}
+
+#[test]
+fn levels_and_scope_traces_reach_the_interface() {
+    let mut patch = Patch::default_synth();
+    let ids: Vec<NodeId> = patch.nodes().iter().map(|n| n.id).collect();
+    let (osc, vca, env) = (ids[0], ids[2], ids[4]);
+    let scope = patch.add_node(ModuleKind::Scope, [0.0, 0.0]);
+    patch
+        .connect(PortRef::new(osc, "out"), PortRef::new(scope, "in"))
+        .unwrap();
+    let layout = meter_layout(&patch).unwrap();
+    let (handle, mut engine) = engine(SR);
+    engine.install(compile(&patch).unwrap());
+    let level = |node: NodeId| {
+        let slot = layout.level_slot(node.0, 0).unwrap();
+        handle.meters().level(slot)
+    };
+
+    // Au repos : l'oscillateur tourne, mais l'enveloppe ferme le VCA.
+    run(&mut engine, 4);
+    assert!(level(osc) > 0.8, "{}", level(osc));
+    assert_eq!(level(env), 0.0);
+    assert_eq!(level(vca), 0.0);
+
+    engine.note_on(60);
+    run(&mut engine, 40);
+    assert!(level(env) > 0.6);
+    assert!(level(vca) > 0.1);
+
+    // Le niveau retombe peu à peu après la relâche.
+    engine.note_off(60);
+    run(&mut engine, 400);
+    assert!(level(vca) < 1e-3, "{}", level(vca));
+
+    // L'oscilloscope a reçu la dent de scie de l'oscillateur.
+    let trace = handle.meters().scope(layout.scope_slot(scope.0).unwrap());
+    assert_eq!(trace.len(), SCOPE_POINTS);
+    assert!(trace.iter().any(|&x| x > 0.5) && trace.iter().any(|&x| x < -0.5));
+}
+
+#[test]
+fn modules_inside_a_subpatch_are_measured_under_their_path() {
+    let mut patch = Patch::default_synth();
+    let osc = patch.nodes()[0].id;
+    let group = patch.group(&[osc]).unwrap();
+    let layout = meter_layout(&patch).unwrap();
+    assert_eq!(
+        layout.level_slot(osc.0, 0),
+        None,
+        "plus au niveau principal"
+    );
+    let slot = layout.level_slot(flat_id_at(&[group], osc), 0).unwrap();
+
+    let (handle, mut engine) = engine(SR);
+    engine.install(compile(&patch).unwrap());
+    run(&mut engine, 4);
+    assert!(handle.meters().level(slot) > 0.8);
 }

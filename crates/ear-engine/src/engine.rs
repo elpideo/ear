@@ -6,7 +6,10 @@ use ear_patch::{MACRO_COUNT, MAX_VOICES, NodeId, Patch, PatchError};
 use rtrb::{Consumer, Producer, RingBuffer};
 
 use crate::dsp::{MAX_BLOCK, Voice};
+use std::sync::Arc;
+
 use crate::graph::{CompiledGraph, compile_with};
+use crate::meters::MeterBank;
 use crate::samples::SampleCache;
 
 /// Durée du fondu entre l'ancien et le nouveau graphe.
@@ -70,10 +73,12 @@ impl std::error::Error for EngineError {}
 pub fn engine(sample_rate: f32) -> (EngineHandle, Engine) {
     let (message_tx, message_rx) = RingBuffer::new(MESSAGE_CAPACITY);
     let (garbage_tx, garbage_rx) = RingBuffer::new(GARBAGE_CAPACITY);
+    let meters = Arc::new(MeterBank::default());
     let handle = EngineHandle {
         messages: message_tx,
         garbage: garbage_rx,
         samples: SampleCache::default(),
+        meters: meters.clone(),
     };
     let engine = Engine {
         sample_rate,
@@ -84,6 +89,7 @@ pub fn engine(sample_rate: f32) -> (EngineHandle, Engine) {
         clock: 0,
         transport: Transport::default(),
         macros: [None; MACRO_COUNT],
+        meters,
         held: [0; MAX_HELD_NOTES],
         held_len: 0,
         current: None,
@@ -103,6 +109,7 @@ pub struct EngineHandle {
     garbage: Consumer<Box<CompiledGraph>>,
     /// Fichiers d'échantillons déjà lus.
     samples: SampleCache,
+    meters: Arc<MeterBank>,
 }
 
 impl EngineHandle {
@@ -123,6 +130,12 @@ impl EngineHandle {
         self.messages
             .push(Message::Param { node, param, value })
             .map_err(|_| EngineError::QueueFull)
+    }
+
+    /// Mesures publiées par le moteur : niveaux et oscilloscopes. Leur
+    /// répartition est donnée par [`crate::meter_layout`].
+    pub fn meters(&self) -> &MeterBank {
+        &self.meters
     }
 
     /// Joue une note, comme le ferait le clavier MIDI (clavier à l'écran).
@@ -166,6 +179,8 @@ pub struct Engine {
     transport: Transport,
     /// Dernière position reçue pour chaque macro, de 0 à 1.
     macros: [Option<f32>; MACRO_COUNT],
+    /// Mesures destinées à l'interface.
+    meters: Arc<MeterBank>,
     /// En monophonie : notes tenues, de la plus ancienne à la plus récente.
     held: [u8; MAX_HELD_NOTES],
     held_len: usize,
@@ -414,7 +429,8 @@ impl Engine {
             }
             match &mut self.current {
                 Some(graph) => {
-                    graph.process_block(self.sample_rate, &self.voices, &transport, chunk);
+                    let meters = Some(&*self.meters);
+                    graph.process_block(self.sample_rate, &self.voices, &transport, meters, chunk);
                 }
                 None => chunk.fill(0.0),
             }
@@ -424,7 +440,8 @@ impl Engine {
             let mut outgoing = [0.0; MAX_BLOCK];
             if let Some(previous) = &mut self.previous {
                 let outgoing = &mut outgoing[..chunk.len()];
-                previous.process_block(self.sample_rate, &self.voices, &transport, outgoing);
+                // Seul le graphe entrant publie ses mesures.
+                previous.process_block(self.sample_rate, &self.voices, &transport, None, outgoing);
             }
             for (sample, &old) in chunk.iter_mut().zip(&outgoing) {
                 let mix = (self.fade_pos as f32 / fade_len as f32).min(1.0);

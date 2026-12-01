@@ -7,12 +7,13 @@
 use std::f32::consts::{PI, TAU};
 
 use ear_patch::{
-    ClipNote, KEYBOARD_OCTAVE_CENTER, ModuleKind, PIANO_ROLL_BARS, SEQUENCER_FIRST_STEP_PARAM,
-    SEQUENCER_RATES, SEQUENCER_STEPS,
+    ClipNote, KEYBOARD_OCTAVE_CENTER, ModuleKind, PIANO_ROLL_BARS, SCOPE_DECIMATIONS,
+    SEQUENCER_FIRST_STEP_PARAM, SEQUENCER_RATES, SEQUENCER_STEPS,
 };
 
 use crate::effects::{Delay, Distortion, Math, Mixer, Module, Noise, Reverb, SampleData, Sampler};
 use crate::engine::Transport;
+use crate::meters::MeterBank;
 
 /// Taille maximale d'un bloc traité d'un seul tenant.
 pub const MAX_BLOCK: usize = 64;
@@ -52,6 +53,8 @@ pub(crate) struct Context<'a> {
     pub voice: &'a Voice,
     /// Position de lecture au début du bloc.
     pub transport: &'a Transport,
+    /// Où écrire les mesures destinées à l'interface, s'il y a lieu.
+    pub meters: Option<&'a MeterBank>,
 }
 
 /// Paramètre lissé, pour éviter les sauts audibles quand on tourne un
@@ -433,12 +436,38 @@ impl PianoRoll {
     }
 }
 
+/// Oscilloscope : envoie à l'interface un point tous les `decimation`
+/// échantillons.
+#[derive(Clone, Debug)]
+pub(crate) struct Scope {
+    /// Rang de la trace dans la banque de mesures ; `None` au-delà du
+    /// nombre d'oscilloscopes affichables.
+    slot: Option<usize>,
+    decimation: usize,
+    counter: usize,
+}
+
+impl Scope {
+    fn process(&mut self, ctx: &Context, input: &[f32]) {
+        let (Some(slot), Some(meters)) = (self.slot, ctx.meters) else {
+            return;
+        };
+        for &x in input {
+            if self.counter == 0 {
+                meters.push_scope(slot, x);
+            }
+            self.counter = (self.counter + 1) % self.decimation;
+        }
+    }
+}
+
 /// Traitement d'un nœud du graphe compilé.
 #[derive(Clone, Debug)]
 pub(crate) enum Processor {
     Keyboard(Keyboard),
     Sequencer(Sequencer),
     PianoRoll(PianoRoll),
+    Scope(Scope),
     Oscillator(Oscillator),
     Filter(Filter),
     Envelope(Envelope),
@@ -484,6 +513,7 @@ impl Processor {
         voice: usize,
         sample: Option<std::sync::Arc<SampleData>>,
         notes: &[ClipNote],
+        scope: Option<usize>,
     ) -> Self {
         let mut processor = match kind {
             ModuleKind::Keyboard => Processor::Keyboard(Keyboard {
@@ -530,6 +560,11 @@ impl Processor {
                 active: [true; SEQUENCER_STEPS],
             }),
             ModuleKind::PianoRoll => Processor::PianoRoll(PianoRoll::new(notes)),
+            ModuleKind::Scope => Processor::Scope(Scope {
+                slot: scope,
+                decimation: 4,
+                counter: 0,
+            }),
             // Les sous-patchs et leurs frontières disparaissent à la mise à
             // plat : ces modules ne sont jamais exécutés. Un mixeur sans
             // entrée, donc muet, tient leur place.
@@ -572,6 +607,10 @@ impl Processor {
             return;
         }
         match (self, index) {
+            (Processor::Scope(scope), 0) => {
+                let decimation = SCOPE_DECIMATIONS.get(value.round() as usize).copied();
+                scope.decimation = decimation.unwrap_or(4).max(1);
+            }
             (Processor::PianoRoll(roll), 0) => {
                 let bars = PIANO_ROLL_BARS.get(value.round() as usize).copied();
                 roll.length = 4.0 * bars.unwrap_or(1) as f64;
@@ -613,6 +652,7 @@ impl Processor {
             Processor::Keyboard(_)
             | Processor::Sequencer(_)
             | Processor::PianoRoll(_)
+            | Processor::Scope(_)
             | Processor::Envelope(_) => {}
             Processor::Lfo(l) => f(&mut l.depth),
             Processor::Vca(s) | Processor::Output(s) => f(s),
@@ -743,6 +783,11 @@ impl Processor {
             _ => {}
         );
         match self {
+            Processor::Scope(scope) => {
+                // Pas de sortie : le tampon du module reste muet.
+                out.fill(0.0);
+                scope.process(ctx, &inputs[0][..len]);
+            }
             Processor::Oscillator(o) => o.process(ctx, &inputs[0], out),
             Processor::Filter(f) => {
                 let modulation = connected[1].then_some(&inputs[1][..]);
@@ -791,6 +836,7 @@ mod tests {
             sample_rate: SR,
             voice,
             transport: &Transport::default(),
+            meters: None,
         };
         let mut inputs = [[0.0; MAX_BLOCK]; MAX_INPUTS];
         inputs[0] = [input; MAX_BLOCK];
@@ -819,7 +865,7 @@ mod tests {
                 .find(|(id, _)| *id == p.id)
                 .map_or(p.default, |&(_, v)| v)
         });
-        let mut processor = Processor::new(kind, params, 0, None, &[]);
+        let mut processor = Processor::new(kind, params, 0, None, &[], None);
         processor.prepare(SR);
         processor
     }
@@ -872,6 +918,7 @@ mod tests {
                 sample_rate: SR,
                 voice: &voice,
                 transport: &transport,
+                meters: None,
             };
             let mut outputs = [[0.0; MAX_BLOCK]; MAX_OUTPUTS];
             sequencer.process(&ctx, &inputs, [false; MAX_INPUTS], &mut outputs, MAX_BLOCK);
@@ -948,7 +995,14 @@ mod tests {
         };
         // Une mesure : do, puis mi et sol enchaînés, puis un silence.
         let notes = [note(0.0, 0.5, 60), note(1.0, 1.0, 64), note(2.0, 0.5, 67)];
-        let mut roll = Processor::new(ModuleKind::PianoRoll, [0.0].into_iter(), 0, None, &notes);
+        let mut roll = Processor::new(
+            ModuleKind::PianoRoll,
+            [0.0].into_iter(),
+            0,
+            None,
+            &notes,
+            None,
+        );
         roll.prepare(SR);
         let playing = Transport {
             playing: true,
@@ -1038,6 +1092,7 @@ mod tests {
             sample_rate: SR,
             voice: &voice,
             transport: &Transport::default(),
+            meters: None,
         };
         let mut all = Vec::new();
         for block in tone.chunks(MAX_BLOCK) {
@@ -1108,6 +1163,7 @@ mod tests {
             sample_rate: SR,
             voice: &voice,
             transport: &Transport::default(),
+            meters: None,
         };
         // Une note est tenue, mais rien n'est branché sur le gate.
         let inputs = [[0.0; MAX_BLOCK]; MAX_INPUTS];

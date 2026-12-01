@@ -34,6 +34,8 @@ distribué comme plugin CLAP / VST3 (avec une version autonome).
   le fond) dans un sous-patch. Son bouton « Ouvrir » montre son contenu ;
   « Enregistrer » en fait un module réutilisable, proposé dans le menu
   d'ajout.
+- Les câbles s'éclairent selon le niveau du signal qu'ils portent, et le
+  module « Oscilloscope » en montre la forme.
 - Le menu « Presets » propose des presets fournis ; les vôtres sont des
   fichiers JSON rangés dans le dossier de données de l'utilisateur
   (`Ear/Presets`).

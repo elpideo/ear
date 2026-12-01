@@ -9,8 +9,10 @@ mod keys;
 mod knob;
 mod presets;
 mod roll;
+mod scope;
 mod viewer;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use ear_patch::{MACRO_COUNT, NodeId, Patch};
@@ -58,6 +60,10 @@ pub struct PatchEditor {
     pressed: Option<(NodeId, u8)>,
     /// Position de chaque macro chez l'hôte, si elle est connue.
     macro_values: Option<[f32; MACRO_COUNT]>,
+    /// Niveau de chaque sortie du niveau affiché : (module, rang de sortie).
+    levels: HashMap<(NodeId, usize), f32>,
+    /// Trace de chaque oscilloscope du niveau affiché.
+    scopes: HashMap<NodeId, Vec<f32>>,
     /// Sous-patchs ouverts, du patch principal vers celui qui est affiché.
     path: Vec<NodeId>,
     /// Modules réutilisables : des sous-patchs enregistrés.
@@ -74,6 +80,8 @@ impl PatchEditor {
         let presets_dir = presets_dir.into();
         Self {
             path: Vec::new(),
+            levels: HashMap::new(),
+            scopes: HashMap::new(),
             modules: PresetStore::new(presets_dir.with_file_name("Modules")),
             snarl: build_snarl(patch),
             mirror: patch.clone(),
@@ -90,6 +98,18 @@ impl PatchEditor {
     /// potentiomètres pilotés par une macro l'afficheront.
     pub fn set_macro_values(&mut self, values: [f32; MACRO_COUNT]) {
         self.macro_values = Some(values);
+    }
+
+    /// Donne les mesures du moteur pour le niveau affiché : le niveau crête
+    /// de chaque sortie, de 0 à 1, et la trace de chaque oscilloscope. Les
+    /// câbles s'éclairent selon le niveau du signal qu'ils portent.
+    pub fn set_meters(
+        &mut self,
+        levels: HashMap<(NodeId, usize), f32>,
+        scopes: HashMap<NodeId, Vec<f32>>,
+    ) {
+        self.levels = levels;
+        self.scopes = scopes;
     }
 
     /// Sous-patchs ouverts, du patch principal vers celui qui est affiché.
@@ -344,6 +364,8 @@ impl PatchEditor {
                 inside,
                 open: &mut open,
                 modules: &self.modules,
+                levels: &self.levels,
+                scopes: &self.scopes,
             };
             let style = SnarlStyle {
                 collapsible: Some(false),

@@ -9,9 +9,12 @@ use egui::{Align, Color32, Layout, Pos2, Ui};
 use egui_snarl::ui::{PinInfo, SnarlViewer};
 use egui_snarl::{InPin, InPinId, NodeId as SnarlId, OutPin, OutPinId, Snarl};
 
+use std::collections::HashMap;
+
 use crate::keys::keyboard;
 use crate::knob::{KNOB_DIAMETER, format_value, knob};
 use crate::roll::piano_roll;
+use crate::scope::scope;
 use crate::{Change, PresetStore};
 
 /// Largeur de la colonne d'un réglage, avant mise à l'échelle.
@@ -26,11 +29,27 @@ const STEP_WIDTH: f32 = 40.0;
 const AUDIO_COLOR: Color32 = Color32::from_rgb(0xE8, 0x9A, 0x3C);
 const CONTROL_COLOR: Color32 = Color32::from_rgb(0x4F, 0xB3, 0xD9);
 
-fn pin(kind: SignalKind) -> PinInfo {
-    PinInfo::circle().with_fill(match kind {
+/// Broche d'un port. `level` est le niveau du signal qui y passe, s'il est
+/// connu : le câble s'éclaire avec lui.
+fn pin(kind: SignalKind, level: Option<f32>) -> PinInfo {
+    let color = match kind {
         SignalKind::Audio => AUDIO_COLOR,
         SignalKind::Control => CONTROL_COLOR,
-    })
+    };
+    let info = PinInfo::circle().with_fill(color);
+    match level {
+        Some(level) => info.with_wire_color(wire_color(color, level)),
+        None => info,
+    }
+}
+
+/// Couleur d'un câble : sombre au repos, vive quand le signal est fort.
+pub(crate) fn wire_color(color: Color32, level: f32) -> Color32 {
+    // Racine carrée : les signaux faibles restent visibles.
+    let glow = level.clamp(0.0, 1.0).sqrt();
+    let brightness = 0.3 + 0.7 * glow;
+    let scale = |channel: u8| (f32::from(channel) * brightness) as u8;
+    Color32::from_rgb(scale(color.r()), scale(color.g()), scale(color.b()))
 }
 
 /// Reconstruit la vue à partir du patch.
@@ -86,6 +105,10 @@ pub(crate) struct Viewer<'a> {
     pub open: &'a mut Option<NodeId>,
     /// Modules réutilisables enregistrés.
     pub modules: &'a PresetStore,
+    /// Niveau de chaque sortie : (module, rang de sortie).
+    pub levels: &'a HashMap<(NodeId, usize), f32>,
+    /// Trace de chaque oscilloscope.
+    pub scopes: &'a HashMap<NodeId, Vec<f32>>,
 }
 
 impl Viewer<'_> {
@@ -450,10 +473,19 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
         let port = self
             .kind(snarl[pin_ref.id.node])
             .and_then(|kind| kind.inputs().get(pin_ref.id.input));
+        // Le câble prend le niveau de la sortie qui l'alimente.
+        let level = pin_ref
+            .remotes
+            .iter()
+            .filter_map(|remote| {
+                let source = *snarl.get_node(remote.node)?;
+                self.levels.get(&(source, remote.output)).copied()
+            })
+            .reduce(f32::max);
         match port {
             Some(port) => {
                 ui.label(port.label);
-                pin(port.kind)
+                pin(port.kind, level)
             }
             None => PinInfo::circle(),
         }
@@ -470,10 +502,14 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
         let port = self
             .kind(snarl[pin_ref.id.node])
             .and_then(|kind| kind.outputs().get(pin_ref.id.output));
+        let level = self
+            .levels
+            .get(&(snarl[pin_ref.id.node], pin_ref.id.output))
+            .copied();
         match port {
             Some(port) => {
                 ui.label(port.label);
-                pin(port.kind)
+                pin(port.kind, level)
             }
             None => PinInfo::circle(),
         }
@@ -481,7 +517,7 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
 
     fn has_body(&mut self, node: &NodeId) -> bool {
         self.kind(*node)
-            .is_some_and(|kind| !kind.params().is_empty())
+            .is_some_and(|kind| !kind.params().is_empty() || kind == ModuleKind::SubPatch)
     }
 
     fn show_body(
@@ -504,6 +540,7 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
                 ModuleKind::Sampler => self.show_sample(id, ui, scale),
                 ModuleKind::PianoRoll => self.show_roll(id, ui, scale),
                 ModuleKind::SubPatch => self.show_subpatch(id, ui, scale),
+                ModuleKind::Scope => scope(ui, scale, self.scopes.get(&id).map(Vec::as_slice)),
                 _ => {}
             }
             if kind == ModuleKind::Sequencer {

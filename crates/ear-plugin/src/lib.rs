@@ -13,7 +13,7 @@
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
-use ear_engine::{Engine, EngineHandle, compile, engine};
+use ear_engine::{Engine, EngineHandle, compile, engine, flat_id_at, meter_layout};
 use ear_patch::{MACRO_COUNT, MacroTarget, Patch};
 use ear_ui::{Change, PatchEditor};
 use nih_plug::prelude::*;
@@ -165,6 +165,29 @@ fn forward_changes(
     handle.collect_garbage();
 }
 
+/// Lit les mesures du moteur pour le niveau que l'éditeur affiche : le
+/// niveau de chaque sortie et la trace de chaque oscilloscope.
+fn read_meters(handle: &EngineHandle, patch: &Patch, editor: &mut PatchEditor) {
+    let (Ok(layout), Some(level)) = (meter_layout(patch), patch.subpatch(editor.path())) else {
+        return;
+    };
+    let meters = handle.meters();
+    let mut levels = std::collections::HashMap::new();
+    let mut scopes = std::collections::HashMap::new();
+    for node in level.nodes() {
+        let id = flat_id_at(editor.path(), node.id);
+        for output in 0..node.kind.outputs().len() {
+            if let Some(slot) = layout.level_slot(id, output) {
+                levels.insert((node.id, output), meters.level(slot));
+            }
+        }
+        if let Some(slot) = layout.scope_slot(id) {
+            scopes.insert(node.id, meters.scope(slot));
+        }
+    }
+    editor.set_meters(levels, scopes);
+}
+
 /// Événement de note, placé à un échantillon du bloc.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Note {
@@ -234,6 +257,7 @@ impl Plugin for Ear {
                 let editor = session
                     .editor
                     .get_or_insert_with(|| PatchEditor::new(&patch, presets_dir()));
+                read_meters(&handle.lock(), &patch, editor);
                 editor.set_macro_values(std::array::from_fn(|index| {
                     params.macros[index].value.unmodulated_normalized_value()
                 }));
@@ -241,6 +265,9 @@ impl Plugin for Ear {
                     .show(ctx, |ui| editor.show(ui, &mut patch))
                     .inner;
                 forward_changes(&mut handle.lock(), &patch, &changes, &mut session.resync);
+                // Les niveaux bougent sans que rien ne soit touché : l'éditeur
+                // se redessine en continu.
+                ctx.request_repaint();
                 let updates = macros_to_report(&patch, &mut session.reported);
                 for (macro_param, update) in params.macros.iter().zip(updates) {
                     if let Some(normalized) = update {
@@ -461,6 +488,26 @@ mod tests {
         // Une macro retirée ne reporte rien.
         patch.clear_macro(1);
         assert_eq!(macros_to_report(&patch, &mut reported), [None; MACRO_COUNT]);
+    }
+
+    #[test]
+    fn the_editor_receives_the_meters_of_the_level_it_shows() {
+        let mut patch = Patch::default_synth();
+        let osc = patch.nodes()[0].id;
+        let (handle, mut engine) = engine(48_000.0);
+        engine.install(compile(&patch).unwrap());
+        let mut block = [0.0f32; 512];
+        engine.process(&mut block);
+        let dir = std::env::temp_dir().join("ear-plugin-meters");
+        let mut editor = PatchEditor::new(&patch, dir);
+        // Rien ne plante quand le patch et le graphe du moteur diffèrent.
+        let group = patch.group(&[osc]).unwrap();
+        read_meters(&handle, &patch, &mut editor);
+
+        engine.install(compile(&patch).unwrap());
+        engine.process(&mut block);
+        editor.open_subpatch(group, &patch);
+        read_meters(&handle, &patch, &mut editor);
     }
 
     #[test]

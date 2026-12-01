@@ -622,6 +622,7 @@ mod tests {
             sample_rate: SR,
             voice: &voice,
             transport: &transport,
+            meters: None,
         };
         let mut connected = [false; MAX_INPUTS];
         for flag in connected.iter_mut().take(inputs.len()) {

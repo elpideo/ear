@@ -16,8 +16,8 @@ pub use error::PatchError;
 pub use factory::factory_presets;
 pub use module::{
     BOUNDARY_PORTS, KEYBOARD_OCTAVE_CENTER, KEYBOARD_OCTAVES, KEYBOARD_VOICES, MATH_OPERATIONS,
-    MAX_VOICES, ModuleKind, PIANO_ROLL_BARS, Param, Port, SEQUENCER_FIRST_STEP_PARAM,
-    SEQUENCER_RATES, SEQUENCER_STEPS, Scale, SignalKind, WAVEFORMS,
+    MAX_VOICES, ModuleKind, PIANO_ROLL_BARS, Param, Port, SCOPE_DECIMATIONS,
+    SEQUENCER_FIRST_STEP_PARAM, SEQUENCER_RATES, SEQUENCER_STEPS, Scale, SignalKind, WAVEFORMS,
 };
 
 /// Version courante du format de patch sérialisé.

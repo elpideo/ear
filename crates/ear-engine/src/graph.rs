@@ -5,6 +5,7 @@ use ear_patch::{KEYBOARD_VOICES, MACRO_COUNT, ModuleKind, NodeId, Param, Patch, 
 use crate::dsp::{Context, MAX_BLOCK, MAX_INPUTS, MAX_OUTPUTS, Processor, Voice};
 use crate::engine::Transport;
 use crate::flatten::{FlatId, FlatNode, flatten};
+use crate::meters::{METER_SLOTS, MeterBank, SCOPE_SLOTS};
 use crate::samples::SampleCache;
 
 /// Sortie d'un nœud, vue depuis une entrée qu'elle alimente.
@@ -27,6 +28,10 @@ struct GraphNode {
     inputs: [Vec<Source>; MAX_INPUTS],
     /// Rang du premier tampon du nœud.
     first_buffer: usize,
+    /// Case de mesure de la première sortie du nœud.
+    first_meter: usize,
+    /// Nombre de sorties du module.
+    outputs: usize,
     /// Nombre de tampons par voix : un par sortie, et un pour un module
     /// sans sortie (il y écrit ce qu'il envoie au mix final).
     buffer_count: usize,
@@ -51,14 +56,19 @@ pub struct CompiledGraph {
     legato: bool,
     /// Pour chaque macro : rang du nœud, rang du paramètre, description.
     macros: [Option<(usize, usize, &'static Param)>; MACRO_COUNT],
+    /// Niveau crête récent de chaque sortie mesurée, qui retombe lentement.
+    peaks: Vec<f32>,
 }
+
+/// Facteur de retombée des niveaux crête, par bloc.
+const PEAK_DECAY: f32 = 0.97;
 
 /// Indique si un module peut exister en un exemplaire par voix. Les autres
 /// restent uniques et reçoivent la somme des voix.
 fn per_voice(kind: ModuleKind) -> bool {
     !matches!(
         kind,
-        ModuleKind::Output | ModuleKind::Delay | ModuleKind::Reverb
+        ModuleKind::Output | ModuleKind::Delay | ModuleKind::Reverb | ModuleKind::Scope
     )
 }
 
@@ -96,6 +106,9 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
     let mut nodes: Vec<GraphNode> = Vec::with_capacity(flat.len());
     let mut outputs = Vec::new();
     let mut buffer_total = 0;
+    // Même répartition que `meter_layout` : une case par sortie, dans l'ordre.
+    let mut meter_total = 0;
+    let mut scope_total = 0;
     for flat_node in &flat {
         let node = flat_node.node;
         assert!(node.kind.inputs().len() <= MAX_INPUTS);
@@ -124,6 +137,9 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
         }
         // Un fichier illisible donne un échantillonneur muet, pas une erreur.
         let sample = node.sample.as_deref().and_then(|path| samples.get(path));
+        let scope =
+            (node.kind == ModuleKind::Scope && scope_total < SCOPE_SLOTS).then_some(scope_total);
+        scope_total += usize::from(node.kind == ModuleKind::Scope);
         nodes.push(GraphNode {
             id: flat_node.id,
             processors: (0..node_voices)
@@ -134,14 +150,18 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
                         voice,
                         sample.clone(),
                         node.notes(),
+                        scope,
                     )
                 })
                 .collect(),
             inputs,
             first_buffer: buffer_total,
+            first_meter: meter_total,
+            outputs: node.kind.outputs().len(),
             buffer_count,
         });
         buffer_total += buffer_count * node_voices;
+        meter_total += node.kind.outputs().len();
     }
 
     let mut lookup: Vec<_> = nodes.iter().enumerate().map(|(i, n)| (n.id, i)).collect();
@@ -167,6 +187,7 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
         voices,
         legato,
         macros,
+        peaks: vec![0.0; meter_total.min(METER_SLOTS)],
     })
 }
 
@@ -232,6 +253,29 @@ impl CompiledGraph {
         }
     }
 
+    /// Publie le niveau crête de chaque sortie, toutes voix confondues.
+    fn measure(&mut self, meters: &MeterBank, len: usize) {
+        for node in &self.nodes {
+            // Un module sans sortie a un tampon, mais pas de mesure.
+            for output in 0..node.outputs {
+                let slot = node.first_meter + output;
+                let Some(held) = self.peaks.get_mut(slot) else {
+                    continue;
+                };
+                let mut peak = 0.0f32;
+                for voice in 0..node.processors.len() {
+                    let buffer =
+                        &self.buffers[node.first_buffer + voice * node.buffer_count + output];
+                    for &x in &buffer[..len] {
+                        peak = peak.max(x.abs());
+                    }
+                }
+                *held = peak.max(*held * PEAK_DECAY);
+                meters.set_level(slot, *held);
+            }
+        }
+    }
+
     /// Calcule au plus [`MAX_BLOCK`] échantillons : la somme des modules de
     /// sortie est écrite dans `out`. `voices` contient au moins
     /// [`CompiledGraph::voices`] voix.
@@ -240,6 +284,7 @@ impl CompiledGraph {
         sample_rate: f32,
         voices: &[Voice],
         transport: &Transport,
+        meters: Option<&MeterBank>,
         out: &mut [f32],
     ) {
         let len = out.len();
@@ -272,11 +317,15 @@ impl CompiledGraph {
                     sample_rate,
                     voice: &voices[voice],
                     transport,
+                    meters,
                 };
                 let first = voice * node.buffer_count;
                 let outputs = &mut rest[first..first + node.buffer_count];
                 processor.process(&ctx, &inputs, connected, outputs, len);
             }
+        }
+        if let Some(meters) = meters {
+            self.measure(meters, len);
         }
         out.fill(0.0);
         for &index in &self.outputs {
