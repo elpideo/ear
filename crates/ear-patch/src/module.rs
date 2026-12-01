@@ -126,6 +126,8 @@ pub const WAVEFORMS: &[&str] = &["Sinus", "Scie", "Carré", "Triangle"];
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ModuleKind {
+    /// Source des notes : clavier MIDI et clavier à l'écran.
+    Keyboard,
     Oscillator,
     Filter,
     Envelope,
@@ -141,6 +143,13 @@ const fn port(id: &'static str, label: &'static str, kind: SignalKind) -> Port {
     Port { id, label, kind }
 }
 
+/// Sorties du clavier : la hauteur, en octaves par rapport au do central, et
+/// le gate, à 1 tant qu'une touche est enfoncée.
+const KEYBOARD_OUTPUTS: &[Port] = &[
+    port("pitch", "Hauteur", Control),
+    port("gate", "Gate", Control),
+];
+const ENVELOPE_INPUTS: &[Port] = &[port("gate", "Gate", Control)];
 const OSCILLATOR_INPUTS: &[Port] = &[port("pitch", "Hauteur", Control)];
 const FILTER_INPUTS: &[Port] = &[
     port("in", "Entrée", Audio),
@@ -151,6 +160,12 @@ const OUTPUT_INPUTS: &[Port] = &[port("in", "Entrée", Audio)];
 const AUDIO_OUTPUT: &[Port] = &[port("out", "Sortie", Audio)];
 const CONTROL_OUTPUT: &[Port] = &[port("out", "Sortie", Control)];
 
+/// Décalages d'octave du clavier, dans l'ordre des valeurs du paramètre.
+pub const KEYBOARD_OCTAVES: &[&str] = &["-3", "-2", "-1", "0", "+1", "+2", "+3"];
+/// Valeur du paramètre `octave` qui ne décale rien.
+pub const KEYBOARD_OCTAVE_CENTER: f32 = 3.0;
+
+const KEYBOARD_PARAMS: &[Param] = &[Param::choice("octave", "Octave", KEYBOARD_OCTAVES, 3)];
 const OSCILLATOR_PARAMS: &[Param] = &[
     Param::choice("waveform", "Forme", WAVEFORMS, 1),
     Param::continuous("tune", "Accord", -36.0, 36.0, 0.0, "dt", Linear),
@@ -187,7 +202,8 @@ const OUTPUT_PARAMS: &[Param] = &[Param::continuous(
 
 impl ModuleKind {
     /// Tous les modules, dans l'ordre du menu d'ajout.
-    pub const ALL: [ModuleKind; 6] = [
+    pub const ALL: [ModuleKind; 7] = [
+        ModuleKind::Keyboard,
         ModuleKind::Oscillator,
         ModuleKind::Filter,
         ModuleKind::Envelope,
@@ -199,6 +215,7 @@ impl ModuleKind {
     /// Nom affiché.
     pub fn label(self) -> &'static str {
         match self {
+            ModuleKind::Keyboard => "Clavier",
             ModuleKind::Oscillator => "Oscillateur",
             ModuleKind::Filter => "Filtre",
             ModuleKind::Envelope => "Enveloppe",
@@ -212,7 +229,8 @@ impl ModuleKind {
         match self {
             ModuleKind::Oscillator => OSCILLATOR_INPUTS,
             ModuleKind::Filter => FILTER_INPUTS,
-            ModuleKind::Envelope | ModuleKind::Lfo => &[],
+            ModuleKind::Keyboard | ModuleKind::Lfo => &[],
+            ModuleKind::Envelope => ENVELOPE_INPUTS,
             ModuleKind::Vca => VCA_INPUTS,
             ModuleKind::Output => OUTPUT_INPUTS,
         }
@@ -220,6 +238,7 @@ impl ModuleKind {
 
     pub fn outputs(self) -> &'static [Port] {
         match self {
+            ModuleKind::Keyboard => KEYBOARD_OUTPUTS,
             ModuleKind::Oscillator | ModuleKind::Filter | ModuleKind::Vca => AUDIO_OUTPUT,
             ModuleKind::Envelope | ModuleKind::Lfo => CONTROL_OUTPUT,
             ModuleKind::Output => &[],
@@ -228,6 +247,7 @@ impl ModuleKind {
 
     pub fn params(self) -> &'static [Param] {
         match self {
+            ModuleKind::Keyboard => KEYBOARD_PARAMS,
             ModuleKind::Oscillator => OSCILLATOR_PARAMS,
             ModuleKind::Filter => FILTER_PARAMS,
             ModuleKind::Envelope => ENVELOPE_PARAMS,

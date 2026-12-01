@@ -8,8 +8,8 @@ fn port(node: NodeId, port: &str) -> PortRef {
 fn default_synth_is_valid() {
     let patch = Patch::default_synth();
     assert_eq!(patch.validate(), Ok(()));
-    assert_eq!(patch.nodes().len(), 5);
-    assert_eq!(patch.cables().len(), 4);
+    assert_eq!(patch.nodes().len(), 6);
+    assert_eq!(patch.cables().len(), 6);
 }
 
 #[test]
@@ -45,7 +45,7 @@ fn removing_a_node_removes_its_cables() {
     let mut patch = Patch::default_synth();
     let filter = patch.nodes()[1].id;
     patch.remove_node(filter).unwrap();
-    assert_eq!(patch.cables().len(), 2);
+    assert_eq!(patch.cables().len(), 4);
     assert_eq!(patch.validate(), Ok(()));
 }
 
@@ -258,4 +258,65 @@ fn missing_params_take_their_default() {
     });
     let patch = Patch::from_json(&json).unwrap();
     assert_eq!(patch.nodes()[1].param("resonance"), Some(0.2));
+}
+
+/// Un patch enregistré avant l'arrivée du module « Clavier ».
+const V1_PATCH: &str = r#"{
+  "version": 1,
+  "next_id": 5,
+  "nodes": [
+    {"id": 1, "kind": "oscillator", "position": [40.0, 60.0], "params": {"tune": 7.0}},
+    {"id": 2, "kind": "vca", "position": [300.0, 60.0], "params": {}},
+    {"id": 3, "kind": "envelope", "position": [40.0, 300.0], "params": {}},
+    {"id": 4, "kind": "output", "position": [560.0, 60.0], "params": {}}
+  ],
+  "cables": [
+    {"from": {"node": 1, "port": "out"}, "to": {"node": 2, "port": "in"}},
+    {"from": {"node": 3, "port": "out"}, "to": {"node": 2, "port": "cv"}},
+    {"from": {"node": 2, "port": "out"}, "to": {"node": 4, "port": "in"}}
+  ]
+}"#;
+
+#[test]
+fn version_1_patches_gain_a_keyboard_wired_like_the_implicit_midi() {
+    let patch = Patch::from_json(V1_PATCH).unwrap();
+    let keyboard = patch
+        .nodes()
+        .iter()
+        .find(|n| n.kind == ModuleKind::Keyboard)
+        .expect("un clavier a été ajouté");
+    assert_eq!(keyboard.id, NodeId(5));
+    assert!(patch.cables().contains(&Cable {
+        from: port(keyboard.id, "pitch"),
+        to: port(NodeId(1), "pitch"),
+    }));
+    assert!(patch.cables().contains(&Cable {
+        from: port(keyboard.id, "gate"),
+        to: port(NodeId(3), "gate"),
+    }));
+    assert_eq!(patch.cables().len(), 5);
+    // Le reste est intact, et le patch est désormais au format courant.
+    assert_eq!(patch.node(NodeId(1)).unwrap().param("tune"), Some(7.0));
+    let saved = patch.to_json();
+    assert!(saved.contains(&format!("\"version\": {FORMAT_VERSION}")));
+    assert_eq!(Patch::from_json(&saved).unwrap(), patch);
+    // Même chemin pour l'état restauré par l'hôte.
+    assert_eq!(serde_json::from_str::<Patch>(V1_PATCH).unwrap(), patch);
+}
+
+#[test]
+fn keyboard_feeds_pitch_and_gate() {
+    let mut patch = Patch::new();
+    let keyboard = patch.add_node(ModuleKind::Keyboard, [0.0, 0.0]);
+    let osc = patch.add_node(ModuleKind::Oscillator, [0.0, 0.0]);
+    let env = patch.add_node(ModuleKind::Envelope, [0.0, 0.0]);
+    assert_eq!(
+        patch.connect(port(keyboard, "pitch"), port(osc, "pitch")),
+        Ok(())
+    );
+    assert_eq!(
+        patch.connect(port(keyboard, "gate"), port(env, "gate")),
+        Ok(())
+    );
+    assert_eq!(patch.node(keyboard).unwrap().param("octave"), Some(3.0));
 }

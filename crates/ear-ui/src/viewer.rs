@@ -7,6 +7,7 @@ use egui_snarl::ui::{PinInfo, SnarlViewer};
 use egui_snarl::{InPin, InPinId, NodeId as SnarlId, OutPin, OutPinId, Snarl};
 
 use crate::Change;
+use crate::keys::keyboard;
 use crate::knob::{KNOB_DIAMETER, format_value, knob};
 
 /// Largeur de la colonne d'un réglage, avant mise à l'échelle.
@@ -64,6 +65,8 @@ pub(crate) struct Viewer<'a> {
     pub status: &'a mut Option<String>,
     /// Nœud à supprimer une fois le dessin terminé.
     pub removal: &'a mut Option<SnarlId>,
+    /// Touche du clavier à l'écran actuellement enfoncée, et son module.
+    pub pressed: &'a mut Option<(NodeId, u8)>,
 }
 
 impl Viewer<'_> {
@@ -88,6 +91,23 @@ impl Viewer<'_> {
             && self.patch.disconnect(&from, &to)
         {
             self.changes.push(Change::Structure);
+        }
+    }
+
+    /// Dessine le clavier à l'écran du module `id` et joue ses touches.
+    fn show_keys(&mut self, id: NodeId, ui: &mut Ui, scale: f32) {
+        let held = self.pressed.filter(|&(node, _)| node == id).map(|(_, n)| n);
+        let under_pointer = keyboard(ui, scale, held);
+        if under_pointer == held {
+            return;
+        }
+        // Une seule touche à la fois, tous claviers confondus.
+        if let Some((_, note)) = self.pressed.take() {
+            self.changes.push(Change::NoteOff(note));
+        }
+        if let Some(note) = under_pointer {
+            self.changes.push(Change::NoteOn(note));
+            *self.pressed = Some((id, note));
         }
     }
 
@@ -204,6 +224,9 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
         // alignées, qu'elles portent un potentiomètre ou une liste de choix.
         let width = COLUMN_WIDTH * scale;
         let control = egui::vec2(width, KNOB_DIAMETER * scale);
+        if kind == ModuleKind::Keyboard {
+            self.show_keys(id, ui, scale);
+        }
         ui.horizontal_top(|ui| {
             for (index, (param, mut value)) in kind.params().iter().zip(values).enumerate() {
                 let before = value;

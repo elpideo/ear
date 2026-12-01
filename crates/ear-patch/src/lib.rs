@@ -11,10 +11,16 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 pub use error::PatchError;
-pub use module::{ModuleKind, Param, Port, Scale, SignalKind, WAVEFORMS};
+pub use module::{
+    KEYBOARD_OCTAVE_CENTER, KEYBOARD_OCTAVES, ModuleKind, Param, Port, Scale, SignalKind, WAVEFORMS,
+};
 
 /// Version courante du format de patch sérialisé.
-pub const FORMAT_VERSION: u32 = 1;
+///
+/// - 1 : les notes MIDI pilotaient implicitement tous les oscillateurs et
+///   toutes les enveloppes.
+/// - 2 : les notes passent par un module « Clavier », câblé explicitement.
+pub const FORMAT_VERSION: u32 = 2;
 
 /// Identifiant stable d'un nœud : jamais réutilisé au sein d'un patch.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -112,12 +118,50 @@ struct RawPatch {
     cables: Vec<Cable>,
 }
 
+impl RawPatch {
+    /// En version 1, les notes pilotaient d'office les oscillateurs et les
+    /// enveloppes. Un clavier câblé sur chacun d'eux donne le même son.
+    fn migrate_from_v1(&mut self) {
+        let targets: Vec<(NodeId, &str)> = self
+            .nodes
+            .iter()
+            .filter_map(|node| match node.kind {
+                ModuleKind::Oscillator => Some((node.id, "pitch")),
+                ModuleKind::Envelope => Some((node.id, "gate")),
+                _ => None,
+            })
+            .collect();
+        if targets.is_empty() {
+            return;
+        }
+        let left = self.nodes.iter().map(|n| n.position[0]).fold(0.0, f32::min);
+        let top = self.nodes.iter().map(|n| n.position[1]).fold(0.0, f32::min);
+        let keyboard = NodeId(self.next_id);
+        self.next_id += 1;
+        self.nodes.push(Node::new(
+            keyboard,
+            ModuleKind::Keyboard,
+            [left - 320.0, top],
+        ));
+        for (node, port) in targets {
+            self.cables.push(Cable {
+                from: PortRef::new(keyboard, port),
+                to: PortRef::new(node, port),
+            });
+        }
+    }
+}
+
 impl TryFrom<RawPatch> for Patch {
     type Error = PatchError;
 
     fn try_from(raw: RawPatch) -> Result<Self, PatchError> {
         if raw.version == 0 || raw.version > FORMAT_VERSION {
             return Err(PatchError::UnsupportedVersion(raw.version));
+        }
+        let mut raw = raw;
+        if raw.version == 1 {
+            raw.migrate_from_v1();
         }
         let mut patch = Patch {
             version: FORMAT_VERSION,
@@ -151,15 +195,19 @@ impl Patch {
     }
 
     /// Patch de départ : oscillateur → filtre → VCA → sortie, le VCA étant
-    /// piloté par une enveloppe.
+    /// piloté par une enveloppe. Un clavier donne la hauteur à l'oscillateur
+    /// et déclenche l'enveloppe.
     pub fn default_synth() -> Self {
         let mut patch = Self::new();
-        let osc = patch.add_node(ModuleKind::Oscillator, [40.0, 60.0]);
-        let filter = patch.add_node(ModuleKind::Filter, [300.0, 60.0]);
-        let vca = patch.add_node(ModuleKind::Vca, [560.0, 60.0]);
-        let out = patch.add_node(ModuleKind::Output, [800.0, 60.0]);
-        let env = patch.add_node(ModuleKind::Envelope, [300.0, 300.0]);
+        let osc = patch.add_node(ModuleKind::Oscillator, [340.0, 40.0]);
+        let filter = patch.add_node(ModuleKind::Filter, [600.0, 40.0]);
+        let vca = patch.add_node(ModuleKind::Vca, [860.0, 40.0]);
+        let out = patch.add_node(ModuleKind::Output, [1100.0, 40.0]);
+        let env = patch.add_node(ModuleKind::Envelope, [600.0, 300.0]);
+        let keyboard = patch.add_node(ModuleKind::Keyboard, [20.0, 240.0]);
         for (from, from_port, to, to_port) in [
+            (keyboard, "pitch", osc, "pitch"),
+            (keyboard, "gate", env, "gate"),
             (osc, "out", filter, "in"),
             (filter, "out", vca, "in"),
             (vca, "out", out, "in"),

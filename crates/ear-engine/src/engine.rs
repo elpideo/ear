@@ -21,6 +21,8 @@ enum Message {
         param: usize,
         value: f32,
     },
+    NoteOn(u8),
+    NoteOff(u8),
 }
 
 /// Erreur renvoyée par [`EngineHandle`].
@@ -88,6 +90,20 @@ impl EngineHandle {
     pub fn set_param(&mut self, node: NodeId, param: usize, value: f32) -> Result<(), EngineError> {
         self.messages
             .push(Message::Param { node, param, value })
+            .map_err(|_| EngineError::QueueFull)
+    }
+
+    /// Joue une note, comme le ferait le clavier MIDI (clavier à l'écran).
+    pub fn note_on(&mut self, note: u8) -> Result<(), EngineError> {
+        self.messages
+            .push(Message::NoteOn(note))
+            .map_err(|_| EngineError::QueueFull)
+    }
+
+    /// Relâche une note jouée par [`EngineHandle::note_on`].
+    pub fn note_off(&mut self, note: u8) -> Result<(), EngineError> {
+        self.messages
+            .push(Message::NoteOff(note))
             .map_err(|_| EngineError::QueueFull)
     }
 
@@ -224,6 +240,8 @@ impl Engine {
                         graph.set_param(node, param, value);
                     }
                 }
+                Ok(Message::NoteOn(note)) => self.note_on(note),
+                Ok(Message::NoteOff(note)) => self.note_off(note),
                 Err(_) => return,
             }
         }

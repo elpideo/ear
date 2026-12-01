@@ -2,24 +2,29 @@
 
 use ear_patch::{NodeId, Patch, PatchError};
 
-use crate::dsp::{Context, MAX_BLOCK, MAX_INPUTS, Processor, Voice};
+use crate::dsp::{Context, MAX_BLOCK, MAX_INPUTS, MAX_OUTPUTS, Processor, Voice};
 
 struct GraphNode {
     id: NodeId,
     processor: Processor,
-    /// Pour chaque entrée, les nœuds (par rang) dont la sortie y arrive.
+    /// Pour chaque entrée, les tampons (par rang) des sorties qui y arrivent.
     inputs: [Vec<usize>; MAX_INPUTS],
+    /// Rang du premier tampon de sortie du nœud.
+    first_buffer: usize,
+    /// Nombre de tampons du nœud : un par sortie, et un pour un module sans
+    /// sortie (il y écrit ce qu'il envoie au mix final).
+    buffer_count: usize,
 }
 
 /// Graphe prêt à être exécuté par le thread audio : nœuds en ordre
 /// topologique et tampons pré-alloués. L'exécution n'alloue jamais.
 pub struct CompiledGraph {
     nodes: Vec<GraphNode>,
-    /// Tampon de sortie de chaque nœud.
+    /// Tampons de sortie des nœuds, dans l'ordre des nœuds.
     buffers: Vec<[f32; MAX_BLOCK]>,
     /// Rang de chaque nœud, trié par identifiant.
     lookup: Vec<(NodeId, usize)>,
-    /// Rangs des modules de sortie.
+    /// Tampons des modules de sortie.
     outputs: Vec<usize>,
 }
 
@@ -30,20 +35,35 @@ pub fn compile(patch: &Patch) -> Result<CompiledGraph, PatchError> {
 
     let mut nodes = Vec::with_capacity(order.len());
     let mut outputs = Vec::new();
-    for (index, &id) in order.iter().enumerate() {
+    let mut buffer_total = 0;
+    for &id in &order {
         let node = patch.node(id).ok_or(PatchError::UnknownNode(id))?;
         assert!(node.kind.inputs().len() <= MAX_INPUTS);
-        assert!(node.kind.outputs().len() <= 1);
+        assert!(node.kind.outputs().len() <= MAX_OUTPUTS);
         if node.kind.outputs().is_empty() {
-            outputs.push(index);
+            outputs.push(buffer_total);
         }
+        let buffer_count = node.kind.outputs().len().max(1);
         nodes.push(GraphNode {
             id,
             processor: Processor::new(node.kind, node.param_values()),
             inputs: Default::default(),
+            first_buffer: buffer_total,
+            buffer_count,
         });
+        buffer_total += buffer_count;
     }
     for cable in patch.cables() {
+        let from = patch
+            .node(cable.from.node)
+            .ok_or(PatchError::UnknownNode(cable.from.node))?;
+        let output =
+            from.kind
+                .output_index(&cable.from.port)
+                .ok_or_else(|| PatchError::UnknownOutput {
+                    node: from.id,
+                    port: cable.from.port.clone(),
+                })?;
         let to = patch
             .node(cable.to.node)
             .ok_or(PatchError::UnknownNode(cable.to.node))?;
@@ -57,13 +77,14 @@ pub fn compile(patch: &Patch) -> Result<CompiledGraph, PatchError> {
         let (Some(source), Some(target)) = (rank(cable.from.node), rank(cable.to.node)) else {
             return Err(PatchError::UnknownNode(cable.from.node));
         };
-        nodes[target].inputs[port].push(source);
+        let buffer = nodes[source].first_buffer + output;
+        nodes[target].inputs[port].push(buffer);
     }
 
     let mut lookup: Vec<_> = order.iter().enumerate().map(|(i, &id)| (id, i)).collect();
     lookup.sort_unstable();
     Ok(CompiledGraph {
-        buffers: vec![[0.0; MAX_BLOCK]; nodes.len()],
+        buffers: vec![[0.0; MAX_BLOCK]; buffer_total],
         nodes,
         lookup,
         outputs,
@@ -111,9 +132,9 @@ impl CompiledGraph {
         let len = out.len();
         debug_assert!(len <= MAX_BLOCK);
         let ctx = Context { sample_rate, voice };
-        for (index, node) in self.nodes.iter_mut().enumerate() {
+        for node in &mut self.nodes {
             // L'ordre topologique garantit que les sources précèdent le nœud.
-            let (sources, rest) = self.buffers.split_at_mut(index);
+            let (sources, rest) = self.buffers.split_at_mut(node.first_buffer);
             let mut inputs = [[0.0; MAX_BLOCK]; MAX_INPUTS];
             let mut connected = [false; MAX_INPUTS];
             for (port, cables) in node.inputs.iter().enumerate() {
@@ -124,8 +145,9 @@ impl CompiledGraph {
                     }
                 }
             }
+            let outputs = &mut rest[..node.buffer_count];
             node.processor
-                .process(&ctx, &inputs, connected, &mut rest[0][..len]);
+                .process(&ctx, &inputs, connected, outputs, len);
         }
         out.fill(0.0);
         for &index in &self.outputs {

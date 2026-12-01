@@ -16,8 +16,12 @@ distribué comme plugin CLAP / VST3 (avec une version autonome).
   valeur par défaut).
 - Le bouton × d'un module le supprime. « Annuler » et « Rétablir » couvrent
   toutes les modifications.
-- Les notes MIDI pilotent la hauteur des oscillateurs et déclenchent les
-  enveloppes (une voix, priorité à la dernière note).
+- Les notes entrent dans le graphe par le module « Clavier » : sa sortie
+  « Hauteur » se branche sur un oscillateur, sa sortie « Gate » sur une
+  enveloppe. Il reçoit les notes du clavier MIDI et celles de son clavier à
+  l'écran, jouable à la souris (une voix, priorité à la dernière note).
+- Un oscillateur sans câble de hauteur joue le do central en continu ; une
+  enveloppe sans câble de gate reste fermée.
 - Les presets sont des fichiers JSON rangés dans le dossier de données de
   l'utilisateur (`Ear/Presets`).
 
@@ -43,6 +47,13 @@ Pour lancer la version autonome :
 
 ```sh
 cargo run --release -p ear-plugin
+```
+
+Pour y brancher un clavier MIDI, donner son nom (une valeur inconnue, par
+exemple `"?"`, affiche la liste des claviers disponibles) :
+
+```sh
+cargo run --release -p ear-plugin -- --midi-input "Nom du clavier"
 ```
 
 ## Licence

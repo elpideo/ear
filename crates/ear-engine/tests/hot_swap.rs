@@ -6,12 +6,16 @@ use ear_patch::{ModuleKind, NodeId, Patch, PortRef};
 const SR: f32 = 48_000.0;
 const BLOCK: usize = 256;
 
-/// Oscillateur sinus → sortie.
+/// Clavier → oscillateur sinus → sortie.
 fn sine_patch() -> (Patch, NodeId, NodeId) {
     let mut patch = Patch::new();
     let osc = patch.add_node(ModuleKind::Oscillator, [0.0, 0.0]);
     let out = patch.add_node(ModuleKind::Output, [0.0, 0.0]);
+    let keyboard = patch.add_node(ModuleKind::Keyboard, [0.0, 0.0]);
     patch.set_param(osc, "waveform", 0.0).unwrap();
+    patch
+        .connect(PortRef::new(keyboard, "pitch"), PortRef::new(osc, "pitch"))
+        .unwrap();
     patch
         .connect(PortRef::new(osc, "out"), PortRef::new(out, "in"))
         .unwrap();
@@ -154,4 +158,44 @@ fn last_note_has_priority_and_releasing_it_returns_to_the_previous_one() {
     let back = crossings(&mut engine);
     assert!((a5 / a4 - 2.0).abs() < 0.02);
     assert!((back / a4 - 1.0).abs() < 0.02);
+}
+
+#[test]
+fn notes_sent_through_the_handle_play_like_midi_notes() {
+    let (patch, ..) = sine_patch();
+    let (mut handle, mut engine) = engine(SR);
+    engine.install(compile(&patch).unwrap());
+    let crossings = |s: &[f32]| s.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count() as f32;
+
+    // Au repos, l'oscillateur joue le do central.
+    let middle_c = crossings(&run(&mut engine, 188));
+    handle.note_on(72).unwrap();
+    let c5 = crossings(&run(&mut engine, 188));
+    assert!((c5 / middle_c - 2.0).abs() < 0.02);
+
+    // Une note du clavier MIDI prend la main, puis la rend en étant relâchée.
+    engine.note_on(84);
+    let c6 = crossings(&run(&mut engine, 188));
+    assert!((c6 / middle_c - 4.0).abs() < 0.02);
+    engine.note_off(84);
+    let back = crossings(&run(&mut engine, 188));
+    assert!((back / c5 - 1.0).abs() < 0.02);
+    handle.note_off(72).unwrap();
+    run(&mut engine, 1);
+}
+
+#[test]
+fn midi_does_nothing_without_a_keyboard_module() {
+    let mut patch = Patch::new();
+    let osc = patch.add_node(ModuleKind::Oscillator, [0.0, 0.0]);
+    let out = patch.add_node(ModuleKind::Output, [0.0, 0.0]);
+    patch
+        .connect(PortRef::new(osc, "out"), PortRef::new(out, "in"))
+        .unwrap();
+    let (_, mut silent_keys) = engine(SR);
+    silent_keys.install(compile(&patch).unwrap());
+    let (_, mut played) = engine(SR);
+    played.install(compile(&patch).unwrap());
+    played.note_on(96);
+    assert_eq!(run(&mut silent_keys, 8), run(&mut played, 8));
 }

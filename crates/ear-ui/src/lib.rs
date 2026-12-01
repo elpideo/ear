@@ -5,6 +5,7 @@
 //! répercuter sur le moteur audio.
 
 mod history;
+mod keys;
 mod knob;
 mod presets;
 mod viewer;
@@ -32,6 +33,10 @@ pub enum Change {
         param: usize,
         value: f32,
     },
+    /// Une touche du clavier à l'écran est enfoncée.
+    NoteOn(u8),
+    /// Une touche du clavier à l'écran est relâchée.
+    NoteOff(u8),
 }
 
 const UNDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Z);
@@ -48,6 +53,8 @@ pub struct PatchEditor {
     presets: PresetStore,
     preset_name: String,
     status: Option<String>,
+    /// Touche du clavier à l'écran actuellement enfoncée, et son module.
+    pressed: Option<(NodeId, u8)>,
 }
 
 impl PatchEditor {
@@ -61,6 +68,7 @@ impl PatchEditor {
             presets: PresetStore::new(presets_dir),
             preset_name: String::new(),
             status: None,
+            pressed: None,
         }
     }
 
@@ -191,6 +199,7 @@ impl PatchEditor {
             changes: &mut changes,
             status: &mut self.status,
             removal: &mut removal,
+            pressed: &mut self.pressed,
         };
         let style = SnarlStyle {
             collapsible: Some(false),
@@ -208,9 +217,19 @@ impl PatchEditor {
             }
         }
 
+        // Bouton relâché, ou module supprimé pendant qu'une touche était
+        // tenue : la note ne doit pas rester bloquée.
+        let pointer_down = ui.input(|i| i.pointer.any_down());
+        if let Some((node, note)) = self.pressed
+            && (!pointer_down || patch.node(node).is_none())
+        {
+            changes.push(Change::NoteOff(note));
+            self.pressed = None;
+        }
+
         // Un geste (glisser un potentiomètre, déplacer un module) ne devient
         // une étape de l'historique qu'une fois le bouton relâché.
-        if !ui.input(|i| i.pointer.any_down()) {
+        if !pointer_down {
             self.history.commit(patch);
         }
         if *patch != self.mirror {

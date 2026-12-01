@@ -78,3 +78,16 @@ pour utilisateurs avancés, sans réarchitecture.
 Les liaisons VST3 utilisées par `nih-plug` imposent la GPLv3 aux binaires
 VST3. Adopter cette licence pour tout le projet permet de distribuer les
 formats CLAP et VST3 sans restriction.
+
+## Les notes passent par un nœud
+
+**Décision : le clavier est un module du graphe.**
+
+Au départ, les notes MIDI pilotaient d'office tous les oscillateurs et toutes
+les enveloppes. Elles entrent maintenant par un module « Clavier », qui
+représente à la fois le clavier MIDI et un clavier à l'écran, et dont les
+sorties (hauteur, gate) se câblent comme n'importe quel signal. Rien n'est
+implicite : ce qui joue une note est visible dans le patch.
+
+Les patchs au format 1 sont convertis à la lecture : un clavier est ajouté et
+câblé sur chaque oscillateur et chaque enveloppe, ce qui donne le même son.

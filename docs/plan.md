@@ -55,7 +55,8 @@ sensation de l'éditeur avant d'investir dans le reste.
 ### Étape 3 : enveloppe plugin (`ear-plugin`)
 
 - [x] Plugin `nih-plug` exporté en CLAP, VST3 et autonome
-- [x] Entrée MIDI (note on/off) vers les enveloppes et oscillateurs
+- [x] Entrée MIDI (note on/off) vers les enveloppes et oscillateurs, par un
+      module « Clavier » câblé dans le graphe
 - [x] État du plugin = patch sérialisé (sauvegardé avec le projet du DAW)
 - [ ] Vérifié dans au moins deux DAW (par exemple Reaper et Bitwig) : reste à
       faire à la main, aucun hôte CLAP ou VST3 n'était disponible lors du

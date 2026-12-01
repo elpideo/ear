@@ -57,6 +57,7 @@ fn act(
         changes: &mut changes,
         status: &mut editor.status,
         removal: &mut removal,
+        pressed: &mut editor.pressed,
     };
     gesture(&mut viewer, &mut editor.snarl);
     viewer.apply_removal(&mut editor.snarl);
@@ -144,11 +145,11 @@ fn clearing_a_pin_removes_all_its_cables() {
     let pin = out_pin(&editor, patch.nodes()[4].id, 0);
     assert_eq!(pin.remotes.len(), 1);
     act(&mut editor, &mut patch, |v, s| v.drop_outputs(&pin, s));
-    assert_eq!(patch.cables().len(), 3);
+    assert_eq!(patch.cables().len(), 5);
     let pin = in_pin(&editor, vca, 0);
     act(&mut editor, &mut patch, |v, s| v.drop_inputs(&pin, s));
-    assert_eq!(patch.cables().len(), 2);
-    assert_eq!(editor.snarl.wires().count(), 2);
+    assert_eq!(patch.cables().len(), 4);
+    assert_eq!(editor.snarl.wires().count(), 4);
 }
 
 #[test]
@@ -160,7 +161,7 @@ fn removing_a_module_removes_it_from_patch_and_view() {
     let changes = act(&mut editor, &mut patch, |v, _| *v.removal = Some(target));
     assert_eq!(changes, [Change::Structure]);
     assert!(patch.node(filter).is_none());
-    assert_eq!(editor.snarl.node_ids().count(), 4);
+    assert_eq!(editor.snarl.node_ids().count(), 5);
     assert_eq!(editor.snarl.wires().count(), patch.cables().len());
 }
 
@@ -186,10 +187,10 @@ fn edits_can_be_undone_and_redone() {
     assert_eq!(patch, tuned);
     assert_eq!(
         editor.snarl.node_ids().count(),
-        5,
+        6,
         "la vue suit l'annulation"
     );
-    assert_eq!(editor.snarl.wires().count(), 4);
+    assert_eq!(editor.snarl.wires().count(), 6);
     editor.undo(&mut patch);
     assert_eq!(patch, original);
     assert_eq!(editor.undo(&mut patch), [], "plus rien à annuler");
@@ -240,7 +241,7 @@ fn presets_are_saved_and_loaded_through_the_editor() {
         [Change::Structure]
     );
     assert_eq!(patch, saved);
-    assert_eq!(editor.snarl.node_ids().count(), 5);
+    assert_eq!(editor.snarl.node_ids().count(), 6);
     assert!(patch.node(lfo).is_none());
 
     // Le chargement est annulable : on retrouve le patch modifié.
@@ -249,4 +250,33 @@ fn presets_are_saved_and_loaded_through_the_editor() {
     assert!(editor.load_preset("Inconnu", &mut patch).is_err());
     assert_eq!(patch, modified);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn the_keyboard_module_exposes_pitch_and_gate_pins() {
+    let patch = Patch::default_synth();
+    let editor = editor(&patch);
+    let keyboard = patch
+        .nodes()
+        .iter()
+        .find(|n| n.kind == ModuleKind::Keyboard)
+        .unwrap()
+        .id;
+    assert_eq!(out_pin(&editor, keyboard, 0).remotes.len(), 1, "hauteur");
+    assert_eq!(out_pin(&editor, keyboard, 1).remotes.len(), 1, "gate");
+}
+
+#[test]
+fn a_held_key_is_released_when_the_mouse_button_is_up() {
+    let mut patch = Patch::default_synth();
+    let keyboard = patch.nodes()[5].id;
+    let mut editor = editor(&patch);
+    let ctx = egui::Context::default();
+    frame(&ctx, &mut editor, &mut patch);
+
+    // Une touche est tenue, mais aucun bouton de souris n'est enfoncé.
+    editor.pressed = Some((keyboard, 60));
+    assert_eq!(frame(&ctx, &mut editor, &mut patch), [Change::NoteOff(60)]);
+    assert_eq!(editor.pressed, None);
+    assert_eq!(frame(&ctx, &mut editor, &mut patch), []);
 }

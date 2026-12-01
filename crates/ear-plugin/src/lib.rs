@@ -46,7 +46,7 @@ impl Default for EarParams {
     fn default() -> Self {
         Self {
             patch: Arc::new(Mutex::new(Patch::default_synth())),
-            editor_state: EguiState::from_size(1100, 680),
+            editor_state: EguiState::from_size(1280, 720),
         }
     }
 }
@@ -87,6 +87,14 @@ fn forward_changes(
     changes: &[Change],
     resync: &mut bool,
 ) {
+    // Les notes du clavier à l'écran rejoignent celles du clavier MIDI.
+    for change in changes {
+        let _ = match *change {
+            Change::NoteOn(note) => handle.note_on(note),
+            Change::NoteOff(note) => handle.note_off(note),
+            _ => Ok(()),
+        };
+    }
     if *resync || changes.contains(&Change::Structure) {
         // Le patch compilé contient aussi les réglages : inutile de les
         // envoyer un par un.
@@ -318,17 +326,43 @@ mod tests {
     }
 
     #[test]
+    fn on_screen_keys_play_through_the_engine() {
+        let (mut handle, mut engine) = engine(48_000.0);
+        engine.install(compile(&Patch::default_synth()).unwrap());
+        let mut block = [0.0f32; 512];
+        let mut resync = false;
+        engine.process(&mut block);
+        assert!(block.iter().all(|&x| x == 0.0), "silence au repos");
+
+        let patch = Patch::default_synth();
+        forward_changes(&mut handle, &patch, &[Change::NoteOn(60)], &mut resync);
+        engine.process(&mut block);
+        assert!(block.iter().any(|&x| x != 0.0), "la touche sonne");
+
+        forward_changes(&mut handle, &patch, &[Change::NoteOff(60)], &mut resync);
+        for _ in 0..200 {
+            engine.process(&mut block);
+        }
+        assert!(block.iter().all(|&x| x == 0.0), "la note s'éteint");
+        assert!(!resync);
+    }
+
+    #[test]
     fn notes_take_effect_at_their_exact_sample() {
         let mut patch = Patch::new();
         let osc = patch.add_node(ModuleKind::Oscillator, [0.0, 0.0]);
         let vca = patch.add_node(ModuleKind::Vca, [0.0, 0.0]);
         let env = patch.add_node(ModuleKind::Envelope, [0.0, 0.0]);
         let out = patch.add_node(ModuleKind::Output, [0.0, 0.0]);
+        let keyboard = patch.add_node(ModuleKind::Keyboard, [0.0, 0.0]);
         for (from, to, port) in [(osc, vca, "in"), (env, vca, "cv"), (vca, out, "in")] {
             patch
                 .connect(PortRef::new(from, "out"), PortRef::new(to, port))
                 .unwrap();
         }
+        patch
+            .connect(PortRef::new(keyboard, "gate"), PortRef::new(env, "gate"))
+            .unwrap();
         let (_handle, mut engine) = engine(48_000.0);
         engine.install(compile(&patch).unwrap());
 

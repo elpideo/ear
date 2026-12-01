@@ -6,14 +6,20 @@
 
 use std::f32::consts::{PI, TAU};
 
-use ear_patch::ModuleKind;
+use ear_patch::{KEYBOARD_OCTAVE_CENTER, ModuleKind};
 
 /// Taille maximale d'un bloc traité d'un seul tenant.
 pub const MAX_BLOCK: usize = 64;
 /// Nombre maximal d'entrées d'un module.
 pub(crate) const MAX_INPUTS: usize = 2;
+/// Nombre maximal de sorties d'un module.
+pub(crate) const MAX_OUTPUTS: usize = 2;
+/// Note MIDI de référence : hauteur d'un oscillateur dont l'entrée de
+/// hauteur vaut zéro (do central).
+const REFERENCE_NOTE: f32 = 60.0;
 
-/// Voix unique du prototype, pilotée par le MIDI.
+/// Voix unique du prototype, pilotée par les notes (clavier MIDI ou clavier
+/// à l'écran). Elle n'entre dans le graphe que par les modules « Clavier ».
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct Voice {
     /// Note MIDI jouée (ou dernière note jouée).
@@ -138,7 +144,7 @@ impl Oscillator {
     fn process(&mut self, ctx: &Context, pitch: &[f32], out: &mut [f32]) {
         let max_hz = ctx.sample_rate * 0.45;
         for (out, &pitch) in out.iter_mut().zip(pitch) {
-            let note = ctx.voice.note + self.detune.next() + 12.0 * pitch;
+            let note = REFERENCE_NOTE + self.detune.next() + 12.0 * pitch;
             let dt = midi_to_hz(note).clamp(0.0, max_hz) / ctx.sample_rate;
             let phase = self.phase;
             *out = match self.waveform {
@@ -203,7 +209,7 @@ enum Stage {
     Release,
 }
 
-/// Enveloppe ADSR déclenchée par les notes MIDI.
+/// Enveloppe ADSR, déclenchée par son entrée gate.
 #[derive(Clone, Debug)]
 pub(crate) struct Envelope {
     attack: f32,
@@ -212,8 +218,8 @@ pub(crate) struct Envelope {
     release: f32,
     stage: Stage,
     level: f32,
-    /// Dernière attaque prise en compte ; `None` avant le premier bloc.
-    seen_trigger: Option<u32>,
+    /// État du gate à l'échantillon précédent.
+    gate: bool,
 }
 
 impl Envelope {
@@ -226,22 +232,19 @@ impl Envelope {
         (-4.6 / (time * sample_rate)).exp()
     }
 
-    fn process(&mut self, ctx: &Context, out: &mut [f32]) {
-        let voice = ctx.voice;
-        if self.seen_trigger != Some(voice.trigger) {
-            // Une enveloppe ajoutée pendant qu'une note est tenue démarre aussi.
-            if voice.gate {
-                self.stage = Stage::Attack;
-            }
-            self.seen_trigger = Some(voice.trigger);
-        }
-        if !voice.gate && matches!(self.stage, Stage::Attack | Stage::Hold) {
-            self.stage = Stage::Release;
-        }
+    fn process(&mut self, ctx: &Context, gate: &[f32], out: &mut [f32]) {
         let attack_step = 1.0 / (self.attack * ctx.sample_rate);
         let decay = Self::decay_coeff(self.decay, ctx.sample_rate);
         let release = Self::decay_coeff(self.release, ctx.sample_rate);
-        for out in out.iter_mut() {
+        for (out, &gate) in out.iter_mut().zip(gate) {
+            let gate = gate > 0.5;
+            if gate && !self.gate {
+                // Repart du niveau courant : pas de saut à la réattaque.
+                self.stage = Stage::Attack;
+            } else if !gate && self.gate && self.stage != Stage::Idle {
+                self.stage = Stage::Release;
+            }
+            self.gate = gate;
             match self.stage {
                 Stage::Idle => {}
                 Stage::Attack => {
@@ -298,9 +301,41 @@ impl Lfo {
     }
 }
 
+/// Source des notes : sort la hauteur et le gate de la voix.
+#[derive(Clone, Debug)]
+pub(crate) struct Keyboard {
+    /// Décalage, en octaves.
+    octave: f32,
+    /// Dernière attaque vue ; `None` avant le premier bloc.
+    seen_trigger: Option<u32>,
+    /// Une touche était-elle tenue à la fin du bloc précédent ?
+    held: bool,
+}
+
+impl Keyboard {
+    fn process(&mut self, ctx: &Context, pitch: &mut [f32], gate: &mut [f32]) {
+        let voice = ctx.voice;
+        pitch.fill((voice.note - REFERENCE_NOTE) / 12.0 + self.octave);
+        gate.fill(if voice.gate { 1.0 } else { 0.0 });
+        // Nouvelle note alors qu'une autre est tenue : le gate retombe le
+        // temps d'un échantillon pour redéclencher les enveloppes.
+        let new_note = self.seen_trigger.is_some_and(|seen| seen != voice.trigger);
+        if new_note
+            && self.held
+            && voice.gate
+            && let Some(first) = gate.first_mut()
+        {
+            *first = 0.0;
+        }
+        self.seen_trigger = Some(voice.trigger);
+        self.held = voice.gate;
+    }
+}
+
 /// Traitement d'un nœud du graphe compilé.
 #[derive(Clone, Debug)]
 pub(crate) enum Processor {
+    Keyboard(Keyboard),
     Oscillator(Oscillator),
     Filter(Filter),
     Envelope(Envelope),
@@ -316,6 +351,11 @@ impl Processor {
     /// [`ModuleKind::params`].
     pub fn new(kind: ModuleKind, params: impl Iterator<Item = f32>) -> Self {
         let mut processor = match kind {
+            ModuleKind::Keyboard => Processor::Keyboard(Keyboard {
+                octave: 0.0,
+                seen_trigger: None,
+                held: false,
+            }),
             ModuleKind::Oscillator => Processor::Oscillator(Oscillator {
                 waveform: Waveform::Saw,
                 tune: 0.0,
@@ -337,7 +377,7 @@ impl Processor {
                 release: 0.3,
                 stage: Stage::Idle,
                 level: 0.0,
-                seen_trigger: None,
+                gate: false,
             }),
             ModuleKind::Lfo => Processor::Lfo(Lfo {
                 waveform: Waveform::Sine,
@@ -358,6 +398,7 @@ impl Processor {
     /// Règle un paramètre, désigné par son rang dans [`ModuleKind::params`].
     pub fn set_param(&mut self, index: usize, value: f32) {
         match (self, index) {
+            (Processor::Keyboard(k), 0) => k.octave = value - KEYBOARD_OCTAVE_CENTER,
             (Processor::Oscillator(o), 0) => o.waveform = Waveform::from_param(value),
             (Processor::Oscillator(o), 1) => {
                 o.tune = value;
@@ -387,7 +428,7 @@ impl Processor {
         match self {
             Processor::Oscillator(o) => [Some(&mut o.detune), None],
             Processor::Filter(f) => [Some(&mut f.cutoff), Some(&mut f.resonance)],
-            Processor::Envelope(_) => [None, None],
+            Processor::Keyboard(_) | Processor::Envelope(_) => [None, None],
             Processor::Lfo(l) => [Some(&mut l.depth), None],
             Processor::Vca(s) | Processor::Output(s) => [Some(s), None],
         }
@@ -422,10 +463,14 @@ impl Processor {
                 new.cutoff.adopt(&old.cutoff);
                 new.resonance.adopt(&old.resonance);
             }
+            (Processor::Keyboard(new), Processor::Keyboard(old)) => {
+                new.seen_trigger = old.seen_trigger;
+                new.held = old.held;
+            }
             (Processor::Envelope(new), Processor::Envelope(old)) => {
                 new.stage = old.stage;
                 new.level = old.level;
-                new.seen_trigger = old.seen_trigger;
+                new.gate = old.gate;
             }
             (Processor::Lfo(new), Processor::Lfo(old)) => {
                 new.phase = old.phase;
@@ -445,10 +490,14 @@ impl Processor {
                 f.ic1 = 0.0;
                 f.ic2 = 0.0;
             }
+            Processor::Keyboard(k) => {
+                k.seen_trigger = None;
+                k.held = false;
+            }
             Processor::Envelope(e) => {
                 e.stage = Stage::Idle;
                 e.level = 0.0;
-                e.seen_trigger = None;
+                e.gate = false;
             }
             Processor::Lfo(l) => l.phase = 0.0,
             Processor::Vca(_) | Processor::Output(_) => {}
@@ -456,22 +505,36 @@ impl Processor {
         self.snap();
     }
 
-    /// Calcule un bloc. `inputs[i]` est la somme des câbles arrivant sur
-    /// l'entrée `i`, et `connected[i]` dit si au moins un câble y arrive.
+    /// Calcule un bloc de `len` échantillons. `inputs[i]` est la somme des
+    /// câbles arrivant sur l'entrée `i`, et `connected[i]` dit si au moins un
+    /// câble y arrive. `outputs` contient un tampon par sortie du module (un
+    /// seul pour un module sans sortie, qui y écrit ce qu'il envoie au mix).
     pub fn process(
         &mut self,
         ctx: &Context,
         inputs: &[[f32; MAX_BLOCK]; MAX_INPUTS],
         connected: [bool; MAX_INPUTS],
-        out: &mut [f32],
+        outputs: &mut [[f32; MAX_BLOCK]],
+        len: usize,
     ) {
+        if let Processor::Keyboard(k) = self {
+            let [pitch, gate, ..] = outputs else {
+                return;
+            };
+            return k.process(ctx, &mut pitch[..len], &mut gate[..len]);
+        }
+        let Some(out) = outputs.first_mut() else {
+            return;
+        };
+        let out = &mut out[..len];
         match self {
+            Processor::Keyboard(_) => {}
             Processor::Oscillator(o) => o.process(ctx, &inputs[0], out),
             Processor::Filter(f) => {
                 let modulation = connected[1].then_some(&inputs[1][..]);
                 f.process(ctx, &inputs[0], modulation, out);
             }
-            Processor::Envelope(e) => e.process(ctx, out),
+            Processor::Envelope(e) => e.process(ctx, &inputs[0], out),
             Processor::Lfo(l) => l.process(ctx, out),
             Processor::Vca(gain) => {
                 for (i, out) in out.iter_mut().enumerate() {
@@ -494,13 +557,20 @@ mod tests {
 
     const SR: f32 = 48_000.0;
 
-    fn run(
+    /// Hauteur, en octaves depuis le do central, d'une note MIDI.
+    fn pitch_of(note: f32) -> f32 {
+        (note - REFERENCE_NOTE) / 12.0
+    }
+
+    /// Fait tourner un module avec des entrées constantes et renvoie ses
+    /// sorties (la seconde est vide pour un module à une sortie).
+    fn run_all(
         processor: &mut Processor,
         voice: &Voice,
         input: f32,
         modulation: Option<f32>,
         n: usize,
-    ) -> Vec<f32> {
+    ) -> [Vec<f32>; 2] {
         let ctx = Context {
             sample_rate: SR,
             voice,
@@ -509,14 +579,20 @@ mod tests {
         inputs[0] = [input; MAX_BLOCK];
         inputs[1] = [modulation.unwrap_or(0.0); MAX_BLOCK];
         let connected = [true, modulation.is_some()];
-        let mut result = Vec::new();
-        while result.len() < n {
-            let mut out = [0.0; MAX_BLOCK];
-            processor.process(&ctx, &inputs, connected, &mut out);
-            result.extend_from_slice(&out);
+        let mut result = [Vec::new(), Vec::new()];
+        while result[0].len() < n {
+            let mut outputs = [[0.0; MAX_BLOCK]; MAX_OUTPUTS];
+            processor.process(&ctx, &inputs, connected, &mut outputs, MAX_BLOCK);
+            result[0].extend_from_slice(&outputs[0]);
+            result[1].extend_from_slice(&outputs[1]);
         }
-        result.truncate(n);
+        result.iter_mut().for_each(|r| r.truncate(n));
         result
+    }
+
+    fn run(processor: &mut Processor, input: f32, modulation: Option<f32>, n: usize) -> Vec<f32> {
+        let [first, _] = run_all(processor, &Voice::default(), input, modulation, n);
+        first
     }
 
     fn make(kind: ModuleKind, overrides: &[(&str, f32)]) -> Processor {
@@ -531,14 +607,6 @@ mod tests {
         processor
     }
 
-    fn held(note: f32) -> Voice {
-        Voice {
-            note,
-            gate: true,
-            trigger: 1,
-        }
-    }
-
     fn rising_crossings(signal: &[f32]) -> usize {
         signal
             .windows(2)
@@ -547,10 +615,47 @@ mod tests {
     }
 
     #[test]
-    fn oscillator_plays_the_midi_note_for_every_waveform() {
+    fn keyboard_outputs_the_pitch_and_gate_of_the_voice() {
+        let mut keyboard = make(ModuleKind::Keyboard, &[]);
+        let idle = Voice::default();
+        let [pitch, gate] = run_all(&mut keyboard, &idle, 0.0, None, 64);
+        assert!(pitch.iter().all(|&p| p == 0.0), "do central au repos");
+        assert!(gate.iter().all(|&g| g == 0.0));
+
+        // La 4, une touche enfoncée.
+        let a4 = Voice {
+            note: 69.0,
+            gate: true,
+            trigger: 1,
+        };
+        let [pitch, gate] = run_all(&mut keyboard, &a4, 0.0, None, 64);
+        assert!(pitch.iter().all(|&p| p == 0.75));
+        assert!(gate.iter().all(|&g| g == 1.0));
+
+        // Nouvelle note sans relâcher : le gate retombe un échantillon.
+        let a5 = Voice {
+            note: 81.0,
+            trigger: 2,
+            ..a4
+        };
+        let [pitch, gate] = run_all(&mut keyboard, &a5, 0.0, None, 128);
+        assert_eq!(pitch[0], 1.75);
+        assert_eq!(gate[0], 0.0);
+        assert!(gate[1..].iter().all(|&g| g == 1.0));
+    }
+
+    #[test]
+    fn keyboard_octave_shifts_the_pitch() {
+        let mut keyboard = make(ModuleKind::Keyboard, &[("octave", 1.0)]);
+        let [pitch, _] = run_all(&mut keyboard, &Voice::default(), 0.0, None, 8);
+        assert_eq!(pitch[0], -2.0);
+    }
+
+    #[test]
+    fn oscillator_follows_its_pitch_input_for_every_waveform() {
         for waveform in 0..4 {
             let mut osc = make(ModuleKind::Oscillator, &[("waveform", waveform as f32)]);
-            let out = run(&mut osc, &held(69.0), 0.0, None, SR as usize);
+            let out = run(&mut osc, pitch_of(69.0), None, SR as usize);
             let crossings = rising_crossings(&out) as i32;
             assert!(
                 (crossings - 440).abs() <= 1,
@@ -565,13 +670,17 @@ mod tests {
     }
 
     #[test]
-    fn oscillator_tune_and_pitch_input_shift_by_octaves() {
-        let mut osc = make(ModuleKind::Oscillator, &[("waveform", 0.0), ("tune", 12.0)]);
-        let out = run(&mut osc, &held(69.0), 0.0, None, SR as usize);
-        assert!((rising_crossings(&out) as i32 - 880).abs() <= 1);
-
+    fn oscillator_without_pitch_plays_middle_c_and_tune_shifts_it() {
         let mut osc = make(ModuleKind::Oscillator, &[("waveform", 0.0)]);
-        let out = run(&mut osc, &held(69.0), -1.0, None, SR as usize);
+        let out = run(&mut osc, 0.0, None, SR as usize);
+        assert!((rising_crossings(&out) as i32 - 262).abs() <= 1);
+
+        let mut osc = make(ModuleKind::Oscillator, &[("waveform", 0.0), ("tune", 9.0)]);
+        let out = run(&mut osc, 0.0, None, SR as usize);
+        assert!((rising_crossings(&out) as i32 - 440).abs() <= 1);
+
+        let mut osc = make(ModuleKind::Oscillator, &[("waveform", 0.0), ("tune", 9.0)]);
+        let out = run(&mut osc, -1.0, None, SR as usize);
         assert!((rising_crossings(&out) as i32 - 220).abs() <= 1);
     }
 
@@ -579,23 +688,23 @@ mod tests {
         (signal.iter().map(|x| x * x).sum::<f32>() / signal.len() as f32).sqrt()
     }
 
-    fn filtered_level(osc_note: f32, filter: &mut Processor, modulation: Option<f32>) -> f32 {
-        let voice = held(osc_note);
+    fn filtered_level(note: f32, filter: &mut Processor, modulation: Option<f32>) -> f32 {
+        let mut osc = make(ModuleKind::Oscillator, &[("waveform", 0.0)]);
+        let tone = run(&mut osc, pitch_of(note), None, 200 * MAX_BLOCK);
+        let voice = Voice::default();
         let ctx = Context {
             sample_rate: SR,
             voice: &voice,
         };
-        let mut osc = make(ModuleKind::Oscillator, &[("waveform", 0.0)]);
         let mut all = Vec::new();
-        for _ in 0..200 {
+        for block in tone.chunks(MAX_BLOCK) {
             let mut inputs = [[0.0; MAX_BLOCK]; MAX_INPUTS];
-            let mut tone = [0.0; MAX_BLOCK];
-            osc.process(&ctx, &inputs, [false; 2], &mut tone);
-            inputs[0] = tone;
+            inputs[0].copy_from_slice(block);
             inputs[1] = [modulation.unwrap_or(0.0); MAX_BLOCK];
-            let mut out = [0.0; MAX_BLOCK];
-            filter.process(&ctx, &inputs, [true, modulation.is_some()], &mut out);
-            all.extend_from_slice(&out);
+            let mut outputs = [[0.0; MAX_BLOCK]; 1];
+            let connected = [true, modulation.is_some()];
+            filter.process(&ctx, &inputs, connected, &mut outputs, MAX_BLOCK);
+            all.extend_from_slice(&outputs[0]);
         }
         rms(&all[all.len() / 2..])
     }
@@ -618,6 +727,9 @@ mod tests {
         assert!(open > 10.0 * closed, "{closed} -> {open}");
     }
 
+    const GATE_ON: f32 = 1.0;
+    const GATE_OFF: f32 = 0.0;
+
     #[test]
     fn envelope_follows_attack_decay_sustain_release() {
         let params = [
@@ -627,47 +739,57 @@ mod tests {
             ("release", 0.1),
         ];
         let mut env = make(ModuleKind::Envelope, &params);
-        let silent = Voice::default();
-        assert!(
-            run(&mut env, &silent, 0.0, None, 256)
-                .iter()
-                .all(|&x| x == 0.0)
-        );
+        assert!(run(&mut env, GATE_OFF, None, 256).iter().all(|&x| x == 0.0));
 
-        let on = held(60.0);
-        let rise = run(&mut env, &on, 0.0, None, (0.01 * SR) as usize + 64);
+        let rise = run(&mut env, GATE_ON, None, (0.01 * SR) as usize + 64);
         assert!(rise.windows(2).take(400).all(|w| w[1] > w[0]));
         assert!(rise.contains(&1.0));
-        let sustained = run(&mut env, &on, 0.0, None, (0.2 * SR) as usize);
+        let sustained = run(&mut env, GATE_ON, None, (0.2 * SR) as usize);
         assert!((sustained.last().unwrap() - 0.5).abs() < 1e-3);
 
-        let off = Voice { gate: false, ..on };
-        let tail = run(&mut env, &off, 0.0, None, (0.3 * SR) as usize);
+        let tail = run(&mut env, GATE_OFF, None, (0.3 * SR) as usize);
         assert!(tail.windows(2).all(|w| w[1] <= w[0]));
         assert!(tail[(0.1 * SR) as usize] < 0.01);
         assert_eq!(*tail.last().unwrap(), 0.0);
     }
 
     #[test]
+    fn envelope_stays_closed_without_a_gate_cable() {
+        let mut env = make(ModuleKind::Envelope, &[]);
+        let voice = Voice {
+            note: 60.0,
+            gate: true,
+            trigger: 1,
+        };
+        let ctx = Context {
+            sample_rate: SR,
+            voice: &voice,
+        };
+        // Une note est tenue, mais rien n'est branché sur le gate.
+        let inputs = [[0.0; MAX_BLOCK]; MAX_INPUTS];
+        let mut outputs = [[1.0; MAX_BLOCK]; 1];
+        env.process(&ctx, &inputs, [false; 2], &mut outputs, MAX_BLOCK);
+        assert!(outputs[0].iter().all(|&x| x == 0.0));
+    }
+
+    #[test]
     fn envelope_retriggers_from_its_current_level() {
         let mut env = make(ModuleKind::Envelope, &[("attack", 0.1), ("sustain", 0.5)]);
-        let first = held(60.0);
         // Un nombre entier de blocs, pour connaître le niveau exact atteint.
-        let settled = *run(&mut env, &first, 0.0, None, 64 * 1_000).last().unwrap();
+        let settled = *run(&mut env, GATE_ON, None, 64 * 1_000).last().unwrap();
         assert!((settled - 0.5).abs() < 1e-3);
-        let second = Voice {
-            trigger: 2,
-            ..first
-        };
-        let after = run(&mut env, &second, 0.0, None, 64);
-        assert!(after[0] > settled && after[0] - settled < 0.001);
+        // Le gate retombe brièvement, puis remonte.
+        let dip = *run(&mut env, GATE_OFF, None, 64).last().unwrap();
+        assert!(dip < settled && dip > 0.45);
+        let after = run(&mut env, GATE_ON, None, 64);
+        assert!(after[0] > dip && after[0] - dip < 0.001);
         assert!(after.windows(2).all(|w| w[1] > w[0]));
     }
 
     #[test]
     fn lfo_oscillates_within_its_depth() {
         let mut lfo = make(ModuleKind::Lfo, &[("rate", 10.0), ("depth", 0.5)]);
-        let out = run(&mut lfo, &Voice::default(), 0.0, None, SR as usize);
+        let out = run(&mut lfo, 0.0, None, SR as usize);
         assert_eq!(rising_crossings(&out[1..]), 9);
         let peak = out.iter().fold(0.0f32, |m, x| m.max(x.abs()));
         assert!((peak - 0.5).abs() < 1e-3, "{peak}");
@@ -676,18 +798,16 @@ mod tests {
     #[test]
     fn vca_scales_by_gain_and_level_input() {
         let mut vca = make(ModuleKind::Vca, &[("gain", 0.5)]);
-        let voice = Voice::default();
-        assert_eq!(run(&mut vca, &voice, 0.8, None, 8)[7], 0.4);
-        assert_eq!(run(&mut vca, &voice, 0.8, Some(0.5), 8)[7], 0.2);
-        assert_eq!(run(&mut vca, &voice, 0.8, Some(0.0), 8)[7], 0.0);
+        assert_eq!(run(&mut vca, 0.8, None, 8)[7], 0.4);
+        assert_eq!(run(&mut vca, 0.8, Some(0.5), 8)[7], 0.2);
+        assert_eq!(run(&mut vca, 0.8, Some(0.0), 8)[7], 0.0);
     }
 
     #[test]
     fn parameter_changes_are_smoothed() {
         let mut out = make(ModuleKind::Output, &[("volume", 0.0)]);
-        let voice = Voice::default();
         out.set_param(0, 1.0);
-        let ramp = run(&mut out, &voice, 1.0, None, 4_800);
+        let ramp = run(&mut out, 1.0, None, 4_800);
         assert!(ramp[0] < 0.01);
         assert!(ramp.windows(2).all(|w| w[1] >= w[0]));
         assert!(*ramp.last().unwrap() > 0.999);
