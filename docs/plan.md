@@ -94,7 +94,8 @@ l'éditeur à l'écran.
 - [x] Piano roll intégré (module monophonique, boucle de 1 à 4 mesures)
 - [x] Sous-patchs (un groupe de nœuds devient un module réutilisable)
 - [x] Visualisation sur les câbles (niveau) et module « Oscilloscope »
-- Évaluation de `Vizia` ou d'un rendu sur mesure pour un look « instrument »
+- [x] Évaluation de `Vizia` ou d'un rendu sur mesure pour un look « instrument » :
+  voir [evaluation-interface.md](evaluation-interface.md)
 - Mode script pour utilisateurs avancés, qui produit le même `Patch`
 
 ## Points à trancher

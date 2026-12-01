@@ -5,6 +5,7 @@ distribué comme plugin CLAP / VST3 (avec une version autonome).
 
 - [Décisions de départ](docs/decisions.md)
 - [Plan de développement](docs/plan.md)
+- [Évaluation de l'interface : Vizia ou rendu sur mesure](docs/evaluation-interface.md)
 
 ## Utilisation
 

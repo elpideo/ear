@@ -245,7 +245,7 @@ impl Plugin for Ear {
         create_egui_editor(
             self.params.editor_state.clone(),
             EditorSession::default(),
-            |_, _| {},
+            |ctx, _| ear_ui::apply_theme(ctx),
             move |ctx, setter, session| {
                 // Verrous pris par le thread d'interface uniquement ; le
                 // thread audio ne les touche jamais.

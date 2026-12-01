@@ -10,6 +10,7 @@ mod knob;
 mod presets;
 mod roll;
 mod scope;
+mod theme;
 mod viewer;
 
 use std::collections::HashMap;
@@ -22,6 +23,7 @@ use egui_snarl::ui::{PinPlacement, SnarlStyle};
 
 pub use history::History;
 pub use presets::{PresetError, PresetStore};
+pub use theme::{ACCENT, apply_theme};
 use viewer::{Viewer, build_snarl};
 
 /// Modification du patch à répercuter sur le moteur.
