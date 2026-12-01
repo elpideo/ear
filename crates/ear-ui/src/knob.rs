@@ -52,11 +52,14 @@ fn angle(t: f32) -> f32 {
     0.75 * PI + t * 1.5 * PI
 }
 
+/// Diamètre d'un potentiomètre, avant mise à l'échelle.
+pub(crate) const KNOB_DIAMETER: f32 = 34.0;
+
 /// Dessine un potentiomètre. Glisser verticalement pour régler (Maj pour un
 /// réglage fin), double-clic pour revenir à la valeur par défaut. Renvoie
 /// `true` si la valeur a changé.
 pub(crate) fn knob(ui: &mut Ui, param: &Param, value: &mut f32, scale: f32) -> bool {
-    let diameter = 34.0 * scale;
+    let diameter = KNOB_DIAMETER * scale;
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(diameter), Sense::click_and_drag());
     let before = *value;
     if response.double_clicked() {

@@ -7,7 +7,10 @@ use egui_snarl::ui::{PinInfo, SnarlViewer};
 use egui_snarl::{InPin, InPinId, NodeId as SnarlId, OutPin, OutPinId, Snarl};
 
 use crate::Change;
-use crate::knob::{format_value, knob};
+use crate::knob::{KNOB_DIAMETER, format_value, knob};
+
+/// Largeur de la colonne d'un réglage, avant mise à l'échelle.
+const COLUMN_WIDTH: f32 = 62.0;
 
 const AUDIO_COLOR: Color32 = Color32::from_rgb(0xE8, 0x9A, 0x3C);
 const CONTROL_COLOR: Color32 = Color32::from_rgb(0x4F, 0xB3, 0xD9);
@@ -196,25 +199,37 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
         };
         let kind = patch_node.kind;
         let values: Vec<f32> = patch_node.param_values().collect();
-        ui.horizontal(|ui| {
+        // Chaque réglage occupe une colonne de même largeur, faite de trois
+        // lignes de hauteur fixe (nom, contrôle, valeur) : les colonnes restent
+        // alignées, qu'elles portent un potentiomètre ou une liste de choix.
+        let width = COLUMN_WIDTH * scale;
+        let control = egui::vec2(width, KNOB_DIAMETER * scale);
+        ui.horizontal_top(|ui| {
             for (index, (param, mut value)) in kind.params().iter().zip(values).enumerate() {
                 let before = value;
                 let column = Layout::top_down(Align::Center);
-                ui.allocate_ui_with_layout(egui::vec2(58.0 * scale, 0.0), column, |ui| {
-                    ui.set_width(58.0 * scale);
+                ui.allocate_ui_with_layout(egui::vec2(width, 0.0), column, |ui| {
+                    ui.set_width(width);
                     ui.small(param.label);
                     if param.choices.is_empty() {
                         knob(ui, param, &mut value, scale);
                         ui.small(format_value(param, value));
                     } else {
-                        egui::ComboBox::from_id_salt(("ear-choice", id.0, param.id))
-                            .width(52.0 * scale)
-                            .selected_text(format_value(param, value))
-                            .show_ui(ui, |ui| {
-                                for (choice, name) in param.choices.iter().enumerate() {
-                                    ui.selectable_value(&mut value, choice as f32, *name);
-                                }
-                            });
+                        let centered = Layout::centered_and_justified(egui::Direction::LeftToRight);
+                        ui.allocate_ui_with_layout(control, centered, |ui| {
+                            ui.set_min_size(control);
+                            egui::ComboBox::from_id_salt(("ear-choice", id.0, param.id))
+                                .width(width - 6.0 * scale)
+                                .selected_text(format_value(param, value))
+                                .show_ui(ui, |ui| {
+                                    for (choice, name) in param.choices.iter().enumerate() {
+                                        ui.selectable_value(&mut value, choice as f32, *name);
+                                    }
+                                });
+                        });
+                        // La liste affiche déjà sa valeur : ligne vide, pour
+                        // garder la hauteur des autres colonnes.
+                        ui.small(" ");
                     }
                 });
                 if value != before
