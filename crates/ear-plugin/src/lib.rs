@@ -14,7 +14,7 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use ear_engine::{Engine, EngineHandle, compile, engine};
-use ear_patch::Patch;
+use ear_patch::{MACRO_COUNT, MacroTarget, Patch};
 use ear_ui::{Change, PatchEditor};
 use nih_plug::prelude::*;
 use nih_plug_egui::{EguiState, create_egui_editor, egui};
@@ -28,6 +28,8 @@ pub struct Ear {
     handle: Arc<Mutex<EngineHandle>>,
     /// Tampon mono, dimensionné à l'initialisation.
     mono: Vec<f32>,
+    /// Dernière position de chaque macro transmise au moteur.
+    sent_macros: [f32; MACRO_COUNT],
 }
 
 /// État persistant du plugin.
@@ -40,6 +42,17 @@ pub struct EarParams {
     /// Taille de la fenêtre de l'éditeur.
     #[persist = "editor-state"]
     editor_state: Arc<EguiState>,
+    /// Macros : des réglages que l'hôte peut automatiser. Le patch dit quel
+    /// paramètre chacune pilote.
+    #[nested(array, group = "Macros")]
+    pub macros: [MacroParam; MACRO_COUNT],
+}
+
+/// Une macro, de 0 à 1.
+#[derive(Params)]
+pub struct MacroParam {
+    #[id = "macro"]
+    pub value: FloatParam,
 }
 
 impl Default for EarParams {
@@ -47,6 +60,13 @@ impl Default for EarParams {
         Self {
             patch: Arc::new(Mutex::new(Patch::default_synth())),
             editor_state: EguiState::from_size(1280, 720),
+            macros: std::array::from_fn(|index| MacroParam {
+                value: FloatParam::new(
+                    format!("Macro {}", index + 1),
+                    0.0,
+                    FloatRange::Linear { min: 0.0, max: 1.0 },
+                ),
+            }),
         }
     }
 }
@@ -59,6 +79,7 @@ impl Default for Ear {
             engine,
             handle: Arc::new(Mutex::new(handle)),
             mono: Vec::new(),
+            sent_macros: [f32::NAN; MACRO_COUNT],
         }
     }
 }
@@ -78,6 +99,39 @@ struct EditorSession {
     editor: Option<PatchEditor>,
     /// Un envoi au moteur a échoué : le patch entier est à renvoyer.
     resync: bool,
+    /// Pour chaque macro, la cible et la valeur du patch déjà reportées chez
+    /// l'hôte.
+    reported: [Option<(MacroTarget, f32)>; MACRO_COUNT],
+}
+
+/// Cible et valeur dans le patch du paramètre piloté par chaque macro.
+fn macro_states(patch: &Patch) -> [Option<(MacroTarget, f32)>; MACRO_COUNT] {
+    std::array::from_fn(|index| {
+        let target = patch.macros().get(index)?.clone()?;
+        let value = patch.node(target.node)?.param(&target.param)?;
+        Some((target, value))
+    })
+}
+
+/// Reporte chez l'hôte les réglages pilotés par une macro quand ils changent
+/// dans le patch (potentiomètre tourné, preset chargé, macro assignée), pour
+/// que l'hôte et le patch restent d'accord. Renvoie, pour chaque macro, la
+/// position à lui donner.
+fn macros_to_report(
+    patch: &Patch,
+    reported: &mut [Option<(MacroTarget, f32)>; MACRO_COUNT],
+) -> [Option<f32>; MACRO_COUNT] {
+    let states = macro_states(patch);
+    let updates = std::array::from_fn(|index| {
+        let (_, value) = states[index].as_ref()?;
+        if states[index] == reported[index] {
+            return None;
+        }
+        let (_, _, param) = patch.macro_binding(index)?;
+        Some(param.normalize(*value))
+    });
+    *reported = states;
+    updates
 }
 
 /// Répercute sur le moteur les modifications faites dans l'éditeur.
@@ -163,23 +217,38 @@ impl Plugin for Ear {
     }
 
     fn editor(&mut self, _async_executor: AsyncExecutor<Self>) -> Option<Box<dyn Editor>> {
-        let patch = self.params.patch.clone();
+        let params = self.params.clone();
         let handle = self.handle.clone();
         create_egui_editor(
             self.params.editor_state.clone(),
             EditorSession::default(),
             |_, _| {},
-            move |ctx, _setter, session| {
+            move |ctx, setter, session| {
                 // Verrous pris par le thread d'interface uniquement ; le
                 // thread audio ne les touche jamais.
-                let mut patch = patch.lock();
+                let mut patch = params.patch.lock();
+                if session.editor.is_none() {
+                    // À l'ouverture, l'hôte fait foi : rien à lui reporter.
+                    session.reported = macro_states(&patch);
+                }
                 let editor = session
                     .editor
                     .get_or_insert_with(|| PatchEditor::new(&patch, presets_dir()));
+                editor.set_macro_values(std::array::from_fn(|index| {
+                    params.macros[index].value.unmodulated_normalized_value()
+                }));
                 let changes = egui::CentralPanel::default()
                     .show(ctx, |ui| editor.show(ui, &mut patch))
                     .inner;
                 forward_changes(&mut handle.lock(), &patch, &changes, &mut session.resync);
+                let updates = macros_to_report(&patch, &mut session.reported);
+                for (macro_param, update) in params.macros.iter().zip(updates) {
+                    if let Some(normalized) = update {
+                        setter.begin_set_parameter(&macro_param.value);
+                        setter.set_parameter_normalized(&macro_param.value, normalized);
+                        setter.end_set_parameter(&macro_param.value);
+                    }
+                }
             },
         )
     }
@@ -222,6 +291,13 @@ impl Plugin for Ear {
         let transport = context.transport();
         self.engine
             .set_host_transport(transport.playing, transport.tempo, transport.pos_beats());
+        for (index, macro_param) in self.params.macros.iter().enumerate() {
+            let position = macro_param.value.value();
+            if position != self.sent_macros[index] {
+                self.sent_macros[index] = position;
+                self.engine.set_macro(index, position);
+            }
+        }
         let samples = buffer.samples().min(self.mono.len());
         let mono = &mut self.mono[..samples];
         let events = std::iter::from_fn(|| context.next_event()).filter_map(|event| {
@@ -348,6 +424,43 @@ mod tests {
         }
         assert!(block.iter().all(|&x| x == 0.0), "la note s'éteint");
         assert!(!resync);
+    }
+
+    #[test]
+    fn macro_parameters_are_exposed_to_the_host() {
+        let params = EarParams::default();
+        let map = params.param_map();
+        let ids: Vec<&str> = map.iter().map(|(id, _, _)| id.as_str()).collect();
+        assert_eq!(ids.len(), MACRO_COUNT);
+        assert!(
+            ids.contains(&"macro_1") && ids.contains(&"macro_8"),
+            "{ids:?}"
+        );
+    }
+
+    #[test]
+    fn patch_changes_on_macro_targets_are_reported_to_the_host() {
+        let mut patch = Patch::default_synth();
+        let filter = patch.nodes()[1].id;
+        patch.assign_macro(1, filter, "resonance").unwrap();
+        // À l'ouverture de l'éditeur, rien n'est reporté.
+        let mut reported = macro_states(&patch);
+        assert_eq!(macros_to_report(&patch, &mut reported), [None; MACRO_COUNT]);
+
+        // Le potentiomètre est tourné : la macro suit.
+        patch.set_param(filter, "resonance", 0.75).unwrap();
+        let updates = macros_to_report(&patch, &mut reported);
+        assert_eq!(updates[1], Some(0.75));
+        assert_eq!(updates.iter().flatten().count(), 1);
+        assert_eq!(macros_to_report(&patch, &mut reported), [None; MACRO_COUNT]);
+
+        // Une macro nouvellement assignée prend la valeur du réglage.
+        patch.assign_macro(4, filter, "cutoff").unwrap();
+        let updates = macros_to_report(&patch, &mut reported);
+        assert!((updates[4].unwrap() - 2.0 / 3.0).abs() < 1e-3, "2 kHz");
+        // Une macro retirée ne reporte rien.
+        patch.clear_macro(1);
+        assert_eq!(macros_to_report(&patch, &mut reported), [None; MACRO_COUNT]);
     }
 
     #[test]

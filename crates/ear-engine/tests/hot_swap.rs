@@ -199,3 +199,34 @@ fn midi_does_nothing_without_a_keyboard_module() {
     played.note_on(96);
     assert_eq!(run(&mut silent_keys, 8), run(&mut played, 8));
 }
+
+#[test]
+fn a_macro_drives_its_parameter_and_survives_a_graph_swap() {
+    let (mut patch, _, out) = sine_patch();
+    patch.assign_macro(2, out, "volume").unwrap();
+    let (mut handle, mut engine) = playing(&patch);
+    let loud = run(&mut engine, 10);
+    assert!(loud.iter().any(|x| x.abs() > 0.4));
+
+    // L'hôte ferme la macro : le volume tombe à zéro, sans recompiler.
+    engine.set_macro(2, 0.0);
+    let closing = run(&mut engine, 20);
+    assert!(largest_step(&closing) < 3.0 * SINE_STEP);
+    assert!(
+        closing[closing.len() - BLOCK..]
+            .iter()
+            .all(|x| x.abs() < 1e-4)
+    );
+
+    // Une macro libre ne règle rien.
+    engine.set_macro(5, 1.0);
+    // Le patch est recompilé (son volume y vaut toujours 0,5) : la position
+    // de la macro continue de s'appliquer.
+    handle.set_patch(&patch).unwrap();
+    let after = run(&mut engine, 20);
+    assert!(after.iter().all(|x| x.abs() < 1e-4));
+
+    engine.set_macro(2, 1.0);
+    let open = run(&mut engine, 20);
+    assert!(open.iter().any(|x| x.abs() > 0.9), "volume au maximum");
+}

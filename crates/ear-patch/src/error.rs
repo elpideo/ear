@@ -31,6 +31,8 @@ pub enum PatchError {
         to: SignalKind,
     },
     DuplicateCable,
+    /// Numéro de macro hors limites, ou macros incohérentes.
+    UnknownMacro(usize),
     /// Le câblage forme une boucle sans retard.
     Cycle,
     UnsupportedVersion(u32),
@@ -65,6 +67,7 @@ impl fmt::Display for PatchError {
                 )
             }
             Self::DuplicateCable => write!(f, "ce câble existe déjà"),
+            Self::UnknownMacro(index) => write!(f, "macro {} invalide", index + 1),
             Self::Cycle => write!(f, "le câblage forme une boucle"),
             Self::UnsupportedVersion(v) => write!(f, "version de format {v} non prise en charge"),
             Self::Format(message) => write!(f, "patch illisible : {message}"),

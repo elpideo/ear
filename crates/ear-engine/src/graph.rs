@@ -1,6 +1,6 @@
 //! Compilation d'un patch en graphe exécutable.
 
-use ear_patch::{KEYBOARD_VOICES, ModuleKind, NodeId, Patch, PatchError};
+use ear_patch::{KEYBOARD_VOICES, MACRO_COUNT, ModuleKind, NodeId, Param, Patch, PatchError};
 
 use crate::dsp::{Context, MAX_BLOCK, MAX_INPUTS, MAX_OUTPUTS, Processor, Voice};
 use crate::engine::Transport;
@@ -47,6 +47,8 @@ pub struct CompiledGraph {
     outputs: Vec<usize>,
     voices: usize,
     legato: bool,
+    /// Pour chaque macro : rang du nœud, rang du paramètre, description.
+    macros: [Option<(usize, usize, &'static Param)>; MACRO_COUNT],
 }
 
 /// Indique si un module peut exister en un exemplaire par voix. Les autres
@@ -148,6 +150,12 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
 
     let mut lookup: Vec<_> = order.iter().enumerate().map(|(i, &id)| (id, i)).collect();
     lookup.sort_unstable();
+    let mut macros = [None; MACRO_COUNT];
+    for (index, slot) in macros.iter_mut().enumerate() {
+        *slot = patch
+            .macro_binding(index)
+            .and_then(|(node, param, description)| Some((rank(node)?, param, description)));
+    }
     Ok(CompiledGraph {
         buffers: vec![[0.0; MAX_BLOCK]; buffer_total],
         nodes,
@@ -155,6 +163,7 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
         outputs,
         voices,
         legato,
+        macros,
     })
 }
 
@@ -204,6 +213,17 @@ impl CompiledGraph {
     pub(crate) fn set_param(&mut self, node: NodeId, param: usize, value: f32) {
         if let Some(index) = self.index_of(node) {
             for processor in &mut self.nodes[index].processors {
+                processor.set_param(param, value);
+            }
+        }
+    }
+
+    /// Règle le paramètre piloté par la macro `index` ; `normalized` est la
+    /// position de la macro, de 0 à 1.
+    pub(crate) fn set_macro(&mut self, index: usize, normalized: f32) {
+        if let Some(Some((node, param, description))) = self.macros.get(index).copied() {
+            let value = description.denormalize(normalized);
+            for processor in &mut self.nodes[node].processors {
                 processor.set_param(param, value);
             }
         }

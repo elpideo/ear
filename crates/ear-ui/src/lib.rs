@@ -12,7 +12,7 @@ mod viewer;
 
 use std::path::PathBuf;
 
-use ear_patch::{NodeId, Patch};
+use ear_patch::{MACRO_COUNT, NodeId, Patch};
 use egui::{Key, KeyboardShortcut, Modifiers, Ui};
 use egui_snarl::Snarl;
 use egui_snarl::ui::{PinPlacement, SnarlStyle};
@@ -55,6 +55,8 @@ pub struct PatchEditor {
     status: Option<String>,
     /// Touche du clavier à l'écran actuellement enfoncée, et son module.
     pressed: Option<(NodeId, u8)>,
+    /// Position de chaque macro chez l'hôte, si elle est connue.
+    macro_values: Option<[f32; MACRO_COUNT]>,
 }
 
 impl PatchEditor {
@@ -69,7 +71,14 @@ impl PatchEditor {
             preset_name: String::new(),
             status: None,
             pressed: None,
+            macro_values: None,
         }
+    }
+
+    /// Donne la position (de 0 à 1) de chaque macro chez l'hôte : les
+    /// potentiomètres pilotés par une macro l'afficheront.
+    pub fn set_macro_values(&mut self, values: [f32; MACRO_COUNT]) {
+        self.macro_values = Some(values);
     }
 
     /// Remplace tout le patch (annulation, chargement de preset).
@@ -200,6 +209,7 @@ impl PatchEditor {
             status: &mut self.status,
             removal: &mut removal,
             pressed: &mut self.pressed,
+            macro_values: self.macro_values,
         };
         let style = SnarlStyle {
             collapsible: Some(false),

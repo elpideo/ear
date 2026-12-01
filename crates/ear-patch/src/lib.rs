@@ -114,6 +114,18 @@ pub struct Patch {
     next_id: u64,
     nodes: Vec<Node>,
     cables: Vec<Cable>,
+    /// Paramètre piloté par chaque macro ; toujours [`MACRO_COUNT`] cases.
+    macros: Vec<Option<MacroTarget>>,
+}
+
+/// Nombre de macros : des réglages exposés à l'hôte pour l'automation.
+pub const MACRO_COUNT: usize = 8;
+
+/// Paramètre piloté par une macro.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct MacroTarget {
+    pub node: NodeId,
+    pub param: String,
 }
 
 /// Forme brute d'un patch lu depuis un fichier, avant validation.
@@ -123,6 +135,8 @@ struct RawPatch {
     next_id: u64,
     nodes: Vec<Node>,
     cables: Vec<Cable>,
+    #[serde(default)]
+    macros: Vec<Option<MacroTarget>>,
 }
 
 impl RawPatch {
@@ -175,7 +189,11 @@ impl TryFrom<RawPatch> for Patch {
             next_id: raw.next_id,
             nodes: raw.nodes,
             cables: raw.cables,
+            macros: raw.macros,
         };
+        if patch.macros.len() < MACRO_COUNT {
+            patch.macros.resize(MACRO_COUNT, None);
+        }
         for node in &mut patch.nodes {
             node.fill_defaults();
         }
@@ -198,6 +216,7 @@ impl Patch {
             next_id: 1,
             nodes: Vec::new(),
             cables: Vec::new(),
+            macros: vec![None; MACRO_COUNT],
         }
     }
 
@@ -263,7 +282,79 @@ impl Patch {
             .ok_or(PatchError::UnknownNode(id))?;
         self.nodes.remove(index);
         self.cables.retain(|c| c.from.node != id && c.to.node != id);
+        for target in &mut self.macros {
+            if target.as_ref().is_some_and(|t| t.node == id) {
+                *target = None;
+            }
+        }
         Ok(())
+    }
+
+    /// Paramètre piloté par chaque macro.
+    pub fn macros(&self) -> &[Option<MacroTarget>] {
+        &self.macros
+    }
+
+    /// Macro qui pilote ce paramètre, s'il y en a une.
+    pub fn macro_of(&self, node: NodeId, param: &str) -> Option<usize> {
+        self.macros.iter().position(|t| {
+            t.as_ref()
+                .is_some_and(|t| t.node == node && t.param == param)
+        })
+    }
+
+    /// Paramètre désigné par une cible de macro, s'il se prête à
+    /// l'automation : continu, et sans effet sur la forme du graphe.
+    fn macro_param(&self, target: &MacroTarget) -> Result<&'static Param, PatchError> {
+        let node = self
+            .node(target.node)
+            .ok_or(PatchError::UnknownNode(target.node))?;
+        node.kind
+            .params()
+            .iter()
+            .find(|p| p.id == target.param && !p.structural && p.choices.is_empty())
+            .ok_or_else(|| PatchError::UnknownParam {
+                node: target.node,
+                param: target.param.clone(),
+            })
+    }
+
+    /// Description du paramètre piloté par la macro `index`.
+    pub fn macro_binding(&self, index: usize) -> Option<(NodeId, usize, &'static Param)> {
+        let target = self.macros.get(index)?.as_ref()?;
+        let node = self.node(target.node)?;
+        let param = node.kind.param_index(&target.param)?;
+        Some((target.node, param, &node.kind.params()[param]))
+    }
+
+    /// Fait piloter un paramètre par la macro `index`. Un paramètre n'a
+    /// qu'une macro : il est retiré de celle qui le pilotait.
+    pub fn assign_macro(
+        &mut self,
+        index: usize,
+        node: NodeId,
+        param: &str,
+    ) -> Result<(), PatchError> {
+        let target = MacroTarget {
+            node,
+            param: param.to_owned(),
+        };
+        self.macro_param(&target)?;
+        if index >= MACRO_COUNT {
+            return Err(PatchError::UnknownMacro(index));
+        }
+        if let Some(previous) = self.macro_of(node, param) {
+            self.macros[previous] = None;
+        }
+        self.macros[index] = Some(target);
+        Ok(())
+    }
+
+    /// Libère la macro `index`.
+    pub fn clear_macro(&mut self, index: usize) {
+        if let Some(target) = self.macros.get_mut(index) {
+            *target = None;
+        }
     }
 
     pub fn set_position(&mut self, id: NodeId, position: [f32; 2]) -> Result<(), PatchError> {
@@ -447,6 +538,16 @@ impl Patch {
             self.check_cable(cable)?;
             if self.cables[..index].contains(cable) {
                 return Err(PatchError::DuplicateCable);
+            }
+        }
+        if self.macros.len() != MACRO_COUNT {
+            return Err(PatchError::UnknownMacro(self.macros.len()));
+        }
+        for (index, target) in self.macros.iter().enumerate() {
+            let Some(target) = target else { continue };
+            self.macro_param(target)?;
+            if self.macros[..index].contains(&Some(target.clone())) {
+                return Err(PatchError::UnknownMacro(index));
             }
         }
         self.topological_order().map(|_| ())

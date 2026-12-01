@@ -320,3 +320,79 @@ fn keyboard_feeds_pitch_and_gate() {
     );
     assert_eq!(patch.node(keyboard).unwrap().param("octave"), Some(3.0));
 }
+
+#[test]
+fn macros_point_at_continuous_parameters() {
+    let mut patch = Patch::default_synth();
+    let (osc, filter) = (patch.nodes()[0].id, patch.nodes()[1].id);
+    let keyboard = patch.nodes()[5].id;
+    assert_eq!(patch.macros().len(), MACRO_COUNT);
+    assert!(patch.macros().iter().all(Option::is_none));
+
+    assert_eq!(patch.assign_macro(0, filter, "cutoff"), Ok(()));
+    assert_eq!(patch.macro_of(filter, "cutoff"), Some(0));
+    let (node, index, param) = patch.macro_binding(0).unwrap();
+    assert_eq!((node, index, param.id), (filter, 0, "cutoff"));
+
+    // Ni liste de choix, ni réglage qui change la forme du graphe.
+    assert!(patch.assign_macro(1, osc, "waveform").is_err());
+    assert!(patch.assign_macro(1, keyboard, "voices").is_err());
+    assert!(patch.assign_macro(1, filter, "nope").is_err());
+    assert_eq!(
+        patch.assign_macro(MACRO_COUNT, filter, "resonance"),
+        Err(PatchError::UnknownMacro(MACRO_COUNT))
+    );
+
+    // Un paramètre n'a qu'une macro : la réassigner la déplace.
+    assert_eq!(patch.assign_macro(3, filter, "cutoff"), Ok(()));
+    assert_eq!(patch.macro_of(filter, "cutoff"), Some(3));
+    assert_eq!(patch.macros()[0], None);
+    assert_eq!(patch.validate(), Ok(()));
+
+    let restored = Patch::from_json(&patch.to_json()).unwrap();
+    assert_eq!(restored, patch);
+
+    patch.clear_macro(3);
+    assert_eq!(patch.macro_of(filter, "cutoff"), None);
+}
+
+#[test]
+fn removing_a_module_frees_its_macros() {
+    let mut patch = Patch::default_synth();
+    let filter = patch.nodes()[1].id;
+    patch.assign_macro(2, filter, "resonance").unwrap();
+    patch.remove_node(filter).unwrap();
+    assert!(patch.macros().iter().all(Option::is_none));
+    assert_eq!(patch.validate(), Ok(()));
+}
+
+#[test]
+fn patches_saved_without_macros_still_load() {
+    let json = json_with(|v| {
+        v.as_object_mut().unwrap().remove("macros");
+    });
+    let patch = Patch::from_json(&json).unwrap();
+    assert_eq!(patch, Patch::default_synth());
+
+    let dangling =
+        json_with(|v| v["macros"][0] = serde_json::json!({"node": 99, "param": "cutoff"}));
+    assert!(Patch::from_json(&dangling).is_err());
+}
+
+#[test]
+fn normalizing_a_parameter_round_trips() {
+    for kind in ModuleKind::ALL {
+        for param in kind.params() {
+            assert_eq!(param.normalize(param.min), 0.0, "{}", param.id);
+            assert!((param.normalize(param.max) - 1.0).abs() < 1e-6);
+            assert_eq!(param.denormalize(0.0), param.min);
+            assert_eq!(param.denormalize(1.0), param.max);
+            let back = param.denormalize(param.normalize(param.default));
+            let tolerance = (param.max - param.min) * 1e-4;
+            assert!((back - param.default).abs() <= tolerance, "{}", param.id);
+        }
+    }
+    // Milieu géométrique de 20 Hz et 20 kHz.
+    let cutoff = &ModuleKind::Filter.params()[0];
+    assert!((cutoff.denormalize(0.5) - 632.5).abs() < 1.0);
+}

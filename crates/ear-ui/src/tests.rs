@@ -58,6 +58,7 @@ fn act(
         status: &mut editor.status,
         removal: &mut removal,
         pressed: &mut editor.pressed,
+        macro_values: editor.macro_values,
     };
     gesture(&mut viewer, &mut editor.snarl);
     viewer.apply_removal(&mut editor.snarl);

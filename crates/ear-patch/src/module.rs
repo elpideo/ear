@@ -128,6 +128,31 @@ impl Param {
         if self.integer { value.round() } else { value }
     }
 
+    /// Position de `value` dans l'intervalle du paramètre, de 0 à 1, selon
+    /// son échelle : c'est la course d'un potentiomètre, ou d'une macro.
+    pub fn normalize(&self, value: f32) -> f32 {
+        let t = match self.scale {
+            Scale::Linear => (value - self.min) / (self.max - self.min),
+            Scale::Logarithmic => (value / self.min).ln() / (self.max / self.min).ln(),
+        };
+        t.clamp(0.0, 1.0)
+    }
+
+    /// Valeur du paramètre pour une position de 0 à 1 : l'inverse de
+    /// [`Param::normalize`].
+    pub fn denormalize(&self, t: f32) -> f32 {
+        let t = if t.is_finite() {
+            t.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let value = match self.scale {
+            Scale::Linear => self.min + t * (self.max - self.min),
+            Scale::Logarithmic => self.min * (self.max / self.min).powf(t),
+        };
+        self.clamp(value)
+    }
+
     /// Indique si `value` est une valeur acceptable telle quelle.
     pub fn accepts(&self, value: f32) -> bool {
         value.is_finite() && self.clamp(value) == value

@@ -2,8 +2,8 @@
 //! appliqué au patch, qui peut le refuser.
 
 use ear_patch::{
-    ModuleKind, NodeId, Param, Patch, PortRef, SEQUENCER_FIRST_STEP_PARAM, SEQUENCER_STEPS,
-    SignalKind,
+    MACRO_COUNT, ModuleKind, NodeId, Param, Patch, PortRef, SEQUENCER_FIRST_STEP_PARAM,
+    SEQUENCER_STEPS, SignalKind,
 };
 use egui::{Align, Color32, Layout, Pos2, Ui};
 use egui_snarl::ui::{PinInfo, SnarlViewer};
@@ -76,6 +76,9 @@ pub(crate) struct Viewer<'a> {
     pub removal: &'a mut Option<SnarlId>,
     /// Touche du clavier à l'écran actuellement enfoncée, et son module.
     pub pressed: &'a mut Option<(NodeId, u8)>,
+    /// Position de chaque macro chez l'hôte, si elle est connue : un
+    /// potentiomètre piloté par une macro la suit.
+    pub macro_values: Option<[f32; MACRO_COUNT]>,
 }
 
 impl Viewer<'_> {
@@ -209,13 +212,40 @@ impl Viewer<'_> {
                         self.set_param(id, active, &params[active], f32::from(u8::from(on)));
                     }
                     let mut value = values[pitch];
-                    if knob(ui, &params[pitch], &mut value, scale) {
+                    if knob(ui, &params[pitch], &mut value, scale).0 {
                         self.set_param(id, pitch, &params[pitch], value);
                     }
                     ui.small(format!("{value:+.0}"));
                 });
             }
         });
+    }
+
+    /// Menu d'un potentiomètre : le confier à une macro, ou l'en retirer.
+    fn show_macro_menu(&mut self, id: NodeId, param: &Param, current: Option<usize>, ui: &mut Ui) {
+        ui.label("Automation par l'hôte");
+        ui.separator();
+        for index in 0..MACRO_COUNT {
+            let label = match &self.patch.macros()[index] {
+                _ if current == Some(index) => format!("Macro {} (ce réglage)", index + 1),
+                Some(_) => format!("Macro {} (déjà utilisée)", index + 1),
+                None => format!("Macro {}", index + 1),
+            };
+            if ui.button(label).clicked() {
+                if self.patch.assign_macro(index, id, param.id).is_ok() {
+                    self.changes.push(Change::Structure);
+                }
+                ui.close_menu();
+            }
+        }
+        if let Some(index) = current {
+            ui.separator();
+            if ui.button("Retirer la macro").clicked() {
+                self.patch.clear_macro(index);
+                self.changes.push(Change::Structure);
+                ui.close_menu();
+            }
+        }
     }
 
     /// Applique un réglage au patch et le signale au moteur.
@@ -242,15 +272,26 @@ impl Viewer<'_> {
         ui: &mut Ui,
         scale: f32,
     ) {
+        // Un paramètre piloté par une macro affiche la valeur automatisée.
+        let macro_index = self.patch.macro_of(id, param.id);
+        if let (Some(index), Some(values)) = (macro_index, self.macro_values) {
+            value = param.denormalize(values[index]);
+        }
         let before = value;
         let width = COLUMN_WIDTH * scale;
         let control = egui::vec2(width, KNOB_DIAMETER * scale);
         let column = Layout::top_down(Align::Center);
         ui.allocate_ui_with_layout(egui::vec2(width, 0.0), column, |ui| {
             ui.set_width(width);
-            ui.small(param.label);
+            match macro_index {
+                Some(index) => ui.small(format!("{} · M{}", param.label, index + 1)),
+                None => ui.small(param.label),
+            };
             if param.choices.is_empty() {
-                knob(ui, param, &mut value, scale);
+                let (_, response) = knob(ui, param, &mut value, scale);
+                if !param.structural {
+                    response.context_menu(|ui| self.show_macro_menu(id, param, macro_index, ui));
+                }
                 ui.small(format_value(param, value));
             } else {
                 let centered = Layout::centered_and_justified(egui::Direction::LeftToRight);

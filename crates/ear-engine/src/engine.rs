@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use ear_patch::{MAX_VOICES, NodeId, Patch, PatchError};
+use ear_patch::{MACRO_COUNT, MAX_VOICES, NodeId, Patch, PatchError};
 use rtrb::{Consumer, Producer, RingBuffer};
 
 use crate::dsp::{MAX_BLOCK, Voice};
@@ -83,6 +83,7 @@ pub fn engine(sample_rate: f32) -> (EngineHandle, Engine) {
         ages: [0; MAX_VOICES],
         clock: 0,
         transport: Transport::default(),
+        macros: [None; MACRO_COUNT],
         held: [0; MAX_HELD_NOTES],
         held_len: 0,
         current: None,
@@ -163,6 +164,8 @@ pub struct Engine {
     ages: [u64; MAX_VOICES],
     clock: u64,
     transport: Transport,
+    /// Dernière position reçue pour chaque macro, de 0 à 1.
+    macros: [Option<f32>; MACRO_COUNT],
     /// En monophonie : notes tenues, de la plus ancienne à la plus récente.
     held: [u8; MAX_HELD_NOTES],
     held_len: usize,
@@ -195,6 +198,7 @@ impl Engine {
     /// graphe est libéré ici même.
     pub fn install(&mut self, mut graph: CompiledGraph) {
         graph.prepare(self.sample_rate);
+        Self::apply_macros(&self.macros, &mut graph);
         if let Some(current) = &self.current {
             graph.adopt_state(current);
         }
@@ -202,6 +206,26 @@ impl Engine {
         self.current = Some(Box::new(graph));
         self.previous = None;
         self.fading = false;
+    }
+
+    /// Donne la position (de 0 à 1) de la macro `index`, telle que l'hôte
+    /// l'automatise. Elle s'applique au graphe courant et aux suivants.
+    pub fn set_macro(&mut self, index: usize, normalized: f32) {
+        if let Some(slot) = self.macros.get_mut(index) {
+            *slot = Some(normalized);
+            if let Some(graph) = &mut self.current {
+                graph.set_macro(index, normalized);
+            }
+        }
+    }
+
+    /// Applique à un graphe les positions de macros déjà reçues.
+    fn apply_macros(macros: &[Option<f32>; MACRO_COUNT], graph: &mut CompiledGraph) {
+        for (index, value) in macros.iter().enumerate() {
+            if let Some(value) = *value {
+                graph.set_macro(index, value);
+            }
+        }
     }
 
     /// Adopte le nombre de voix et le mode legato d'un graphe. Si le nombre
@@ -343,6 +367,7 @@ impl Engine {
             match self.messages.pop() {
                 Ok(Message::Swap(mut graph)) => {
                     graph.prepare(self.sample_rate);
+                    Self::apply_macros(&self.macros, &mut graph);
                     if let Some(current) = &self.current {
                         graph.adopt_state(current);
                     }

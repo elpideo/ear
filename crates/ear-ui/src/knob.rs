@@ -2,27 +2,8 @@
 
 use std::f32::consts::PI;
 
-use ear_patch::{Param, Scale};
+use ear_patch::Param;
 use egui::{Sense, Shape, Stroke, Ui, Vec2, pos2};
-
-/// Position du potentiomètre, de 0 à 1, pour une valeur du paramètre.
-pub(crate) fn to_normalized(param: &Param, value: f32) -> f32 {
-    let t = match param.scale {
-        Scale::Linear => (value - param.min) / (param.max - param.min),
-        Scale::Logarithmic => (value / param.min).ln() / (param.max / param.min).ln(),
-    };
-    t.clamp(0.0, 1.0)
-}
-
-/// Valeur du paramètre pour une position du potentiomètre.
-pub(crate) fn from_normalized(param: &Param, t: f32) -> f32 {
-    let t = t.clamp(0.0, 1.0);
-    let value = match param.scale {
-        Scale::Linear => param.min + t * (param.max - param.min),
-        Scale::Logarithmic => param.min * (param.max / param.min).powf(t),
-    };
-    param.clamp(value)
-}
 
 /// Valeur lisible, avec son unité.
 pub(crate) fn format_value(param: &Param, value: f32) -> String {
@@ -57,8 +38,13 @@ pub(crate) const KNOB_DIAMETER: f32 = 34.0;
 
 /// Dessine un potentiomètre. Glisser verticalement pour régler (Maj pour un
 /// réglage fin), double-clic pour revenir à la valeur par défaut. Renvoie
-/// `true` si la valeur a changé.
-pub(crate) fn knob(ui: &mut Ui, param: &Param, value: &mut f32, scale: f32) -> bool {
+/// `true` si la valeur a changé, et la réponse du contrôle.
+pub(crate) fn knob(
+    ui: &mut Ui,
+    param: &Param,
+    value: &mut f32,
+    scale: f32,
+) -> (bool, egui::Response) {
     let diameter = KNOB_DIAMETER * scale;
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(diameter), Sense::click_and_drag());
     let before = *value;
@@ -70,8 +56,17 @@ pub(crate) fn knob(ui: &mut Ui, param: &Param, value: &mut f32, scale: f32) -> b
         } else {
             0.006
         };
-        let t = to_normalized(param, *value) - response.drag_delta().y * speed;
-        *value = from_normalized(param, t);
+        // La course est mémorisée pendant le geste : sans cela, un paramètre
+        // à valeurs entières arrondirait chaque petit déplacement à zéro.
+        let travel = ui
+            .data(|d| d.get_temp::<f32>(response.id))
+            .filter(|_| !response.drag_started())
+            .unwrap_or_else(|| param.normalize(*value));
+        let travel = (travel - response.drag_delta().y * speed).clamp(0.0, 1.0);
+        ui.data_mut(|d| d.insert_temp(response.id, travel));
+        *value = param.denormalize(travel);
+    } else if response.drag_stopped() {
+        ui.data_mut(|d| d.remove::<f32>(response.id));
     }
 
     if ui.is_rect_visible(rect) {
@@ -90,7 +85,7 @@ pub(crate) fn knob(ui: &mut Ui, param: &Param, value: &mut f32, scale: f32) -> b
                 .collect()
         };
         let painter = ui.painter();
-        let t = to_normalized(param, *value);
+        let t = param.normalize(*value);
         painter.circle_filled(center, radius * 0.72, visuals.bg_fill);
         painter.add(Shape::line(
             arc(1.0),
@@ -107,12 +102,12 @@ pub(crate) fn knob(ui: &mut Ui, param: &Param, value: &mut f32, scale: f32) -> b
             Stroke::new(2.0 * scale, visuals.fg_stroke.color),
         );
     }
-    response.on_hover_text(format!(
+    let response = response.on_hover_text(format!(
         "{} : {}\nGlisser pour régler (Maj : réglage fin), double-clic pour réinitialiser.",
         param.label,
         format_value(param, *value)
     ));
-    *value != before
+    (*value != before, response)
 }
 
 #[cfg(test)]
@@ -120,30 +115,6 @@ mod tests {
     use ear_patch::ModuleKind;
 
     use super::*;
-
-    #[test]
-    fn normalization_round_trips_for_every_parameter() {
-        for kind in ModuleKind::ALL {
-            for param in kind.params() {
-                assert_eq!(to_normalized(param, param.min), 0.0, "{}", param.id);
-                assert!((to_normalized(param, param.max) - 1.0).abs() < 1e-6);
-                assert_eq!(from_normalized(param, 0.0), param.min);
-                assert_eq!(from_normalized(param, 1.0), param.max);
-                let t = to_normalized(param, param.default);
-                let back = from_normalized(param, t);
-                let tolerance = (param.max - param.min) * 1e-4;
-                assert!((back - param.default).abs() <= tolerance, "{}", param.id);
-            }
-        }
-    }
-
-    #[test]
-    fn logarithmic_knobs_spread_octaves_evenly() {
-        let cutoff = &ModuleKind::Filter.params()[0];
-        let middle = from_normalized(cutoff, 0.5);
-        // Milieu géométrique de 20 Hz et 20 kHz.
-        assert!((middle - 632.5).abs() < 1.0, "{middle}");
-    }
 
     #[test]
     fn values_are_formatted_for_reading() {
