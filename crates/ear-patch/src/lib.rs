@@ -12,7 +12,8 @@ use serde::{Deserialize, Serialize};
 
 pub use error::PatchError;
 pub use module::{
-    KEYBOARD_OCTAVE_CENTER, KEYBOARD_OCTAVES, ModuleKind, Param, Port, Scale, SignalKind, WAVEFORMS,
+    KEYBOARD_OCTAVE_CENTER, KEYBOARD_OCTAVES, KEYBOARD_VOICES, MAX_VOICES, ModuleKind, Param, Port,
+    Scale, SignalKind, WAVEFORMS,
 };
 
 /// Version courante du format de patch sérialisé.

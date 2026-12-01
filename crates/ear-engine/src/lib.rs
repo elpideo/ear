@@ -16,6 +16,6 @@ mod graph;
 mod render;
 
 pub use dsp::MAX_BLOCK;
-pub use engine::{Engine, EngineError, EngineHandle, engine};
+pub use engine::{Engine, EngineError, EngineHandle, Transport, engine};
 pub use graph::{CompiledGraph, compile};
 pub use render::{NoteEvent, RenderError, render, render_to_wav, write_wav};

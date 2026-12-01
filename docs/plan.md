@@ -82,7 +82,7 @@ l'éditeur à l'écran.
 
 ## Jalon 2 : instrument utilisable
 
-- Polyphonie (allocation de voix, mode mono / legato)
+- [x] Polyphonie (allocation de voix, mode mono / legato)
 - Modules supplémentaires : bruit, échantillonneur, délai, réverbe,
   distorsion, mixeur, utilitaires mathématiques
 - Séquenceur à pas sous forme de nœud, synchronisé sur le tempo du DAW
@@ -99,8 +99,6 @@ l'éditeur à l'écran.
 
 ## Points à trancher
 
-- **Modèle de polyphonie** : un graphe par voix (simple, coûteux) ou des
-  nœuds polyphoniques (efficace, plus complexe). À décider avant le jalon 2.
 - **Granularité des modules** : modules de haut niveau façon Eurorack, ou
   primitives plus fines. Le public visé pousse vers le haut niveau.
 - **Nom définitif** du projet et des crates.

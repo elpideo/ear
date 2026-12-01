@@ -1,7 +1,7 @@
 //! Lien entre egui-snarl et le patch : chaque geste de l'éditeur est d'abord
 //! appliqué au patch, qui peut le refuser.
 
-use ear_patch::{ModuleKind, NodeId, Patch, PortRef, SignalKind};
+use ear_patch::{ModuleKind, NodeId, Param, Patch, PortRef, SignalKind};
 use egui::{Align, Color32, Layout, Pos2, Ui};
 use egui_snarl::ui::{PinInfo, SnarlViewer};
 use egui_snarl::{InPin, InPinId, NodeId as SnarlId, OutPin, OutPinId, Snarl};
@@ -12,6 +12,8 @@ use crate::knob::{KNOB_DIAMETER, format_value, knob};
 
 /// Largeur de la colonne d'un réglage, avant mise à l'échelle.
 const COLUMN_WIDTH: f32 = 62.0;
+/// Nombre de réglages par rangée dans un module.
+const COLUMNS_PER_ROW: usize = 4;
 
 const AUDIO_COLOR: Color32 = Color32::from_rgb(0xE8, 0x9A, 0x3C);
 const CONTROL_COLOR: Color32 = Color32::from_rgb(0x4F, 0xB3, 0xD9);
@@ -108,6 +110,78 @@ impl Viewer<'_> {
         if let Some(note) = under_pointer {
             self.changes.push(Change::NoteOn(note));
             *self.pressed = Some((id, note));
+        }
+    }
+
+    /// Dessine les réglages d'un module, par rangées.
+    ///
+    /// Chaque réglage occupe une colonne de même largeur, faite de trois
+    /// lignes de hauteur fixe (nom, contrôle, valeur) : les colonnes restent
+    /// alignées, qu'elles portent un potentiomètre ou une liste de choix.
+    fn show_params(&mut self, id: NodeId, kind: ModuleKind, ui: &mut Ui, scale: f32) {
+        let Some(node) = self.patch.node(id) else {
+            return;
+        };
+        let values: Vec<f32> = node.param_values().collect();
+        let params: Vec<_> = kind.params().iter().zip(values).enumerate().collect();
+        for row in params.chunks(COLUMNS_PER_ROW) {
+            ui.horizontal_top(|ui| {
+                for &(index, (param, value)) in row {
+                    self.show_param(id, index, param, value, ui, scale);
+                }
+            });
+        }
+    }
+
+    fn show_param(
+        &mut self,
+        id: NodeId,
+        index: usize,
+        param: &Param,
+        mut value: f32,
+        ui: &mut Ui,
+        scale: f32,
+    ) {
+        let before = value;
+        let width = COLUMN_WIDTH * scale;
+        let control = egui::vec2(width, KNOB_DIAMETER * scale);
+        let column = Layout::top_down(Align::Center);
+        ui.allocate_ui_with_layout(egui::vec2(width, 0.0), column, |ui| {
+            ui.set_width(width);
+            ui.small(param.label);
+            if param.choices.is_empty() {
+                knob(ui, param, &mut value, scale);
+                ui.small(format_value(param, value));
+            } else {
+                let centered = Layout::centered_and_justified(egui::Direction::LeftToRight);
+                ui.allocate_ui_with_layout(control, centered, |ui| {
+                    ui.set_min_size(control);
+                    egui::ComboBox::from_id_salt(("ear-choice", id.0, param.id))
+                        .width(width - 6.0 * scale)
+                        .selected_text(format_value(param, value))
+                        .show_ui(ui, |ui| {
+                            for (choice, name) in param.choices.iter().enumerate() {
+                                ui.selectable_value(&mut value, choice as f32, *name);
+                            }
+                        });
+                });
+                // La liste affiche déjà sa valeur : ligne vide, pour garder
+                // la hauteur des autres colonnes.
+                ui.small(" ");
+            }
+        });
+        if value != before
+            && let Ok(value) = self.patch.set_param(id, param.id, value)
+        {
+            self.changes.push(if param.structural {
+                Change::Structure
+            } else {
+                Change::Param {
+                    node: id,
+                    param: index,
+                    value,
+                }
+            });
         }
     }
 
@@ -218,53 +292,11 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
             return;
         };
         let kind = patch_node.kind;
-        let values: Vec<f32> = patch_node.param_values().collect();
-        // Chaque réglage occupe une colonne de même largeur, faite de trois
-        // lignes de hauteur fixe (nom, contrôle, valeur) : les colonnes restent
-        // alignées, qu'elles portent un potentiomètre ou une liste de choix.
-        let width = COLUMN_WIDTH * scale;
-        let control = egui::vec2(width, KNOB_DIAMETER * scale);
-        if kind == ModuleKind::Keyboard {
-            self.show_keys(id, ui, scale);
-        }
-        ui.horizontal_top(|ui| {
-            for (index, (param, mut value)) in kind.params().iter().zip(values).enumerate() {
-                let before = value;
-                let column = Layout::top_down(Align::Center);
-                ui.allocate_ui_with_layout(egui::vec2(width, 0.0), column, |ui| {
-                    ui.set_width(width);
-                    ui.small(param.label);
-                    if param.choices.is_empty() {
-                        knob(ui, param, &mut value, scale);
-                        ui.small(format_value(param, value));
-                    } else {
-                        let centered = Layout::centered_and_justified(egui::Direction::LeftToRight);
-                        ui.allocate_ui_with_layout(control, centered, |ui| {
-                            ui.set_min_size(control);
-                            egui::ComboBox::from_id_salt(("ear-choice", id.0, param.id))
-                                .width(width - 6.0 * scale)
-                                .selected_text(format_value(param, value))
-                                .show_ui(ui, |ui| {
-                                    for (choice, name) in param.choices.iter().enumerate() {
-                                        ui.selectable_value(&mut value, choice as f32, *name);
-                                    }
-                                });
-                        });
-                        // La liste affiche déjà sa valeur : ligne vide, pour
-                        // garder la hauteur des autres colonnes.
-                        ui.small(" ");
-                    }
-                });
-                if value != before
-                    && let Ok(value) = self.patch.set_param(id, param.id, value)
-                {
-                    self.changes.push(Change::Param {
-                        node: id,
-                        param: index,
-                        value,
-                    });
-                }
+        ui.vertical(|ui| {
+            if kind == ModuleKind::Keyboard {
+                self.show_keys(id, ui, scale);
             }
+            self.show_params(id, kind, ui, scale);
         });
     }
 

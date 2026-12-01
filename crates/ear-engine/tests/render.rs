@@ -98,3 +98,68 @@ fn wav_file_holds_the_rendered_samples() {
     std::fs::remove_file(&path).unwrap();
     assert_eq!(read, render(&patch, SR, 1.0, &events).unwrap());
 }
+
+fn chord_patch(voices: f32) -> Patch {
+    let mut patch = Patch::default_synth();
+    let keyboard = patch
+        .nodes()
+        .iter()
+        .find(|n| n.kind == ModuleKind::Keyboard)
+        .unwrap()
+        .id;
+    patch.set_param(keyboard, "voices", voices).unwrap();
+    patch
+}
+
+fn rms(samples: &[f32]) -> f32 {
+    (samples.iter().map(|x| x * x).sum::<f32>() / samples.len() as f32).sqrt()
+}
+
+#[test]
+fn a_polyphonic_patch_plays_chords() {
+    let single = [NoteEvent::on(0.0, 57)];
+    let chord = [
+        NoteEvent::on(0.0, 57),
+        NoteEvent::on(0.0, 61),
+        NoteEvent::on(0.0, 64),
+    ];
+    let poly = chord_patch(2.0);
+    let one = render(&poly, SR, 0.5, &single).unwrap();
+    let three = render(&poly, SR, 0.5, &chord).unwrap();
+    // Trois voix : nettement plus d'énergie qu'une seule note.
+    let (one, three) = (rms(seconds(&one, 0.2, 0.5)), rms(seconds(&three, 0.2, 0.5)));
+    assert!(three > 1.5 * one, "{one} -> {three}");
+
+    // En monophonie, seule la dernière note de l'accord sonne.
+    let mono = chord_patch(0.0);
+    let last = render(&mono, SR, 0.5, &[NoteEvent::on(0.0, 64)]).unwrap();
+    let mono_chord = render(&mono, SR, 0.5, &chord).unwrap();
+    let (last, mono_chord) = (
+        rms(seconds(&last, 0.2, 0.5)),
+        rms(seconds(&mono_chord, 0.2, 0.5)),
+    );
+    assert!(
+        (mono_chord / last - 1.0).abs() < 0.05,
+        "{last} -> {mono_chord}"
+    );
+}
+
+#[test]
+fn one_voice_of_a_polyphonic_patch_sounds_like_the_monophonic_patch() {
+    let events = reference_events();
+    let mono = render(&chord_patch(0.0), SR, 2.0, &events).unwrap();
+    let poly = render(&chord_patch(3.0), SR, 2.0, &events).unwrap();
+    assert!(peak(&mono) > 0.1);
+    assert!(
+        peak(seconds(&poly, 1.95, 2.0)) < 1e-4,
+        "les voix s'éteignent"
+    );
+    // Les notes ne se recouvrent pas, mais chacune prend une voix neuve :
+    // la première note est identique, à l'arrondi de la somme des voix près.
+    for (a, b) in seconds(&mono, 0.0, 0.5)
+        .iter()
+        .zip(seconds(&poly, 0.0, 0.5))
+    {
+        assert!((a - b).abs() < 1e-5, "{a} != {b}");
+    }
+}

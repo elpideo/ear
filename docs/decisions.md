@@ -91,3 +91,19 @@ implicite : ce qui joue une note est visible dans le patch.
 
 Les patchs au format 1 sont convertis à la lecture : un clavier est ajouté et
 câblé sur chaque oscillateur et chaque enveloppe, ce qui donne le même son.
+
+## Modèle de polyphonie
+
+**Décision : des nœuds polyphoniques, plutôt qu'un graphe par voix.**
+
+Le nombre de voix se règle sur le module « Clavier » (1 à 8). À la
+compilation, un nœud devient polyphonique s'il dépend d'un clavier à
+plusieurs voix : il reçoit alors un traitement et des tampons par voix. Les
+autres restent uniques. Quand un nœud polyphonique alimente un nœud unique
+(la sortie, un effet), ses voix sont additionnées.
+
+Un graphe entier par voix aurait dupliqué les effets et les sources libres
+(LFO, séquenceur) ; ici, seule la partie du patch qui dépend des notes est
+multipliée. En monophonie, la dernière note a la priorité, avec un mode
+legato ; en polyphonie, une note prend la voix relâchée depuis le plus
+longtemps, ou à défaut la plus ancienne.

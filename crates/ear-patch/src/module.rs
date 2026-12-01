@@ -56,6 +56,11 @@ pub struct Param {
     /// Pour un paramètre à choix : le nom de chaque valeur entière, à partir
     /// de `min`. Vide pour un paramètre continu.
     pub choices: &'static [&'static str],
+    /// Le paramètre ne prend que des valeurs entières.
+    pub integer: bool,
+    /// Changer ce paramètre change la forme du graphe compilé (nombre de
+    /// voix, par exemple) : il faut recompiler, pas seulement le régler.
+    pub structural: bool,
 }
 
 impl Param {
@@ -77,7 +82,21 @@ impl Param {
             unit,
             scale,
             choices: &[],
+            integer: false,
+            structural: false,
         }
+    }
+
+    /// Paramètre continu limité aux valeurs entières.
+    #[allow(dead_code)]
+    const fn stepped(mut self) -> Self {
+        self.integer = true;
+        self
+    }
+
+    const fn structural(mut self) -> Self {
+        self.structural = true;
+        self
     }
 
     const fn choice(
@@ -95,6 +114,8 @@ impl Param {
             unit: "",
             scale: Scale::Linear,
             choices,
+            integer: true,
+            structural: false,
         }
     }
 
@@ -105,11 +126,7 @@ impl Param {
             return self.default;
         }
         let value = value.clamp(self.min, self.max);
-        if self.choices.is_empty() {
-            value
-        } else {
-            value.round()
-        }
+        if self.integer { value.round() } else { value }
     }
 
     /// Indique si `value` est une valeur acceptable telle quelle.
@@ -165,7 +182,17 @@ pub const KEYBOARD_OCTAVES: &[&str] = &["-3", "-2", "-1", "0", "+1", "+2", "+3"]
 /// Valeur du paramètre `octave` qui ne décale rien.
 pub const KEYBOARD_OCTAVE_CENTER: f32 = 3.0;
 
-const KEYBOARD_PARAMS: &[Param] = &[Param::choice("octave", "Octave", KEYBOARD_OCTAVES, 3)];
+/// Nombres de voix proposés par le clavier, dans l'ordre des valeurs du
+/// paramètre `voices`.
+pub const KEYBOARD_VOICES: &[usize] = &[1, 2, 4, 6, 8];
+/// Nombre maximal de voix.
+pub const MAX_VOICES: usize = 8;
+
+const KEYBOARD_PARAMS: &[Param] = &[
+    Param::choice("octave", "Octave", KEYBOARD_OCTAVES, 3),
+    Param::choice("voices", "Voix", &["1", "2", "4", "6", "8"], 0).structural(),
+    Param::choice("legato", "Legato", &["Non", "Oui"], 0).structural(),
+];
 const OSCILLATOR_PARAMS: &[Param] = &[
     Param::choice("waveform", "Forme", WAVEFORMS, 1),
     Param::continuous("tune", "Accord", -36.0, 36.0, 0.0, "dt", Linear),

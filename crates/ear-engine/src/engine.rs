@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use ear_patch::{NodeId, Patch, PatchError};
+use ear_patch::{MAX_VOICES, NodeId, Patch, PatchError};
 use rtrb::{Consumer, Producer, RingBuffer};
 
 use crate::dsp::{MAX_BLOCK, Voice};
@@ -13,6 +13,26 @@ const CROSSFADE_SECONDS: f32 = 0.02;
 const MESSAGE_CAPACITY: usize = 1024;
 const GARBAGE_CAPACITY: usize = 16;
 const MAX_HELD_NOTES: usize = 16;
+
+/// Position de lecture de l'hôte.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Transport {
+    pub playing: bool,
+    /// Tempo, en battements par minute.
+    pub tempo: f64,
+    /// Position, en battements (noires) depuis le début du morceau.
+    pub beats: f64,
+}
+
+impl Default for Transport {
+    fn default() -> Self {
+        Self {
+            playing: false,
+            tempo: 120.0,
+            beats: 0.0,
+        }
+    }
+}
 
 enum Message {
     Swap(Box<CompiledGraph>),
@@ -55,7 +75,12 @@ pub fn engine(sample_rate: f32) -> (EngineHandle, Engine) {
     };
     let engine = Engine {
         sample_rate,
-        voice: Voice::default(),
+        voices: [Voice::default(); MAX_VOICES],
+        voice_count: 1,
+        legato: false,
+        ages: [0; MAX_VOICES],
+        clock: 0,
+        transport: Transport::default(),
         held: [0; MAX_HELD_NOTES],
         held_len: 0,
         current: None,
@@ -123,8 +148,16 @@ impl EngineHandle {
 /// d'entrée-sortie, sauf [`Engine::install`].
 pub struct Engine {
     sample_rate: f32,
-    voice: Voice,
-    /// Notes tenues, de la plus ancienne à la plus récente.
+    voices: [Voice; MAX_VOICES],
+    /// Nombre de voix du graphe courant.
+    voice_count: usize,
+    legato: bool,
+    /// Date du dernier enfoncement ou relâchement de chaque voix : sert à
+    /// choisir la voix à réutiliser.
+    ages: [u64; MAX_VOICES],
+    clock: u64,
+    transport: Transport,
+    /// En monophonie : notes tenues, de la plus ancienne à la plus récente.
     held: [u8; MAX_HELD_NOTES],
     held_len: usize,
     current: Option<Box<CompiledGraph>>,
@@ -159,9 +192,29 @@ impl Engine {
         if let Some(current) = &self.current {
             graph.adopt_state(current);
         }
+        self.adopt_voice_settings(&graph);
         self.current = Some(Box::new(graph));
         self.previous = None;
         self.fading = false;
+    }
+
+    /// Adopte le nombre de voix et le mode legato d'un graphe. Si le nombre
+    /// de voix change, les notes tenues sont relâchées.
+    fn adopt_voice_settings(&mut self, graph: &CompiledGraph) {
+        self.legato = graph.legato();
+        let count = graph.voices().clamp(1, MAX_VOICES);
+        if count != self.voice_count {
+            self.voice_count = count;
+            self.held_len = 0;
+            for voice in &mut self.voices {
+                voice.gate = false;
+            }
+        }
+    }
+
+    /// Donne la position de lecture de l'hôte pour le prochain bloc.
+    pub fn set_transport(&mut self, transport: Transport) {
+        self.transport = transport;
     }
 
     /// Jette les messages en attente. À appeler juste avant
@@ -174,34 +227,77 @@ impl Engine {
 
     /// Coupe les notes et remet l'état des modules à zéro.
     pub fn reset(&mut self) {
-        self.voice = Voice::default();
+        self.voices = [Voice::default(); MAX_VOICES];
+        self.ages = [0; MAX_VOICES];
         self.held_len = 0;
         if let Some(graph) = &mut self.current {
             graph.reset();
         }
     }
 
-    /// Enfoncement d'une touche. La dernière note jouée a la priorité.
+    /// Enfoncement d'une touche.
+    ///
+    /// En monophonie, la dernière note jouée a la priorité. En polyphonie,
+    /// la note prend une voix libre (celle relâchée depuis le plus
+    /// longtemps) ou, à défaut, la voix enfoncée depuis le plus longtemps.
     pub fn note_on(&mut self, note: u8) {
-        self.release_held(note);
-        if self.held_len == MAX_HELD_NOTES {
-            self.held.copy_within(1.., 0);
-            self.held_len -= 1;
+        self.clock += 1;
+        if self.voice_count == 1 {
+            self.release_held(note);
+            let overlapping = self.held_len > 0;
+            if self.held_len == MAX_HELD_NOTES {
+                self.held.copy_within(1.., 0);
+                self.held_len -= 1;
+            }
+            self.held[self.held_len] = note;
+            self.held_len += 1;
+            let voice = &mut self.voices[0];
+            voice.note = f32::from(note);
+            voice.gate = true;
+            if !(self.legato && overlapping) {
+                voice.trigger = voice.trigger.wrapping_add(1);
+            }
+            return;
         }
-        self.held[self.held_len] = note;
-        self.held_len += 1;
-        self.voice.note = f32::from(note);
-        self.voice.gate = true;
-        self.voice.trigger = self.voice.trigger.wrapping_add(1);
+        let pitch = f32::from(note);
+        let candidates = 0..self.voice_count;
+        let same_note = candidates
+            .clone()
+            .find(|&v| self.voices[v].gate && self.voices[v].note == pitch);
+        let free = candidates
+            .clone()
+            .filter(|&v| !self.voices[v].gate)
+            .min_by_key(|&v| self.ages[v]);
+        let oldest = candidates.min_by_key(|&v| self.ages[v]);
+        let Some(index) = same_note.or(free).or(oldest) else {
+            return;
+        };
+        let voice = &mut self.voices[index];
+        voice.note = pitch;
+        voice.gate = true;
+        voice.trigger = voice.trigger.wrapping_add(1);
+        self.ages[index] = self.clock;
     }
 
-    /// Relâchement d'une touche. Si d'autres touches sont encore tenues, la
-    /// plus récente reprend la main sans réattaquer.
+    /// Relâchement d'une touche. En monophonie, si d'autres touches sont
+    /// encore tenues, la plus récente reprend la main sans réattaquer.
     pub fn note_off(&mut self, note: u8) {
-        self.release_held(note);
-        match self.held[..self.held_len].last() {
-            Some(&previous) => self.voice.note = f32::from(previous),
-            None => self.voice.gate = false,
+        self.clock += 1;
+        if self.voice_count == 1 {
+            self.release_held(note);
+            match self.held[..self.held_len].last() {
+                Some(&previous) => self.voices[0].note = f32::from(previous),
+                None => self.voices[0].gate = false,
+            }
+            return;
+        }
+        let pitch = f32::from(note);
+        for index in 0..self.voice_count {
+            let voice = &mut self.voices[index];
+            if voice.gate && voice.note == pitch {
+                voice.gate = false;
+                self.ages[index] = self.clock;
+            }
         }
     }
 
@@ -231,6 +327,7 @@ impl Engine {
                     if let Some(current) = &self.current {
                         graph.adopt_state(current);
                     }
+                    self.adopt_voice_settings(&graph);
                     self.previous = self.current.replace(graph);
                     self.fading = true;
                     self.fade_pos = 0;
@@ -265,9 +362,16 @@ impl Engine {
     pub fn process(&mut self, out: &mut [f32]) {
         self.drain_messages();
         let fade_len = self.fade_len();
+        let beats_per_sample = self.transport.tempo / 60.0 / f64::from(self.sample_rate);
         for chunk in out.chunks_mut(MAX_BLOCK) {
+            let transport = self.transport;
+            if transport.playing {
+                self.transport.beats += beats_per_sample * chunk.len() as f64;
+            }
             match &mut self.current {
-                Some(graph) => graph.process_block(self.sample_rate, &self.voice, chunk),
+                Some(graph) => {
+                    graph.process_block(self.sample_rate, &self.voices, &transport, chunk);
+                }
                 None => chunk.fill(0.0),
             }
             if !self.fading {
@@ -275,7 +379,8 @@ impl Engine {
             }
             let mut outgoing = [0.0; MAX_BLOCK];
             if let Some(previous) = &mut self.previous {
-                previous.process_block(self.sample_rate, &self.voice, &mut outgoing[..chunk.len()]);
+                let outgoing = &mut outgoing[..chunk.len()];
+                previous.process_block(self.sample_rate, &self.voices, &transport, outgoing);
             }
             for (sample, &old) in chunk.iter_mut().zip(&outgoing) {
                 let mix = (self.fade_pos as f32 / fade_len as f32).min(1.0);
@@ -286,5 +391,119 @@ impl Engine {
                 self.finish_fade();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ear_patch::ModuleKind;
+
+    use super::*;
+
+    /// Moteur dont le clavier est réglé sur `voices` voix (valeur du
+    /// paramètre) et `legato`.
+    fn engine_with(voices: f32, legato: f32) -> Engine {
+        let mut patch = Patch::default_synth();
+        let keyboard = patch
+            .nodes()
+            .iter()
+            .find(|n| n.kind == ModuleKind::Keyboard)
+            .unwrap()
+            .id;
+        patch.set_param(keyboard, "voices", voices).unwrap();
+        patch.set_param(keyboard, "legato", legato).unwrap();
+        let (_, mut engine) = engine(48_000.0);
+        engine.install(compile(&patch).unwrap());
+        engine
+    }
+
+    fn sounding(engine: &Engine) -> Vec<u8> {
+        let mut notes: Vec<u8> = engine.voices[..engine.voice_count]
+            .iter()
+            .filter(|v| v.gate)
+            .map(|v| v.note as u8)
+            .collect();
+        notes.sort_unstable();
+        notes
+    }
+
+    #[test]
+    fn each_note_of_a_chord_gets_its_own_voice() {
+        let mut engine = engine_with(2.0, 0.0);
+        assert_eq!(engine.voice_count, 4);
+        for note in [60, 64, 67] {
+            engine.note_on(note);
+        }
+        assert_eq!(sounding(&engine), [60, 64, 67]);
+        engine.note_off(64);
+        assert_eq!(sounding(&engine), [60, 67]);
+        // La voix libérée est reprise, les autres ne bougent pas.
+        engine.note_on(72);
+        assert_eq!(sounding(&engine), [60, 67, 72]);
+    }
+
+    #[test]
+    fn a_repeated_note_reuses_its_voice() {
+        let mut engine = engine_with(2.0, 0.0);
+        engine.note_on(60);
+        let trigger = engine.voices[0].trigger;
+        engine.note_on(60);
+        assert_eq!(sounding(&engine), [60]);
+        assert_ne!(engine.voices[0].trigger, trigger, "la note est réattaquée");
+    }
+
+    #[test]
+    fn the_oldest_voice_is_stolen_when_all_are_busy() {
+        let mut engine = engine_with(1.0, 0.0);
+        assert_eq!(engine.voice_count, 2);
+        engine.note_on(60);
+        engine.note_on(64);
+        engine.note_on(67);
+        assert_eq!(sounding(&engine), [64, 67]);
+    }
+
+    #[test]
+    fn free_voices_are_reused_longest_released_first() {
+        let mut engine = engine_with(1.0, 0.0);
+        engine.note_on(60);
+        engine.note_on(64);
+        engine.note_off(60);
+        engine.note_off(64);
+        // La voix de 60, relâchée en premier, a eu le plus de temps pour
+        // finir sa relâche.
+        engine.note_on(72);
+        assert_eq!(engine.voices[0].note, 72.0);
+        assert_eq!(engine.voices[1].note, 64.0);
+    }
+
+    #[test]
+    fn legato_only_retriggers_after_all_keys_are_released() {
+        let mut plain = engine_with(0.0, 0.0);
+        plain.note_on(60);
+        plain.note_on(64);
+        assert_eq!(plain.voices[0].trigger, 2);
+
+        let mut legato = engine_with(0.0, 1.0);
+        legato.note_on(60);
+        legato.note_on(64);
+        assert_eq!(legato.voices[0].note, 64.0);
+        assert_eq!(legato.voices[0].trigger, 1, "pas de réattaque");
+        legato.note_off(64);
+        legato.note_off(60);
+        legato.note_on(62);
+        assert_eq!(legato.voices[0].trigger, 2);
+    }
+
+    #[test]
+    fn changing_the_voice_count_releases_held_notes() {
+        let mut engine = engine_with(2.0, 0.0);
+        engine.note_on(60);
+        engine.note_on(64);
+        let mut patch = Patch::default_synth();
+        let keyboard = patch.nodes()[5].id;
+        patch.set_param(keyboard, "voices", 0.0).unwrap();
+        engine.install(compile(&patch).unwrap());
+        assert_eq!(engine.voice_count, 1);
+        assert!(sounding(&engine).is_empty());
     }
 }

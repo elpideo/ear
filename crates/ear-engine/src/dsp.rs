@@ -8,6 +8,8 @@ use std::f32::consts::{PI, TAU};
 
 use ear_patch::{KEYBOARD_OCTAVE_CENTER, ModuleKind};
 
+use crate::engine::Transport;
+
 /// Taille maximale d'un bloc traité d'un seul tenant.
 pub const MAX_BLOCK: usize = 64;
 /// Nombre maximal d'entrées d'un module.
@@ -18,8 +20,8 @@ pub(crate) const MAX_OUTPUTS: usize = 2;
 /// hauteur vaut zéro (do central).
 const REFERENCE_NOTE: f32 = 60.0;
 
-/// Voix unique du prototype, pilotée par les notes (clavier MIDI ou clavier
-/// à l'écran). Elle n'entre dans le graphe que par les modules « Clavier ».
+/// Une voix, pilotée par les notes (clavier MIDI ou clavier à l'écran). Les
+/// voix n'entrent dans le graphe que par les modules « Clavier ».
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct Voice {
     /// Note MIDI jouée (ou dernière note jouée).
@@ -42,7 +44,11 @@ impl Default for Voice {
 
 pub(crate) struct Context<'a> {
     pub sample_rate: f32,
+    /// Voix du traitement en cours.
     pub voice: &'a Voice,
+    /// Position de lecture au début du bloc.
+    #[allow(dead_code)]
+    pub transport: &'a Transport,
 }
 
 /// Paramètre lissé, pour éviter les sauts audibles quand on tourne un
@@ -574,6 +580,7 @@ mod tests {
         let ctx = Context {
             sample_rate: SR,
             voice,
+            transport: &Transport::default(),
         };
         let mut inputs = [[0.0; MAX_BLOCK]; MAX_INPUTS];
         inputs[0] = [input; MAX_BLOCK];
@@ -695,6 +702,7 @@ mod tests {
         let ctx = Context {
             sample_rate: SR,
             voice: &voice,
+            transport: &Transport::default(),
         };
         let mut all = Vec::new();
         for block in tone.chunks(MAX_BLOCK) {
@@ -764,6 +772,7 @@ mod tests {
         let ctx = Context {
             sample_rate: SR,
             voice: &voice,
+            transport: &Transport::default(),
         };
         // Une note est tenue, mais rien n'est branché sur le gate.
         let inputs = [[0.0; MAX_BLOCK]; MAX_INPUTS];

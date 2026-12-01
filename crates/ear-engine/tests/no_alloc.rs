@@ -50,6 +50,9 @@ fn audio_thread_never_allocates() {
 
     // Tout ce que fait l'interface est préparé avant : deux remplacements de
     // graphe et des changements de paramètres attendent dans la file.
+    // Polyphonie : quatre voix.
+    let keyboard = patch.nodes()[5].id;
+    patch.set_param(keyboard, "voices", 2.0).unwrap();
     let filter = patch.nodes()[1].id;
     let lfo = patch.add_node(ModuleKind::Lfo, [0.0, 0.0]);
     patch
