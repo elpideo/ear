@@ -170,6 +170,7 @@ fn read_meters(handle: &EngineHandle, patch: &Patch, editor: &mut PatchEditor) {
         return;
     };
     let meters = handle.meters();
+    editor.set_held_notes(meters.notes());
     let mut levels = std::collections::HashMap::new();
     let mut scopes = std::collections::HashMap::new();
     for node in level.nodes() {

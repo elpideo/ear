@@ -93,6 +93,7 @@ pub fn engine(sample_rate: f32) -> (EngineHandle, Engine) {
         meters,
         held: [0; MAX_HELD_NOTES],
         held_len: 0,
+        down: 0,
         current: None,
         previous: None,
         fading: false,
@@ -193,6 +194,8 @@ pub struct Engine {
     /// En monophonie : notes tenues, de la plus ancienne à la plus récente.
     held: [u8; MAX_HELD_NOTES],
     held_len: usize,
+    /// Touches enfoncées, un bit par note MIDI : pour l'affichage.
+    down: u128,
     current: Option<Box<CompiledGraph>>,
     /// Graphe sortant, pendant un fondu.
     previous: Option<Box<CompiledGraph>>,
@@ -260,6 +263,7 @@ impl Engine {
         if count != self.voice_count {
             self.voice_count = count;
             self.held_len = 0;
+            self.down = 0;
             for voice in &mut self.voices {
                 voice.gate = false;
             }
@@ -297,6 +301,7 @@ impl Engine {
         self.voices = [Voice::default(); MAX_VOICES];
         self.ages = [0; MAX_VOICES];
         self.held_len = 0;
+        self.down = 0;
         if let Some(graph) = &mut self.current {
             graph.reset();
         }
@@ -309,6 +314,7 @@ impl Engine {
     /// longtemps) ou, à défaut, la voix enfoncée depuis le plus longtemps.
     pub fn note_on(&mut self, note: u8) {
         self.clock += 1;
+        self.down |= 1 << (note & 127);
         if self.voice_count == 1 {
             self.release_held(note);
             let overlapping = self.held_len > 0;
@@ -350,6 +356,7 @@ impl Engine {
     /// encore tenues, la plus récente reprend la main sans réattaquer.
     pub fn note_off(&mut self, note: u8) {
         self.clock += 1;
+        self.down &= !(1 << (note & 127));
         if self.voice_count == 1 {
             self.release_held(note);
             match self.held[..self.held_len].last() {
@@ -373,6 +380,7 @@ impl Engine {
     pub fn all_notes_off(&mut self) {
         self.clock += 1;
         self.held_len = 0;
+        self.down = 0;
         for (voice, age) in self.voices.iter_mut().zip(&mut self.ages) {
             if voice.gate {
                 voice.gate = false;
@@ -466,6 +474,7 @@ impl Engine {
 
     /// Calcule au plus [`MAX_BLOCK`] échantillons, fondu compris.
     fn process_chunk(&mut self, left: &mut [f32], right: &mut [f32]) {
+        self.meters.set_notes(self.down);
         let fade_len = self.fade_len();
         let transport = self.transport;
         if transport.playing {
@@ -666,5 +675,26 @@ mod tests {
         handle.all_notes_off().unwrap();
         engine.process(&mut [0.0; 64]);
         assert!(sounding(&engine).is_empty());
+    }
+
+    #[test]
+    fn held_keys_are_published_for_the_on_screen_keyboard() {
+        let (handle, mut engine) = engine(48_000.0);
+        engine.install(compile(&Patch::default_synth()).unwrap());
+        let mut block = [0.0; 64];
+        engine.note_on(60);
+        engine.note_on(67);
+        engine.process(&mut block);
+        assert_eq!(handle.meters().notes(), 1 << 60 | 1 << 67);
+        engine.note_off(60);
+        engine.process(&mut block);
+        assert_eq!(handle.meters().notes(), 1 << 67);
+        // Les notes hautes tiennent dans la seconde moitié du masque.
+        engine.note_on(127);
+        engine.process(&mut block);
+        assert_eq!(handle.meters().notes(), 1 << 67 | 1 << 127);
+        engine.all_notes_off();
+        engine.process(&mut block);
+        assert_eq!(handle.meters().notes(), 0);
     }
 }

@@ -45,10 +45,12 @@ pub(crate) fn note_at(x: f32, y: f32) -> Option<u8> {
     Some(white_note(x as usize))
 }
 
-/// Dessine le clavier. `pressed` est la note à montrer enfoncée. Renvoie la
-/// note sous le pointeur tant que le bouton de la souris est tenu sur le
-/// clavier : glisser d'une touche à l'autre change de note.
-pub(crate) fn keyboard(ui: &mut Ui, scale: f32, pressed: Option<u8>) -> Option<u8> {
+/// Dessine le clavier. `lit` donne les notes à montrer enfoncées, un bit par
+/// note MIDI. Renvoie la note sous le pointeur tant que le bouton de la
+/// souris est tenu sur le clavier : glisser d'une touche à l'autre change de
+/// note.
+pub(crate) fn keyboard(ui: &mut Ui, scale: f32, lit: u128) -> Option<u8> {
+    let is_lit = |note: u8| lit >> note & 1 == 1;
     let key = WHITE_KEY_SIZE * scale;
     let size = vec2(key.x * WHITE_KEYS as f32, key.y);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
@@ -67,7 +69,7 @@ pub(crate) fn keyboard(ui: &mut Ui, scale: f32, pressed: Option<u8>) -> Option<u
         for index in 0..WHITE_KEYS {
             let left = rect.left() + index as f32 * key.x;
             let key_rect = Rect::from_min_size(pos2(left, rect.top()), key);
-            let fill = if pressed == Some(white_note(index)) {
+            let fill = if is_lit(white_note(index)) {
                 accent
             } else {
                 Color32::from_gray(236)
@@ -83,7 +85,7 @@ pub(crate) fn keyboard(ui: &mut Ui, scale: f32, pressed: Option<u8>) -> Option<u
                     rect.top() + BLACK_HEIGHT * key.y,
                 ),
             );
-            let fill = if pressed == Some(white_note(index) + 1) {
+            let fill = if is_lit(white_note(index) + 1) {
                 accent
             } else {
                 Color32::from_gray(24)

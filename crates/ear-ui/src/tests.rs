@@ -58,6 +58,7 @@ fn act(
         status: &mut editor.status,
         removal: &mut removal,
         pressed: &mut editor.pressed,
+        held_notes: editor.held_notes,
         macro_values: editor.macro_values,
         inside: !editor.path.is_empty(),
         open: &mut None,

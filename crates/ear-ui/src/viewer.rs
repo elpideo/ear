@@ -96,6 +96,8 @@ pub(crate) struct Viewer<'a> {
     pub removal: &'a mut Option<SnarlId>,
     /// Touche du clavier à l'écran actuellement enfoncée, et son module.
     pub pressed: &'a mut Option<(NodeId, u8)>,
+    /// Touches que le moteur tient, un bit par note MIDI.
+    pub held_notes: u128,
     /// Position de chaque macro chez l'hôte, si elle est connue : un
     /// potentiomètre piloté par une macro la suit.
     pub macro_values: Option<[f32; MACRO_COUNT]>,
@@ -139,7 +141,10 @@ impl Viewer<'_> {
     /// Dessine le clavier à l'écran du module `id` et joue ses touches.
     fn show_keys(&mut self, id: NodeId, ui: &mut Ui, scale: f32) {
         let held = self.pressed.filter(|&(node, _)| node == id).map(|(_, n)| n);
-        let under_pointer = keyboard(ui, scale, held);
+        // La touche cliquée s'allume tout de suite ; celles du clavier MIDI
+        // suivent ce que le moteur rapporte.
+        let lit = self.held_notes | held.map_or(0, |note| 1 << note);
+        let under_pointer = keyboard(ui, scale, lit);
         if under_pointer == held {
             return;
         }

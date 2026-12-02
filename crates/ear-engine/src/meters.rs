@@ -6,7 +6,7 @@
 //! conséquence pour un affichage.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use ear_patch::{ModuleKind, Patch, PatchError};
 
@@ -25,6 +25,8 @@ pub struct MeterBank {
     scopes: Vec<AtomicU32>,
     /// Prochain point écrit de chaque oscilloscope.
     scope_heads: Vec<AtomicUsize>,
+    /// Touches enfoncées : un bit par note MIDI, en deux moitiés.
+    notes: [AtomicU64; 2],
 }
 
 impl Default for MeterBank {
@@ -34,6 +36,7 @@ impl Default for MeterBank {
             levels: zeros(METER_SLOTS),
             scopes: zeros(SCOPE_SLOTS * SCOPE_POINTS),
             scope_heads: (0..SCOPE_SLOTS).map(|_| AtomicUsize::new(0)).collect(),
+            notes: [AtomicU64::new(0), AtomicU64::new(0)],
         }
     }
 }
@@ -74,6 +77,19 @@ impl MeterBank {
                 f32::from_bits(cell.load(Ordering::Relaxed))
             })
             .collect()
+    }
+
+    pub(crate) fn set_notes(&self, notes: u128) {
+        self.notes[0].store(notes as u64, Ordering::Relaxed);
+        self.notes[1].store((notes >> 64) as u64, Ordering::Relaxed);
+    }
+
+    /// Touches enfoncées, clavier MIDI et clavier à l'écran confondus : le
+    /// bit `n` est à 1 si la note MIDI `n` est tenue.
+    pub fn notes(&self) -> u128 {
+        let low = u128::from(self.notes[0].load(Ordering::Relaxed));
+        let high = u128::from(self.notes[1].load(Ordering::Relaxed));
+        low | high << 64
     }
 
     /// Remet tout à zéro.

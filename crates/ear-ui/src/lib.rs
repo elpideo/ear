@@ -62,6 +62,8 @@ pub struct PatchEditor {
     status: Option<String>,
     /// Touche du clavier à l'écran actuellement enfoncée, et son module.
     pressed: Option<(NodeId, u8)>,
+    /// Touches que le moteur tient, un bit par note MIDI.
+    held_notes: u128,
     /// Position de chaque macro chez l'hôte, si elle est connue.
     macro_values: Option<[f32; MACRO_COUNT]>,
     /// Niveau de chaque sortie du niveau affiché : (module, rang de sortie).
@@ -103,8 +105,15 @@ impl PatchEditor {
             preset_name: String::new(),
             status: None,
             pressed: None,
+            held_notes: 0,
             macro_values: None,
         }
+    }
+
+    /// Donne les touches que le moteur tient (clavier MIDI compris), un bit
+    /// par note MIDI : le clavier à l'écran les montre enfoncées.
+    pub fn set_held_notes(&mut self, notes: u128) {
+        self.held_notes = notes;
     }
 
     /// Relâche toutes les notes : celle du clavier à l'écran, et celles que
@@ -463,6 +472,7 @@ impl PatchEditor {
                 status: &mut self.status,
                 removal: &mut removal,
                 pressed: &mut self.pressed,
+                held_notes: self.held_notes,
                 macro_values: self.macro_values.filter(|_| !inside),
                 inside,
                 open: &mut open,
