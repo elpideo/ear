@@ -107,3 +107,21 @@ Un graphe entier par voix aurait dupliqué les effets et les sources libres
 multipliée. En monophonie, la dernière note a la priorité, avec un mode
 legato ; en polyphonie, une note prend la voix relâchée depuis le plus
 longtemps, ou à défaut la plus ancienne.
+
+## Stéréo
+
+**Décision : des câbles mono, la stéréo par paires de câbles.**
+
+Un câble transporte toujours un seul signal, comme sur un synthétiseur
+modulaire. La stéréo apparaît là où elle a un sens : la sortie générale a une
+entrée gauche et une entrée droite, et les modules qui élargissent le son
+(panoramique, réverbe, chorus) ont une sortie par canal.
+
+Sans câble sur son entrée droite, la sortie générale envoie l'entrée gauche
+des deux côtés : un patch mono reste centré, et les patchs existants sonnent
+comme avant. De même, la sortie gauche d'un module stéréo garde l'identifiant
+`out` et se câble seule comme une sortie mono.
+
+Faire de chaque câble une paire de canaux aurait doublé le calcul de tout le
+graphe, modulations comprises, pour des signaux identiques des deux côtés
+dans la plupart des patchs.

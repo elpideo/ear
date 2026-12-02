@@ -417,40 +417,80 @@ impl Engine {
         }
     }
 
-    /// Calcule `out.len()` échantillons (mono).
+    /// Calcule `out.len()` échantillons en mono : la moyenne des deux
+    /// canaux. Un patch sans module stéréo donne le même signal des deux
+    /// côtés, donc exactement ce signal.
     pub fn process(&mut self, out: &mut [f32]) {
         self.drain_messages();
-        let fade_len = self.fade_len();
-        let beats_per_sample = self.transport.tempo / 60.0 / f64::from(self.sample_rate);
         for chunk in out.chunks_mut(MAX_BLOCK) {
-            let transport = self.transport;
-            if transport.playing {
-                self.transport.beats += beats_per_sample * chunk.len() as f64;
+            let mut right = [0.0; MAX_BLOCK];
+            let right = &mut right[..chunk.len()];
+            self.process_chunk(chunk, right);
+            for (left, &right) in chunk.iter_mut().zip(right.iter()) {
+                *left = (*left + right) * 0.5;
             }
-            match &mut self.current {
-                Some(graph) => {
-                    let meters = Some(&*self.meters);
-                    graph.process_block(self.sample_rate, &self.voices, &transport, meters, chunk);
-                }
-                None => chunk.fill(0.0),
+        }
+    }
+
+    /// Calcule un bloc stéréo ; `left` et `right` ont la même longueur.
+    pub fn process_stereo(&mut self, left: &mut [f32], right: &mut [f32]) {
+        debug_assert_eq!(left.len(), right.len());
+        self.drain_messages();
+        for (left, right) in left.chunks_mut(MAX_BLOCK).zip(right.chunks_mut(MAX_BLOCK)) {
+            self.process_chunk(left, right);
+        }
+    }
+
+    /// Calcule au plus [`MAX_BLOCK`] échantillons, fondu compris.
+    fn process_chunk(&mut self, left: &mut [f32], right: &mut [f32]) {
+        let fade_len = self.fade_len();
+        let transport = self.transport;
+        if transport.playing {
+            let beats_per_sample = transport.tempo / 60.0 / f64::from(self.sample_rate);
+            self.transport.beats += beats_per_sample * left.len() as f64;
+        }
+        match &mut self.current {
+            Some(graph) => {
+                let meters = Some(&*self.meters);
+                graph.process_block(
+                    self.sample_rate,
+                    &self.voices,
+                    &transport,
+                    meters,
+                    left,
+                    right,
+                );
             }
-            if !self.fading {
-                continue;
+            None => {
+                left.fill(0.0);
+                right.fill(0.0);
             }
-            let mut outgoing = [0.0; MAX_BLOCK];
-            if let Some(previous) = &mut self.previous {
-                let outgoing = &mut outgoing[..chunk.len()];
-                // Seul le graphe entrant publie ses mesures.
-                previous.process_block(self.sample_rate, &self.voices, &transport, None, outgoing);
-            }
-            for (sample, &old) in chunk.iter_mut().zip(&outgoing) {
-                let mix = (self.fade_pos as f32 / fade_len as f32).min(1.0);
-                *sample = old + (*sample - old) * mix;
-                self.fade_pos += 1;
-            }
-            if self.fade_pos >= fade_len {
-                self.finish_fade();
-            }
+        }
+        if !self.fading {
+            return;
+        }
+        let mut old_left = [0.0; MAX_BLOCK];
+        let mut old_right = [0.0; MAX_BLOCK];
+        let (old_left, old_right) = (&mut old_left[..left.len()], &mut old_right[..left.len()]);
+        if let Some(previous) = &mut self.previous {
+            // Seul le graphe entrant publie ses mesures.
+            previous.process_block(
+                self.sample_rate,
+                &self.voices,
+                &transport,
+                None,
+                old_left,
+                old_right,
+            );
+        }
+        for i in 0..left.len() {
+            let mix = (self.fade_pos as f32 / fade_len as f32).min(1.0);
+            left[i] = old_left[i] + (left[i] - old_left[i]) * mix;
+            right[i] = old_right[i] + (right[i] - old_right[i]) * mix;
+            self.fade_pos += 1;
+        }
+        if self.fade_pos >= fade_len {
+            self.finish_fade();
         }
     }
 }

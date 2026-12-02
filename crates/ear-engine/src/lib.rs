@@ -24,5 +24,7 @@ pub use engine::{Engine, EngineError, EngineHandle, Transport, engine};
 pub use flatten::{FlatId, flat_id, flat_id_at};
 pub use graph::{CompiledGraph, compile, compile_with};
 pub use meters::{METER_SLOTS, MeterBank, MeterLayout, SCOPE_POINTS, SCOPE_SLOTS, meter_layout};
-pub use render::{NoteEvent, RenderError, render, render_to_wav, render_with, write_wav};
+pub use render::{
+    NoteEvent, RenderError, render, render_stereo, render_to_wav, render_with, write_wav,
+};
 pub use samples::{SampleCache, SampleData, load_wav};

@@ -32,8 +32,9 @@ struct GraphNode {
     first_meter: usize,
     /// Nombre de sorties du module.
     outputs: usize,
-    /// Nombre de tampons par voix : un par sortie, et un pour un module
-    /// sans sortie (il y écrit ce qu'il envoie au mix final).
+    /// Nombre de tampons par voix : un par sortie. Un module sans sortie en
+    /// a un quand même, et la sortie générale deux (gauche et droite, qu'elle
+    /// envoie au mix final).
     buffer_count: usize,
 }
 
@@ -131,7 +132,10 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
             && per_voice(node.kind)
             && (node.kind == ModuleKind::Keyboard || fed_by_voices);
         let node_voices = if polyphonic { voices } else { 1 };
-        let buffer_count = node.kind.outputs().len().max(1);
+        let buffer_count = match node.kind {
+            ModuleKind::Output => 2,
+            kind => kind.outputs().len().max(1),
+        };
         if node.kind == ModuleKind::Output {
             outputs.push(buffer_total);
         }
@@ -277,17 +281,19 @@ impl CompiledGraph {
     }
 
     /// Calcule au plus [`MAX_BLOCK`] échantillons : la somme des modules de
-    /// sortie est écrite dans `out`. `voices` contient au moins
-    /// [`CompiledGraph::voices`] voix.
+    /// sortie est écrite dans `left` et `right`, de même longueur. `voices`
+    /// contient au moins [`CompiledGraph::voices`] voix.
     pub(crate) fn process_block(
         &mut self,
         sample_rate: f32,
         voices: &[Voice],
         transport: &Transport,
         meters: Option<&MeterBank>,
-        out: &mut [f32],
+        left: &mut [f32],
+        right: &mut [f32],
     ) {
-        let len = out.len();
+        let len = left.len();
+        debug_assert_eq!(len, right.len());
         debug_assert!(len <= MAX_BLOCK);
         for node in &mut self.nodes {
             // L'ordre topologique garantit que les sources précèdent le nœud.
@@ -327,9 +333,13 @@ impl CompiledGraph {
         if let Some(meters) = meters {
             self.measure(meters, len);
         }
-        out.fill(0.0);
+        left.fill(0.0);
+        right.fill(0.0);
         for &index in &self.outputs {
-            for (out, &x) in out.iter_mut().zip(&self.buffers[index]) {
+            for (out, &x) in left.iter_mut().zip(&self.buffers[index]) {
+                *out += x;
+            }
+            for (out, &x) in right.iter_mut().zip(&self.buffers[index + 1]) {
                 *out += x;
             }
         }

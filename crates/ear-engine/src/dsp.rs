@@ -476,6 +476,8 @@ pub(crate) enum Processor {
     Vca(Smoothed),
     /// Sortie : volume lissé.
     Output(Smoothed),
+    /// Panoramique : position lissée, de -1 (gauche) à 1 (droite).
+    Pan(Smoothed),
     Noise(Noise),
     Sampler(Sampler),
     Delay(Delay),
@@ -552,6 +554,7 @@ impl Processor {
             }),
             ModuleKind::Vca => Processor::Vca(Smoothed::new(1.0)),
             ModuleKind::Output => Processor::Output(Smoothed::new(0.5)),
+            ModuleKind::Pan => Processor::Pan(Smoothed::new(0.0)),
             ModuleKind::Sequencer => Processor::Sequencer(Sequencer {
                 steps_per_beat: 4.0,
                 length: SEQUENCER_STEPS,
@@ -637,6 +640,7 @@ impl Processor {
             (Processor::Lfo(l), 2) => l.depth.set(value),
             (Processor::Vca(gain), 0) => gain.set(value),
             (Processor::Output(volume), 0) => volume.set(value),
+            (Processor::Pan(position), 0) => position.set(value),
             _ => {}
         }
     }
@@ -655,7 +659,7 @@ impl Processor {
             | Processor::Scope(_)
             | Processor::Envelope(_) => {}
             Processor::Lfo(l) => f(&mut l.depth),
-            Processor::Vca(s) | Processor::Output(s) => f(s),
+            Processor::Vca(s) | Processor::Output(s) | Processor::Pan(s) => f(s),
             _ => {}
         }
         with_module!(self, module => module.smoothed(f), _ => {});
@@ -704,7 +708,8 @@ impl Processor {
                 new.depth.adopt(&old.depth);
             }
             (Processor::Vca(new), Processor::Vca(old))
-            | (Processor::Output(new), Processor::Output(old)) => new.adopt(old),
+            | (Processor::Output(new), Processor::Output(old))
+            | (Processor::Pan(new), Processor::Pan(old)) => new.adopt(old),
             (Processor::Noise(new), Processor::Noise(old)) => new.adopt(old),
             (Processor::Sampler(new), Processor::Sampler(old)) => new.adopt(old),
             (Processor::Delay(new), Processor::Delay(old)) => new.adopt(old),
@@ -773,6 +778,43 @@ impl Processor {
             }
             return;
         }
+        // Modules à deux canaux : gauche et droite.
+        if matches!(
+            self,
+            Processor::Output(_) | Processor::Pan(_) | Processor::Reverb(_)
+        ) && let [left, right, ..] = outputs
+        {
+            let (left, right) = (&mut left[..len], &mut right[..len]);
+            match self {
+                Processor::Output(volume) => {
+                    // Sans câble à droite, la gauche alimente les deux canaux.
+                    let source = if connected[1] { &inputs[1] } else { &inputs[0] };
+                    for (i, (left, right)) in left.iter_mut().zip(right.iter_mut()).enumerate() {
+                        let volume = volume.next();
+                        *left = inputs[0][i] * volume;
+                        *right = source[i] * volume;
+                    }
+                }
+                Processor::Pan(position) => {
+                    for (i, (left, right)) in left.iter_mut().zip(right.iter_mut()).enumerate() {
+                        // Puissance constante : au centre, chaque canal est à -3 dB.
+                        let modulation = if connected[1] { inputs[1][i] } else { 0.0 };
+                        let position = (position.next() + modulation).clamp(-1.0, 1.0);
+                        let angle = (position + 1.0) * PI / 4.0;
+                        *left = inputs[0][i] * angle.cos();
+                        *right = inputs[0][i] * angle.sin();
+                    }
+                }
+                other => {
+                    with_module!(
+                        other,
+                        module => module.process_stereo(ctx, inputs, connected, left, right),
+                        _ => {}
+                    );
+                }
+            }
+            return;
+        }
         let Some(out) = outputs.first_mut() else {
             return;
         };
@@ -801,12 +843,7 @@ impl Processor {
                     *out = inputs[0][i] * gain.next() * level;
                 }
             }
-            Processor::Output(volume) => {
-                for (out, &x) in out.iter_mut().zip(&inputs[0]) {
-                    *out = x * volume.next();
-                }
-            }
-            // Traités plus haut par `with_module!`.
+            // Traités plus haut : `with_module!` et modules à deux canaux.
             _ => {}
         }
     }

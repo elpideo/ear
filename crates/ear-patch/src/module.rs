@@ -182,6 +182,8 @@ pub enum ModuleKind {
     Reverb,
     Distortion,
     Mixer,
+    /// Place un signal entre la gauche et la droite.
+    Pan,
     /// Opérations entre deux signaux, avec gain et décalage.
     Math,
     /// Séquenceur à pas, calé sur le tempo de l'hôte.
@@ -218,7 +220,20 @@ const FILTER_INPUTS: &[Port] = &[
     port("cutoff", "Coupure", Control),
 ];
 const VCA_INPUTS: &[Port] = &[port("in", "Entrée", Audio), port("cv", "Niveau", Control)];
-const OUTPUT_INPUTS: &[Port] = &[port("in", "Entrée", Audio)];
+const AUDIO_INPUT: &[Port] = &[port("in", "Entrée", Audio)];
+/// Entrées de la sortie générale. Sans câble à droite, l'entrée gauche
+/// alimente les deux canaux : un patch mono reste centré.
+const OUTPUT_INPUTS: &[Port] = &[port("in", "Gauche", Audio), port("right", "Droite", Audio)];
+/// Sorties d'un module stéréo. La première garde l'identifiant `out` : seule,
+/// elle se câble comme une sortie mono.
+const STEREO_OUTPUTS: &[Port] = &[port("out", "Gauche", Audio), port("right", "Droite", Audio)];
+const PAN_INPUTS: &[Port] = &[
+    port("in", "Entrée", Audio),
+    port("pan", "Position", Control),
+];
+const PAN_PARAMS: &[Param] = &[Param::continuous(
+    "pan", "Position", -1.0, 1.0, 0.0, "", Linear,
+)];
 const AUDIO_OUTPUT: &[Port] = &[port("out", "Sortie", Audio)];
 const CONTROL_OUTPUT: &[Port] = &[port("out", "Sortie", Control)];
 
@@ -389,7 +404,7 @@ const SCOPE_PARAMS: &[Param] = &[Param::choice(
 
 impl ModuleKind {
     /// Tous les modules, dans l'ordre du menu d'ajout.
-    pub const ALL: [ModuleKind; 17] = [
+    pub const ALL: [ModuleKind; 18] = [
         ModuleKind::Keyboard,
         ModuleKind::Sequencer,
         ModuleKind::PianoRoll,
@@ -401,6 +416,7 @@ impl ModuleKind {
         ModuleKind::Lfo,
         ModuleKind::Vca,
         ModuleKind::Mixer,
+        ModuleKind::Pan,
         ModuleKind::Math,
         ModuleKind::Distortion,
         ModuleKind::Delay,
@@ -410,7 +426,7 @@ impl ModuleKind {
     ];
 
     /// Tous les types de module, y compris ceux des sous-patchs.
-    pub const EVERY: [ModuleKind; 20] = [
+    pub const EVERY: [ModuleKind; 21] = [
         ModuleKind::Keyboard,
         ModuleKind::Sequencer,
         ModuleKind::PianoRoll,
@@ -422,6 +438,7 @@ impl ModuleKind {
         ModuleKind::Lfo,
         ModuleKind::Vca,
         ModuleKind::Mixer,
+        ModuleKind::Pan,
         ModuleKind::Math,
         ModuleKind::Distortion,
         ModuleKind::Delay,
@@ -449,6 +466,7 @@ impl ModuleKind {
             ModuleKind::Reverb => "reverb",
             ModuleKind::Distortion => "distortion",
             ModuleKind::Mixer => "mixer",
+            ModuleKind::Pan => "pan",
             ModuleKind::Math => "math",
             ModuleKind::Sequencer => "sequencer",
             ModuleKind::PianoRoll => "piano_roll",
@@ -480,6 +498,7 @@ impl ModuleKind {
             ModuleKind::Reverb => "Réverbe",
             ModuleKind::Distortion => "Distorsion",
             ModuleKind::Mixer => "Mixeur",
+            ModuleKind::Pan => "Panoramique",
             ModuleKind::Math => "Maths",
             ModuleKind::Sequencer => "Séquenceur",
             ModuleKind::PianoRoll => "Piano roll",
@@ -503,8 +522,9 @@ impl ModuleKind {
             ModuleKind::SubPatch | ModuleKind::SubOutput => BOUNDARY_INPUTS,
             ModuleKind::Scope => SCOPE_INPUTS,
             ModuleKind::Sampler => SAMPLER_INPUTS,
-            ModuleKind::Delay | ModuleKind::Reverb | ModuleKind::Distortion => OUTPUT_INPUTS,
+            ModuleKind::Delay | ModuleKind::Reverb | ModuleKind::Distortion => AUDIO_INPUT,
             ModuleKind::Mixer => MIXER_INPUTS,
+            ModuleKind::Pan => PAN_INPUTS,
             ModuleKind::Math => MATH_INPUTS,
             ModuleKind::Envelope => ENVELOPE_INPUTS,
             ModuleKind::Vca => VCA_INPUTS,
@@ -523,10 +543,10 @@ impl ModuleKind {
             | ModuleKind::Noise
             | ModuleKind::Sampler
             | ModuleKind::Delay
-            | ModuleKind::Reverb
             | ModuleKind::Distortion
             | ModuleKind::Mixer
             | ModuleKind::Math => AUDIO_OUTPUT,
+            ModuleKind::Reverb | ModuleKind::Pan => STEREO_OUTPUTS,
             ModuleKind::Envelope | ModuleKind::Lfo => CONTROL_OUTPUT,
             ModuleKind::Output | ModuleKind::SubOutput | ModuleKind::Scope => &[],
             ModuleKind::SubPatch | ModuleKind::SubInput => BOUNDARY_OUTPUTS,
@@ -548,6 +568,7 @@ impl ModuleKind {
             ModuleKind::Reverb => REVERB_PARAMS,
             ModuleKind::Distortion => DISTORTION_PARAMS,
             ModuleKind::Mixer => MIXER_PARAMS,
+            ModuleKind::Pan => PAN_PARAMS,
             ModuleKind::Math => MATH_PARAMS,
             ModuleKind::Sequencer => SEQUENCER_PARAMS,
             ModuleKind::PianoRoll => PIANO_ROLL_PARAMS,

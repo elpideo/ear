@@ -55,6 +55,23 @@ pub fn render_with(
     events: &[NoteEvent],
     transport: Transport,
 ) -> Result<Vec<f32>, PatchError> {
+    let [left, right] = render_stereo(patch, sample_rate, duration, events, transport)?;
+    // Même moyenne que `Engine::process` : un patch mono est rendu tel quel.
+    Ok(left
+        .iter()
+        .zip(&right)
+        .map(|(l, r)| (l + r) * 0.5)
+        .collect())
+}
+
+/// Comme [`render_with`], en gardant les deux canaux : gauche, puis droite.
+pub fn render_stereo(
+    patch: &Patch,
+    sample_rate: u32,
+    duration: f64,
+    events: &[NoteEvent],
+    transport: Transport,
+) -> Result<[Vec<f32>; 2], PatchError> {
     let (_handle, mut engine) = engine(sample_rate as f32);
     engine.install(compile(patch)?);
     engine.set_transport(transport);
@@ -62,13 +79,14 @@ pub fn render_with(
     let mut events = events.to_vec();
     events.sort_by(|a, b| a.time.total_cmp(&b.time));
 
-    let mut samples = vec![0.0; (duration * f64::from(sample_rate)).round() as usize];
-    let total = samples.len();
+    let total = (duration * f64::from(sample_rate)).round() as usize;
+    let mut left = vec![0.0; total];
+    let mut right = vec![0.0; total];
     let mut position = 0;
     for event in events {
         let at = ((event.time * f64::from(sample_rate)).round() as usize).min(total);
         if at > position {
-            engine.process(&mut samples[position..at]);
+            engine.process_stereo(&mut left[position..at], &mut right[position..at]);
             position = at;
         }
         if event.on {
@@ -77,8 +95,8 @@ pub fn render_with(
             engine.note_off(event.note);
         }
     }
-    engine.process(&mut samples[position..]);
-    Ok(samples)
+    engine.process_stereo(&mut left[position..], &mut right[position..]);
+    Ok([left, right])
 }
 
 /// Écrit des échantillons mono dans un fichier WAV 32 bits flottant.

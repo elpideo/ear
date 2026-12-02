@@ -477,7 +477,8 @@ impl Parser {
     }
 
     /// `source.sortie -> cible.entrée`. Le port peut être omis quand le
-    /// module n'en a qu'un.
+    /// module n'en a qu'un, ou une paire gauche / droite : c'est alors la
+    /// gauche.
     fn cable(&mut self, patch: &mut Patch, names: &Names) -> Result<()> {
         let (from, from_port, line) = self.endpoint(names)?;
         if self.peek() != Some(&Token::Arrow) {
@@ -488,6 +489,7 @@ impl Parser {
 
         let only = |ports: &'static [crate::Port], side: &str| match ports {
             [port] => Ok(port.id.to_owned()),
+            [left, right] if right.id == "right" => Ok(left.id.to_owned()),
             _ => error(
                 line,
                 format!(

@@ -383,3 +383,91 @@ fn a_patch_written_as_a_script_sounds_the_same() {
         render(&grouped, SR, 1.0, &events).unwrap()
     );
 }
+
+/// Oscillateur → `module` → sortie, avec les câbles `cables` (sortie du
+/// module, entrée de la sortie générale).
+fn stereo_patch(module: ModuleKind, cables: &[(&str, &str)]) -> (Patch, ear_patch::NodeId) {
+    let mut patch = Patch::new();
+    let osc = patch.add_node(ModuleKind::Oscillator, [0.0, 0.0]);
+    let node = patch.add_node(module, [0.0, 0.0]);
+    let out = patch.add_node(ModuleKind::Output, [0.0, 0.0]);
+    patch
+        .connect(PortRef::new(osc, "out"), PortRef::new(node, "in"))
+        .unwrap();
+    for &(from, to) in cables {
+        patch
+            .connect(PortRef::new(node, from), PortRef::new(out, to))
+            .unwrap();
+    }
+    (patch, node)
+}
+
+fn stereo(patch: &Patch) -> [Vec<f32>; 2] {
+    ear_engine::render_stereo(patch, SR, 0.5, &[], Transport::default()).unwrap()
+}
+
+#[test]
+fn a_mono_patch_is_identical_on_both_channels() {
+    let events = reference_events();
+    let [left, right] = ear_engine::render_stereo(
+        &Patch::default_synth(),
+        SR,
+        1.0,
+        &events,
+        Transport::default(),
+    )
+    .unwrap();
+    assert!(peak(&left) > 0.1);
+    assert_eq!(left, right);
+    // Le rendu mono est alors ce même signal.
+    assert_eq!(
+        render(&Patch::default_synth(), SR, 1.0, &events).unwrap(),
+        left
+    );
+}
+
+#[test]
+fn pan_places_the_signal_between_left_and_right() {
+    let cables = [("out", "in"), ("right", "right")];
+    let (mut patch, pan) = stereo_patch(ModuleKind::Pan, &cables);
+
+    let [left, right] = stereo(&patch);
+    assert!((peak(&left) - peak(&right)).abs() < 1e-6, "centré");
+    let centre = peak(&left);
+
+    patch.set_param(pan, "pan", -1.0).unwrap();
+    let [left, right] = stereo(&patch);
+    assert!(peak(&left) > centre, "à gauche, la gauche monte");
+    assert!(peak(&right) < 1e-4, "à gauche, la droite se tait");
+
+    patch.set_param(pan, "pan", 1.0).unwrap();
+    let [left, right] = stereo(&patch);
+    assert!(peak(&left) < 1e-4);
+    assert!(peak(&right) > centre);
+}
+
+#[test]
+fn only_the_right_input_of_the_output_can_differ_from_the_left() {
+    // Seule la sortie droite du panoramique est câblée, sur l'entrée droite.
+    let (mut patch, pan) = stereo_patch(ModuleKind::Pan, &[("right", "right")]);
+    patch.set_param(pan, "pan", 1.0).unwrap();
+    let [left, right] = stereo(&patch);
+    assert_eq!(peak(&left), 0.0);
+    assert!(peak(&right) > 0.1);
+}
+
+#[test]
+fn reverb_tails_differ_between_channels() {
+    let cables = [("out", "in"), ("right", "right")];
+    let (mut patch, reverb) = stereo_patch(ModuleKind::Reverb, &cables);
+    patch.set_param(reverb, "mix", 1.0).unwrap();
+    let [left, right] = stereo(&patch);
+    assert!(peak(&left) > 0.01 && peak(&right) > 0.01);
+    assert!(left != right, "les deux canaux sont décorrélés");
+    assert!(left.iter().chain(&right).all(|x| x.is_finite()));
+
+    // Câblée par sa seule sortie gauche, la réverbe reste mono.
+    let (patch, _) = stereo_patch(ModuleKind::Reverb, &[("out", "in")]);
+    let [left, right] = stereo(&patch);
+    assert_eq!(left, right);
+}

@@ -65,7 +65,9 @@ macro 1 = filtre.cutoff
 
 - Un module s'écrit `nom = type(réglage=valeur, …)`. Les réglages omis
   gardent leur valeur par défaut ; une position `@ x, y` est facultative.
-- Un câble s'écrit `source.sortie -> cible.entrée`.
+- Un câble s'écrit `source.sortie -> cible.entrée`. Le port peut être omis
+  quand le module n'en a qu'un, ou une paire gauche / droite (c'est alors la
+  gauche).
 - Un sous-patch s'écrit `nom = sub_patch "Titre" { … }`, avec `sub_input()`
   et `sub_output()` pour ses frontières.
 - Les erreurs sont signalées avec leur numéro de ligne, et un script fautif
@@ -73,7 +75,7 @@ macro 1 = filtre.cutoff
 
 Les types de module sont ceux du format de fichier : `keyboard`,
 `sequencer`, `piano_roll`, `oscillator`, `noise`, `sampler`, `filter`,
-`envelope`, `lfo`, `vca`, `mixer`, `math`, `distortion`, `delay`, `reverb`,
+`envelope`, `lfo`, `vca`, `mixer`, `pan`, `math`, `distortion`, `delay`, `reverb`,
 `scope`, `output`.
 
 ## Développement

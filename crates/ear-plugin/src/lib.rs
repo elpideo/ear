@@ -26,8 +26,6 @@ pub struct Ear {
     engine: Engine,
     /// Télécommande du moteur, partagée avec l'éditeur.
     handle: Arc<Mutex<EngineHandle>>,
-    /// Tampon mono, dimensionné à l'initialisation.
-    mono: Vec<f32>,
     /// Dernière position de chaque macro transmise au moteur.
     sent_macros: [f32; MACRO_COUNT],
 }
@@ -78,7 +76,6 @@ impl Default for Ear {
             params: Arc::new(EarParams::default()),
             engine,
             handle: Arc::new(Mutex::new(handle)),
-            mono: Vec::new(),
             sent_macros: [f32::NAN; MACRO_COUNT],
         }
     }
@@ -195,18 +192,19 @@ enum Note {
     Off(u8),
 }
 
-/// Calcule un bloc en appliquant chaque événement à l'échantillon près.
-/// `events` doit être trié par position.
+/// Calcule un bloc stéréo en appliquant chaque événement à l'échantillon
+/// près. `events` doit être trié par position.
 fn render_block(
     engine: &mut Engine,
-    out: &mut [f32],
+    left: &mut [f32],
+    right: &mut [f32],
     events: impl IntoIterator<Item = (usize, Note)>,
 ) {
     let mut position = 0;
     for (at, note) in events {
-        let at = at.min(out.len());
+        let at = at.min(left.len());
         if at > position {
-            engine.process(&mut out[position..at]);
+            engine.process_stereo(&mut left[position..at], &mut right[position..at]);
             position = at;
         }
         match note {
@@ -214,7 +212,7 @@ fn render_block(
             Note::Off(note) => engine.note_off(note),
         }
     }
-    engine.process(&mut out[position..]);
+    engine.process_stereo(&mut left[position..], &mut right[position..]);
 }
 
 impl Plugin for Ear {
@@ -289,8 +287,6 @@ impl Plugin for Ear {
         // Appelé hors du traitement audio, y compris après que l'hôte a
         // restauré l'état : c'est ici que le patch sauvegardé est compilé.
         self.engine.set_sample_rate(buffer_config.sample_rate);
-        self.mono
-            .resize(buffer_config.max_buffer_size as usize, 0.0);
         let patch = self.params.patch.lock().clone();
         match compile(&patch) {
             Ok(graph) => {
@@ -325,8 +321,6 @@ impl Plugin for Ear {
                 self.engine.set_macro(index, position);
             }
         }
-        let samples = buffer.samples().min(self.mono.len());
-        let mono = &mut self.mono[..samples];
         let events = std::iter::from_fn(|| context.next_event()).filter_map(|event| {
             let at = event.timing() as usize;
             match event {
@@ -335,9 +329,8 @@ impl Plugin for Ear {
                 _ => None,
             }
         });
-        render_block(&mut self.engine, mono, events);
-        for channel in buffer.as_slice() {
-            channel[..samples].copy_from_slice(mono);
+        if let [left, right, ..] = buffer.as_slice() {
+            render_block(&mut self.engine, left, right, events);
         }
         ProcessStatus::KeepAlive
     }
@@ -530,15 +523,23 @@ mod tests {
         engine.install(compile(&patch).unwrap());
 
         let mut block = [0.0f32; 512];
-        render_block(&mut engine, &mut block, [(100, Note::On(60))]);
+        let mut right = [0.0f32; 512];
+        render_block(&mut engine, &mut block, &mut right, [(100, Note::On(60))]);
         assert!(block[..100].iter().all(|&x| x == 0.0));
         assert!(block[101..200].iter().any(|&x| x != 0.0));
 
         // Un événement hors du bloc est quand même appliqué.
-        render_block(&mut engine, &mut block, [(9_999, Note::Off(60))]);
+        render_block(
+            &mut engine,
+            &mut block,
+            &mut right,
+            [(9_999, Note::Off(60))],
+        );
         for _ in 0..200 {
-            render_block(&mut engine, &mut block, []);
+            render_block(&mut engine, &mut block, &mut right, []);
         }
         assert!(block.iter().all(|&x| x == 0.0));
+        // Patch mono : la droite répète la gauche.
+        assert_eq!(block, right);
     }
 }

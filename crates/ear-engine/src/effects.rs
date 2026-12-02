@@ -29,6 +29,19 @@ pub(crate) trait Module {
         connected: [bool; MAX_INPUTS],
         out: &mut [f32],
     );
+    /// Pour un module à deux sorties : calcule la gauche et la droite. Par
+    /// défaut, la droite répète la gauche.
+    fn process_stereo(
+        &mut self,
+        ctx: &Context,
+        inputs: &[[f32; MAX_BLOCK]; MAX_INPUTS],
+        connected: [bool; MAX_INPUTS],
+        left: &mut [f32],
+        right: &mut [f32],
+    ) {
+        self.process(ctx, inputs, connected, left);
+        right.copy_from_slice(left);
+    }
 }
 
 /// Bruit blanc.
@@ -416,14 +429,49 @@ impl Line {
     }
 }
 
-/// Réverbe de type Freeverb (peignes amortis en parallèle, puis passe-tout).
+/// Peignes et passe-tout d'un canal de la réverbe.
+#[derive(Clone, Debug)]
+struct Tank {
+    combs: [Line; 8],
+    allpasses: [Line; 4],
+}
+
+impl Tank {
+    /// `spread` allonge toutes les lignes : deux canaux de longueurs
+    /// différentes donnent deux queues décorrélées.
+    fn new(spread: usize) -> Self {
+        Self {
+            combs: [1116, 1188, 1277, 1356, 1422, 1491, 1557, 1617].map(|t| Line::new(t + spread)),
+            allpasses: [556, 441, 341, 225].map(|t| Line::new(t + spread)),
+        }
+    }
+
+    fn lines(&mut self) -> impl Iterator<Item = &mut Line> {
+        self.combs.iter_mut().chain(&mut self.allpasses)
+    }
+
+    #[inline]
+    fn process(&mut self, input: f32, feedback: f32, damping: f32) -> f32 {
+        let mut wet = 0.0;
+        for comb in &mut self.combs {
+            wet += comb.comb(input, feedback, damping);
+        }
+        for allpass in &mut self.allpasses {
+            wet = allpass.allpass(wet);
+        }
+        wet
+    }
+}
+
+/// Réverbe de type Freeverb (peignes amortis en parallèle, puis passe-tout),
+/// à deux canaux décorrélés.
 #[derive(Clone, Debug)]
 pub(crate) struct Reverb {
     size: Smoothed,
     damping: Smoothed,
     mix: Smoothed,
-    combs: [Line; 8],
-    allpasses: [Line; 4],
+    left: Tank,
+    right: Tank,
 }
 
 impl Reverb {
@@ -432,13 +480,16 @@ impl Reverb {
             size: Smoothed::new(0.5),
             damping: Smoothed::new(0.5),
             mix: Smoothed::new(0.3),
-            combs: [1116, 1188, 1277, 1356, 1422, 1491, 1557, 1617].map(Line::new),
-            allpasses: [556, 441, 341, 225].map(Line::new),
+            left: Tank::new(0),
+            right: Tank::new(Self::STEREO_SPREAD),
         }
     }
 
+    /// Écart de longueur entre les lignes des deux canaux, à 44,1 kHz.
+    const STEREO_SPREAD: usize = 23;
+
     fn lines(&mut self) -> impl Iterator<Item = &mut Line> {
-        self.combs.iter_mut().chain(&mut self.allpasses)
+        self.left.lines().chain(self.right.lines())
     }
 }
 
@@ -463,7 +514,9 @@ impl Module for Reverb {
     }
 
     fn adopt(&mut self, old: &Self) {
-        let old_lines = old.combs.iter().chain(&old.allpasses);
+        let old_lines = [&old.left, &old.right]
+            .into_iter()
+            .flat_map(|tank| tank.combs.iter().chain(&tank.allpasses));
         for (new, old) in self.lines().zip(old_lines) {
             new.adopt(old);
         }
@@ -478,24 +531,32 @@ impl Module for Reverb {
 
     fn process(
         &mut self,
+        ctx: &Context,
+        inputs: &[[f32; MAX_BLOCK]; MAX_INPUTS],
+        connected: [bool; MAX_INPUTS],
+        out: &mut [f32],
+    ) {
+        let mut right = [0.0; MAX_BLOCK];
+        let right = &mut right[..out.len()];
+        self.process_stereo(ctx, inputs, connected, out, right);
+    }
+
+    fn process_stereo(
+        &mut self,
         _ctx: &Context,
         inputs: &[[f32; MAX_BLOCK]; MAX_INPUTS],
         _connected: [bool; MAX_INPUTS],
-        out: &mut [f32],
+        left: &mut [f32],
+        right: &mut [f32],
     ) {
-        for (out, &x) in out.iter_mut().zip(&inputs[0]) {
+        for ((left, right), &x) in left.iter_mut().zip(right.iter_mut()).zip(&inputs[0]) {
             let feedback = 0.7 + 0.28 * self.size.next();
             let damping = 0.4 * self.damping.next();
             let input = x * 0.015;
-            let mut wet = 0.0;
-            for comb in &mut self.combs {
-                wet += comb.comb(input, feedback, damping);
-            }
-            for allpass in &mut self.allpasses {
-                wet = allpass.allpass(wet);
-            }
             let mix = self.mix.next();
-            *out = x * (1.0 - mix) + wet * 3.0 * mix;
+            let dry = x * (1.0 - mix);
+            *left = dry + self.left.process(input, feedback, damping) * 3.0 * mix;
+            *right = dry + self.right.process(input, feedback, damping) * 3.0 * mix;
         }
     }
 }
