@@ -178,6 +178,11 @@ pub enum ModuleKind {
     Noise,
     /// Lecteur d'échantillon (fichier WAV), déclenché par un gate.
     Sampler,
+    /// Oscillateur dont le timbre se déplace entre plusieurs formes d'onde.
+    Wavetable,
+    Chorus,
+    Phaser,
+    Compressor,
     Delay,
     Reverb,
     Distortion,
@@ -214,7 +219,16 @@ const KEYBOARD_OUTPUTS: &[Port] = &[
     port("gate", "Gate", Control),
 ];
 const ENVELOPE_INPUTS: &[Port] = &[port("gate", "Gate", Control)];
-const OSCILLATOR_INPUTS: &[Port] = &[port("pitch", "Hauteur", Control)];
+/// L'entrée « FM » module la phase : on y branche un autre oscillateur.
+const OSCILLATOR_INPUTS: &[Port] = &[port("pitch", "Hauteur", Control), port("fm", "FM", Control)];
+const WAVETABLE_INPUTS: &[Port] = &[
+    port("pitch", "Hauteur", Control),
+    port("position", "Position", Control),
+];
+const COMPRESSOR_INPUTS: &[Port] = &[
+    port("in", "Entrée", Audio),
+    port("sidechain", "Détection", Audio),
+];
 const FILTER_INPUTS: &[Port] = &[
     port("in", "Entrée", Audio),
     port("cutoff", "Coupure", Control),
@@ -257,6 +271,34 @@ const OSCILLATOR_PARAMS: &[Param] = &[
     Param::choice("waveform", "Forme", WAVEFORMS, 1),
     Param::continuous("tune", "Accord", -36.0, 36.0, 0.0, "dt", Linear),
     Param::continuous("fine", "Fin", -100.0, 100.0, 0.0, "ct", Linear),
+    Param::continuous("fm", "Indice FM", 0.0, 12.0, 0.0, "", Linear),
+];
+/// Tables de l'oscillateur à table d'ondes, dans l'ordre des valeurs du
+/// paramètre `table`.
+pub const WAVETABLES: &[&str] = &["Analogique", "Harmoniques", "Formants", "Numérique"];
+const WAVETABLE_PARAMS: &[Param] = &[
+    Param::choice("table", "Table", WAVETABLES, 0),
+    Param::continuous("position", "Position", 0.0, 1.0, 0.0, "", Linear),
+    Param::continuous("tune", "Accord", -36.0, 36.0, 0.0, "dt", Linear),
+    Param::continuous("fine", "Fin", -100.0, 100.0, 0.0, "ct", Linear),
+];
+const CHORUS_PARAMS: &[Param] = &[
+    Param::continuous("rate", "Vitesse", 0.05, 5.0, 0.8, "Hz", Logarithmic),
+    Param::continuous("depth", "Profondeur", 0.0, 1.0, 0.5, "", Linear),
+    Param::continuous("mix", "Dosage", 0.0, 1.0, 0.5, "", Linear),
+];
+const PHASER_PARAMS: &[Param] = &[
+    Param::continuous("rate", "Vitesse", 0.02, 5.0, 0.4, "Hz", Logarithmic),
+    Param::continuous("depth", "Profondeur", 0.0, 1.0, 0.7, "", Linear),
+    Param::continuous("feedback", "Résonance", 0.0, 0.9, 0.5, "", Linear),
+    Param::continuous("mix", "Dosage", 0.0, 1.0, 0.5, "", Linear),
+];
+const COMPRESSOR_PARAMS: &[Param] = &[
+    Param::continuous("threshold", "Seuil", -48.0, 0.0, -18.0, "dB", Linear),
+    Param::continuous("ratio", "Taux", 1.0, 20.0, 4.0, "", Logarithmic),
+    Param::continuous("attack", "Attaque", 0.001, 0.2, 0.01, "s", Logarithmic),
+    Param::continuous("release", "Relâche", 0.01, 2.0, 0.2, "s", Logarithmic),
+    Param::continuous("makeup", "Gain", 0.0, 24.0, 0.0, "dB", Linear),
 ];
 const FILTER_PARAMS: &[Param] = &[
     Param::continuous(
@@ -404,11 +446,12 @@ const SCOPE_PARAMS: &[Param] = &[Param::choice(
 
 impl ModuleKind {
     /// Tous les modules, dans l'ordre du menu d'ajout.
-    pub const ALL: [ModuleKind; 18] = [
+    pub const ALL: [ModuleKind; 22] = [
         ModuleKind::Keyboard,
         ModuleKind::Sequencer,
         ModuleKind::PianoRoll,
         ModuleKind::Oscillator,
+        ModuleKind::Wavetable,
         ModuleKind::Noise,
         ModuleKind::Sampler,
         ModuleKind::Filter,
@@ -419,6 +462,9 @@ impl ModuleKind {
         ModuleKind::Pan,
         ModuleKind::Math,
         ModuleKind::Distortion,
+        ModuleKind::Compressor,
+        ModuleKind::Chorus,
+        ModuleKind::Phaser,
         ModuleKind::Delay,
         ModuleKind::Reverb,
         ModuleKind::Scope,
@@ -426,11 +472,12 @@ impl ModuleKind {
     ];
 
     /// Tous les types de module, y compris ceux des sous-patchs.
-    pub const EVERY: [ModuleKind; 21] = [
+    pub const EVERY: [ModuleKind; 25] = [
         ModuleKind::Keyboard,
         ModuleKind::Sequencer,
         ModuleKind::PianoRoll,
         ModuleKind::Oscillator,
+        ModuleKind::Wavetable,
         ModuleKind::Noise,
         ModuleKind::Sampler,
         ModuleKind::Filter,
@@ -441,6 +488,9 @@ impl ModuleKind {
         ModuleKind::Pan,
         ModuleKind::Math,
         ModuleKind::Distortion,
+        ModuleKind::Compressor,
+        ModuleKind::Chorus,
+        ModuleKind::Phaser,
         ModuleKind::Delay,
         ModuleKind::Reverb,
         ModuleKind::Scope,
@@ -462,6 +512,10 @@ impl ModuleKind {
             ModuleKind::Output => "output",
             ModuleKind::Noise => "noise",
             ModuleKind::Sampler => "sampler",
+            ModuleKind::Wavetable => "wavetable",
+            ModuleKind::Chorus => "chorus",
+            ModuleKind::Phaser => "phaser",
+            ModuleKind::Compressor => "compressor",
             ModuleKind::Delay => "delay",
             ModuleKind::Reverb => "reverb",
             ModuleKind::Distortion => "distortion",
@@ -494,6 +548,10 @@ impl ModuleKind {
             ModuleKind::Output => "Sortie",
             ModuleKind::Noise => "Bruit",
             ModuleKind::Sampler => "Échantillonneur",
+            ModuleKind::Wavetable => "Table d'ondes",
+            ModuleKind::Chorus => "Chorus",
+            ModuleKind::Phaser => "Phaser",
+            ModuleKind::Compressor => "Compresseur",
             ModuleKind::Delay => "Délai",
             ModuleKind::Reverb => "Réverbe",
             ModuleKind::Distortion => "Distorsion",
@@ -522,7 +580,13 @@ impl ModuleKind {
             ModuleKind::SubPatch | ModuleKind::SubOutput => BOUNDARY_INPUTS,
             ModuleKind::Scope => SCOPE_INPUTS,
             ModuleKind::Sampler => SAMPLER_INPUTS,
-            ModuleKind::Delay | ModuleKind::Reverb | ModuleKind::Distortion => AUDIO_INPUT,
+            ModuleKind::Delay
+            | ModuleKind::Reverb
+            | ModuleKind::Distortion
+            | ModuleKind::Chorus
+            | ModuleKind::Phaser => AUDIO_INPUT,
+            ModuleKind::Wavetable => WAVETABLE_INPUTS,
+            ModuleKind::Compressor => COMPRESSOR_INPUTS,
             ModuleKind::Mixer => MIXER_INPUTS,
             ModuleKind::Pan => PAN_INPUTS,
             ModuleKind::Math => MATH_INPUTS,
@@ -543,10 +607,13 @@ impl ModuleKind {
             | ModuleKind::Noise
             | ModuleKind::Sampler
             | ModuleKind::Delay
+            | ModuleKind::Wavetable
+            | ModuleKind::Phaser
+            | ModuleKind::Compressor
             | ModuleKind::Distortion
             | ModuleKind::Mixer
             | ModuleKind::Math => AUDIO_OUTPUT,
-            ModuleKind::Reverb | ModuleKind::Pan => STEREO_OUTPUTS,
+            ModuleKind::Reverb | ModuleKind::Pan | ModuleKind::Chorus => STEREO_OUTPUTS,
             ModuleKind::Envelope | ModuleKind::Lfo => CONTROL_OUTPUT,
             ModuleKind::Output | ModuleKind::SubOutput | ModuleKind::Scope => &[],
             ModuleKind::SubPatch | ModuleKind::SubInput => BOUNDARY_OUTPUTS,
@@ -564,6 +631,10 @@ impl ModuleKind {
             ModuleKind::Output => OUTPUT_PARAMS,
             ModuleKind::Noise => NOISE_PARAMS,
             ModuleKind::Sampler => SAMPLER_PARAMS,
+            ModuleKind::Wavetable => WAVETABLE_PARAMS,
+            ModuleKind::Chorus => CHORUS_PARAMS,
+            ModuleKind::Phaser => PHASER_PARAMS,
+            ModuleKind::Compressor => COMPRESSOR_PARAMS,
             ModuleKind::Delay => DELAY_PARAMS,
             ModuleKind::Reverb => REVERB_PARAMS,
             ModuleKind::Distortion => DISTORTION_PARAMS,

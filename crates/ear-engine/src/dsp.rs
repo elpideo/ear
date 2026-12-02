@@ -14,6 +14,7 @@ use ear_patch::{
 use crate::effects::{Delay, Distortion, Math, Mixer, Module, Noise, Reverb, SampleData, Sampler};
 use crate::engine::Transport;
 use crate::meters::MeterBank;
+use crate::modules::{Chorus, Compressor, Phaser, Wavetable};
 
 /// Taille maximale d'un bloc traité d'un seul tenant.
 pub const MAX_BLOCK: usize = 64;
@@ -140,7 +141,7 @@ fn poly_blep(phase: f32, dt: f32) -> f32 {
 }
 
 #[inline]
-fn midi_to_hz(note: f32) -> f32 {
+pub(crate) fn midi_to_hz(note: f32) -> f32 {
     440.0 * ((note - 69.0) / 12.0).exp2()
 }
 
@@ -150,6 +151,9 @@ pub(crate) struct Oscillator {
     tune: f32,
     fine: f32,
     detune: Smoothed,
+    /// Indice de modulation de phase : amplitude, en radians, de ce que
+    /// l'entrée « FM » ajoute à la phase.
+    fm: Smoothed,
     phase: f32,
 }
 
@@ -158,12 +162,15 @@ impl Oscillator {
         self.detune.set(self.tune + self.fine / 100.0);
     }
 
-    fn process(&mut self, ctx: &Context, pitch: &[f32], out: &mut [f32]) {
+    fn process(&mut self, ctx: &Context, pitch: &[f32], fm: &[f32], out: &mut [f32]) {
         let max_hz = ctx.sample_rate * 0.45;
-        for (out, &pitch) in out.iter_mut().zip(pitch) {
+        for ((out, &pitch), &fm) in out.iter_mut().zip(pitch).zip(fm) {
             let note = REFERENCE_NOTE + self.detune.next() + 12.0 * pitch;
             let dt = midi_to_hz(note).clamp(0.0, max_hz) / ctx.sample_rate;
-            let phase = self.phase;
+            // Modulation de phase : le modulateur décale la lecture de la
+            // forme d'onde, sans toucher à la phase qui avance.
+            let offset = self.fm.next() * fm / TAU;
+            let phase = (self.phase + offset).rem_euclid(1.0);
             *out = match self.waveform {
                 Waveform::Sine => (TAU * phase).sin(),
                 Waveform::Saw => 2.0 * phase - 1.0 - poly_blep(phase, dt),
@@ -173,7 +180,7 @@ impl Oscillator {
                 }
                 Waveform::Triangle => 1.0 - 4.0 * (phase - 0.5).abs(),
             };
-            self.phase = (phase + dt).fract();
+            self.phase = (self.phase + dt).fract();
         }
     }
 }
@@ -486,6 +493,10 @@ pub(crate) enum Processor {
     Distortion(Distortion),
     Mixer(Mixer),
     Math(Math),
+    Chorus(Chorus),
+    Phaser(Phaser),
+    Compressor(Compressor),
+    Wavetable(Wavetable),
 }
 
 /// Applique la même expression à celui des modules de [`crate::effects`]
@@ -500,6 +511,10 @@ macro_rules! with_module {
             Processor::Distortion($module) => $action,
             Processor::Mixer($module) => $action,
             Processor::Math($module) => $action,
+            Processor::Chorus($module) => $action,
+            Processor::Phaser($module) => $action,
+            Processor::Compressor($module) => $action,
+            Processor::Wavetable($module) => $action,
             $other => $fallback,
         }
     };
@@ -528,6 +543,7 @@ impl Processor {
                 tune: 0.0,
                 fine: 0.0,
                 detune: Smoothed::new(0.0),
+                fm: Smoothed::new(0.0),
                 phase: 0.0,
             }),
             ModuleKind::Filter => Processor::Filter(Filter {
@@ -581,6 +597,10 @@ impl Processor {
             ModuleKind::Distortion => Processor::Distortion(Distortion::new()),
             ModuleKind::Mixer => Processor::Mixer(Mixer::new()),
             ModuleKind::Math => Processor::Math(Math::new()),
+            ModuleKind::Chorus => Processor::Chorus(Chorus::new()),
+            ModuleKind::Phaser => Processor::Phaser(Phaser::new()),
+            ModuleKind::Compressor => Processor::Compressor(Compressor::new()),
+            ModuleKind::Wavetable => Processor::Wavetable(Wavetable::new()),
         };
         for (index, value) in params.enumerate() {
             processor.set_param(index, value);
@@ -628,6 +648,7 @@ impl Processor {
                 o.fine = value;
                 o.update_detune();
             }
+            (Processor::Oscillator(o), 3) => o.fm.set(value),
             (Processor::Filter(f), 0) => f.cutoff.set(value),
             (Processor::Filter(f), 1) => f.resonance.set(value),
             (Processor::Filter(f), 2) => f.mod_amount = value,
@@ -648,7 +669,10 @@ impl Processor {
     /// Présente chaque paramètre lissé du module.
     fn for_each_smoothed(&mut self, f: &mut dyn FnMut(&mut Smoothed)) {
         match self {
-            Processor::Oscillator(o) => f(&mut o.detune),
+            Processor::Oscillator(o) => {
+                f(&mut o.detune);
+                f(&mut o.fm);
+            }
             Processor::Filter(filter) => {
                 f(&mut filter.cutoff);
                 f(&mut filter.resonance);
@@ -683,6 +707,7 @@ impl Processor {
             (Processor::Oscillator(new), Processor::Oscillator(old)) => {
                 new.phase = old.phase;
                 new.detune.adopt(&old.detune);
+                new.fm.adopt(&old.fm);
             }
             (Processor::Filter(new), Processor::Filter(old)) => {
                 new.ic1 = old.ic1;
@@ -717,6 +742,10 @@ impl Processor {
             (Processor::Distortion(new), Processor::Distortion(old)) => new.adopt(old),
             (Processor::Mixer(new), Processor::Mixer(old)) => new.adopt(old),
             (Processor::Math(new), Processor::Math(old)) => new.adopt(old),
+            (Processor::Chorus(new), Processor::Chorus(old)) => new.adopt(old),
+            (Processor::Phaser(new), Processor::Phaser(old)) => new.adopt(old),
+            (Processor::Compressor(new), Processor::Compressor(old)) => new.adopt(old),
+            (Processor::Wavetable(new), Processor::Wavetable(old)) => new.adopt(old),
             _ => {}
         }
     }
@@ -781,7 +810,7 @@ impl Processor {
         // Modules à deux canaux : gauche et droite.
         if matches!(
             self,
-            Processor::Output(_) | Processor::Pan(_) | Processor::Reverb(_)
+            Processor::Output(_) | Processor::Pan(_) | Processor::Reverb(_) | Processor::Chorus(_)
         ) && let [left, right, ..] = outputs
         {
             let (left, right) = (&mut left[..len], &mut right[..len]);
@@ -830,7 +859,7 @@ impl Processor {
                 out.fill(0.0);
                 scope.process(ctx, &inputs[0][..len]);
             }
-            Processor::Oscillator(o) => o.process(ctx, &inputs[0], out),
+            Processor::Oscillator(o) => o.process(ctx, &inputs[0], &inputs[1], out),
             Processor::Filter(f) => {
                 let modulation = connected[1].then_some(&inputs[1][..]);
                 f.process(ctx, &inputs[0], modulation, out);
@@ -1115,6 +1144,23 @@ mod tests {
         let mut osc = make(ModuleKind::Oscillator, &[("waveform", 0.0), ("tune", 9.0)]);
         let out = run(&mut osc, -1.0, None, SR as usize);
         assert!((rising_crossings(&out) as i32 - 220).abs() <= 1);
+    }
+
+    #[test]
+    fn oscillator_fm_input_shifts_the_phase_by_its_index() {
+        let quarter_turn = std::f32::consts::FRAC_PI_2;
+        // Indice nul : l'entrée FM est sans effet.
+        let mut osc = make(ModuleKind::Oscillator, &[("waveform", 0.0)]);
+        let plain = run(&mut osc, 0.0, Some(quarter_turn), 256);
+        assert_eq!(plain[0], 0.0);
+
+        // Indice 1 : un modulateur constant de π/2 avance le sinus d'un
+        // quart de tour, sans changer sa fréquence.
+        let mut osc = make(ModuleKind::Oscillator, &[("waveform", 0.0), ("fm", 1.0)]);
+        let shifted = run(&mut osc, 0.0, Some(quarter_turn), SR as usize);
+        assert!((shifted[0] - 1.0).abs() < 1e-5);
+        assert!((rising_crossings(&shifted) as i32 - 262).abs() <= 1);
+        assert!(shifted.iter().all(|x| x.is_finite() && x.abs() <= 1.0001));
     }
 
     fn rms(signal: &[f32]) -> f32 {

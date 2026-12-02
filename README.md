@@ -74,9 +74,9 @@ macro 1 = filtre.cutoff
   ne modifie pas le patch.
 
 Les types de module sont ceux du format de fichier : `keyboard`,
-`sequencer`, `piano_roll`, `oscillator`, `noise`, `sampler`, `filter`,
-`envelope`, `lfo`, `vca`, `mixer`, `pan`, `math`, `distortion`, `delay`, `reverb`,
-`scope`, `output`.
+`sequencer`, `piano_roll`, `oscillator`, `wavetable`, `noise`, `sampler`,
+`filter`, `envelope`, `lfo`, `vca`, `mixer`, `pan`, `math`, `distortion`,
+`compressor`, `chorus`, `phaser`, `delay`, `reverb`, `scope`, `output`.
 
 ## Développement
 

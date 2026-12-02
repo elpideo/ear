@@ -69,7 +69,12 @@ const PEAK_DECAY: f32 = 0.97;
 fn per_voice(kind: ModuleKind) -> bool {
     !matches!(
         kind,
-        ModuleKind::Output | ModuleKind::Delay | ModuleKind::Reverb | ModuleKind::Scope
+        ModuleKind::Output
+            | ModuleKind::Delay
+            | ModuleKind::Reverb
+            | ModuleKind::Chorus
+            | ModuleKind::Compressor
+            | ModuleKind::Scope
     )
 }
 

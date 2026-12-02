@@ -10,7 +10,7 @@ use crate::dsp::{Context, MAX_BLOCK, MAX_INPUTS, Smoothed};
 
 /// Fréquence d'échantillonnage maximale pour laquelle les mémoires des
 /// effets sont dimensionnées.
-const MAX_SAMPLE_RATE: f32 = 192_000.0;
+pub(crate) const MAX_SAMPLE_RATE: f32 = 192_000.0;
 
 /// Comportement commun des modules de ce fichier.
 pub(crate) trait Module {

@@ -16,6 +16,7 @@ mod engine;
 mod flatten;
 mod graph;
 mod meters;
+mod modules;
 mod render;
 mod samples;
 
