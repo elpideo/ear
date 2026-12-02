@@ -7,8 +7,9 @@
 use std::f32::consts::{PI, TAU};
 
 use ear_patch::{
-    ClipNote, KEYBOARD_OCTAVE_CENTER, ModuleKind, PIANO_ROLL_BARS, SCOPE_DECIMATIONS,
-    SEQUENCER_FIRST_STEP_PARAM, SEQUENCER_RATES, SEQUENCER_STEPS,
+    ClipNote, KEYBOARD_OCTAVE_CENTER, KEYBOARD_VOICES, ModuleKind, PIANO_ROLL_BARS,
+    SCOPE_DECIMATIONS, SEQUENCER_CHORDS, SEQUENCER_FIRST_STEP_PARAM, SEQUENCER_RATES,
+    SEQUENCER_STEPS,
 };
 
 use crate::effects::{Delay, Distortion, Math, Mixer, Module, Noise, Reverb, SampleData, Sampler};
@@ -369,6 +370,9 @@ pub(crate) struct Sequencer {
     /// Hauteur de chaque pas, en demi-tons.
     pitches: [f32; SEQUENCER_STEPS],
     active: [bool; SEQUENCER_STEPS],
+    /// Intervalles de l'accord, en demi-tons ; cette voix en joue un.
+    chord: &'static [f32],
+    voice: usize,
 }
 
 impl Sequencer {
@@ -380,20 +384,26 @@ impl Sequencer {
             let position = beats * self.steps_per_beat;
             let whole = position.floor();
             let step = (whole as i64).rem_euclid(self.length as i64) as usize;
-            let open =
-                transport.playing && self.active[step] && position - whole < self.gate_length;
-            *pitch = self.pitches[step] / 12.0;
+            // Une voix par note de l'accord ; les voix en trop se taisent.
+            let interval = self.chord.get(self.voice).copied();
+            let open = transport.playing
+                && self.active[step]
+                && interval.is_some()
+                && position - whole < self.gate_length;
+            *pitch = (self.pitches[step] + interval.unwrap_or(0.0)) / 12.0;
             *gate = if open { 1.0 } else { 0.0 };
         }
     }
 }
 
 /// Piano roll : joue ses notes en boucle d'après la position de lecture de
-/// l'hôte. Monophonique : si des notes se recouvrent, la dernière commencée
-/// l'emporte.
+/// l'hôte. Chaque voix joue une part des notes, répartie une fois pour
+/// toutes à la compilation : les notes simultanées (accords) vont à des voix
+/// différentes. Sur une même voix, si des notes se recouvrent, la dernière
+/// commencée l'emporte.
 #[derive(Clone, Debug)]
 pub(crate) struct PianoRoll {
-    /// Notes triées par début.
+    /// Notes de cette voix, triées par début.
     notes: Vec<ClipNote>,
     /// Longueur de la boucle, en noires.
     length: f64,
@@ -404,13 +414,37 @@ pub(crate) struct PianoRoll {
 }
 
 impl PianoRoll {
-    pub fn new(notes: &[ClipNote]) -> Self {
+    /// Piano roll de la voix `voice`, parmi `voices` ; `notes` est trié par
+    /// début.
+    pub fn new(notes: &[ClipNote], voice: usize, voices: usize) -> Self {
         Self {
-            notes: notes.to_vec(),
+            notes: Self::share(notes, voices.max(1))
+                .into_iter()
+                .zip(notes)
+                .filter(|&(owner, _)| owner == voice)
+                .map(|(_, &note)| note)
+                .collect(),
             length: 4.0,
             playing: None,
             pitch: 0.0,
         }
+    }
+
+    /// Voix de chaque note : la première voix libre à son début, ou à
+    /// défaut celle dont la note a commencé le plus tôt.
+    fn share(notes: &[ClipNote], voices: usize) -> Vec<usize> {
+        // Pour chaque voix : début et fin de sa dernière note.
+        let mut busy = vec![(f32::NEG_INFINITY, f32::NEG_INFINITY); voices];
+        notes
+            .iter()
+            .map(|note| {
+                let free = busy.iter().position(|&(_, end)| end <= note.start + 1e-4);
+                let oldest = (0..voices).min_by(|&a, &b| busy[a].0.total_cmp(&busy[b].0));
+                let voice = free.or(oldest).unwrap_or(0);
+                busy[voice] = (note.start, note.start + note.length);
+                voice
+            })
+            .collect()
     }
 
     fn process(&mut self, ctx: &Context, pitch: &mut [f32], gate: &mut [f32]) {
@@ -532,6 +566,11 @@ impl Processor {
         notes: &[ClipNote],
         scope: Option<usize>,
     ) -> Self {
+        let params: Vec<f32> = params.collect();
+        let choice = |id: &str| {
+            let index = kind.param_index(id)?;
+            Some(params.get(index)?.round() as usize)
+        };
         let mut processor = match kind {
             ModuleKind::Keyboard => Processor::Keyboard(Keyboard {
                 octave: 0.0,
@@ -577,8 +616,13 @@ impl Processor {
                 gate_length: 0.5,
                 pitches: [0.0; SEQUENCER_STEPS],
                 active: [true; SEQUENCER_STEPS],
+                chord: SEQUENCER_CHORDS[0],
+                voice,
             }),
-            ModuleKind::PianoRoll => Processor::PianoRoll(PianoRoll::new(notes)),
+            ModuleKind::PianoRoll => {
+                let voices = choice("voices").and_then(|c| KEYBOARD_VOICES.get(c).copied());
+                Processor::PianoRoll(PianoRoll::new(notes, voice, voices.unwrap_or(1)))
+            }
             ModuleKind::Scope => Processor::Scope(Scope {
                 slot: scope,
                 decimation: 4,
@@ -602,7 +646,7 @@ impl Processor {
             ModuleKind::Compressor => Processor::Compressor(Compressor::new()),
             ModuleKind::Wavetable => Processor::Wavetable(Wavetable::new()),
         };
-        for (index, value) in params.enumerate() {
+        for (index, value) in params.into_iter().enumerate() {
             processor.set_param(index, value);
         }
         processor.snap();
@@ -624,6 +668,10 @@ impl Processor {
                 _ if step < SEQUENCER_STEPS => sequencer.pitches[step] = value,
                 _ if step < 2 * SEQUENCER_STEPS => {
                     sequencer.active[step - SEQUENCER_STEPS] = value >= 0.5;
+                }
+                _ if step == 2 * SEQUENCER_STEPS => {
+                    let chord = SEQUENCER_CHORDS.get(value.round() as usize);
+                    sequencer.chord = chord.copied().unwrap_or(SEQUENCER_CHORDS[0]);
                 }
                 _ => {}
             }
@@ -1050,6 +1098,87 @@ mod tests {
         };
         let [_, gate] = run_sequencer(&mut sequencer, playing, 256);
         assert!(gate.iter().all(|&g| g == 1.0));
+    }
+
+    #[test]
+    fn piano_roll_gives_each_note_of_a_chord_its_own_voice() {
+        let note = |start, length, note| ClipNote {
+            start,
+            length,
+            note,
+        };
+        // Un accord de trois notes, puis une note seule.
+        let notes = [
+            note(0.0, 1.0, 60),
+            note(0.0, 1.0, 64),
+            note(0.0, 1.0, 67),
+            note(2.0, 1.0, 72),
+        ];
+        let playing = Transport {
+            playing: true,
+            tempo: 120.0,
+            beats: 0.0,
+        };
+        // Paramètres : une mesure, puis le nombre de voix (2 → quatre voix).
+        let voice = |voice: usize, voices: f32| {
+            let params = [0.0, voices].into_iter();
+            let mut roll = Processor::new(ModuleKind::PianoRoll, params, voice, None, &notes, None);
+            roll.prepare(SR);
+            run_sequencer(&mut roll, playing, 96_000)
+        };
+        let at_chord = 100;
+        let at_single = 2 * 24_000 + 100;
+        for (index, semitones) in [0.0, 4.0, 7.0].into_iter().enumerate() {
+            let [pitch, gate] = voice(index, 2.0);
+            assert_eq!((pitch[at_chord], gate[at_chord]), (semitones / 12.0, 1.0));
+        }
+        // La note seule reprend la première voix libre ; la quatrième voix
+        // n'a rien à jouer.
+        let [pitch, gate] = voice(0, 2.0);
+        assert_eq!((pitch[at_single], gate[at_single]), (1.0, 1.0));
+        let [_, gate] = voice(1, 2.0);
+        assert_eq!(gate[at_single], 0.0);
+        let [_, gate] = voice(3, 2.0);
+        assert!(gate.iter().all(|&g| g == 0.0));
+
+        // À une voix, la dernière note de l'accord l'emporte, comme avant.
+        let [pitch, gate] = voice(0, 0.0);
+        assert_eq!((pitch[at_chord], gate[at_chord]), (7.0 / 12.0, 1.0));
+
+        // Deux voix pour trois notes : la troisième reprend la plus ancienne.
+        let [pitch, _] = voice(0, 1.0);
+        assert_eq!(pitch[at_chord], 7.0 / 12.0);
+        let [pitch, _] = voice(1, 1.0);
+        assert_eq!(pitch[at_chord], 4.0 / 12.0);
+    }
+
+    #[test]
+    fn sequencer_chord_spreads_its_notes_over_the_voices() {
+        let playing = Transport {
+            playing: true,
+            tempo: 120.0,
+            beats: 0.0,
+        };
+        let voice = |voice: usize, chord: f32| {
+            let kind = ModuleKind::Sequencer;
+            let params = kind.params().iter().map(|p| match p.id {
+                "chord" => chord,
+                "pitch1" => 2.0,
+                _ => p.default,
+            });
+            let mut sequencer = Processor::new(kind, params, voice, None, &[], None);
+            sequencer.prepare(SR);
+            let [pitch, gate] = run_sequencer(&mut sequencer, playing, MAX_BLOCK);
+            (pitch[0], gate[0])
+        };
+        // Accord mineur sur un ré : ré, fa, la.
+        assert_eq!(voice(0, 4.0), (2.0 / 12.0, 1.0));
+        assert_eq!(voice(1, 4.0), (5.0 / 12.0, 1.0));
+        assert_eq!(voice(2, 4.0), (9.0 / 12.0, 1.0));
+        assert_eq!(voice(3, 4.0).1, 0.0, "pas de quatrième note");
+        // Sans accord, seule la première voix joue.
+        assert_eq!(voice(0, 0.0), (2.0 / 12.0, 1.0));
+        assert_eq!(voice(1, 0.0).1, 0.0);
     }
 
     #[test]

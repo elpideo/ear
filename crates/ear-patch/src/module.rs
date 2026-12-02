@@ -256,8 +256,8 @@ pub const KEYBOARD_OCTAVES: &[&str] = &["-3", "-2", "-1", "0", "+1", "+2", "+3"]
 /// Valeur du paramètre `octave` qui ne décale rien.
 pub const KEYBOARD_OCTAVE_CENTER: f32 = 3.0;
 
-/// Nombres de voix proposés par le clavier, dans l'ordre des valeurs du
-/// paramètre `voices`.
+/// Nombres de voix proposés par le clavier et le piano roll, dans l'ordre
+/// des valeurs du paramètre `voices`.
 pub const KEYBOARD_VOICES: &[usize] = &[1, 2, 4, 6, 8];
 /// Nombre maximal de voix.
 pub const MAX_VOICES: usize = 8;
@@ -407,12 +407,35 @@ const SEQUENCER_PARAMS: &[Param] = &[
     Param::choice("on6", "Pas 6", &["Non", "Oui"], 1),
     Param::choice("on7", "Pas 7", &["Non", "Oui"], 1),
     Param::choice("on8", "Pas 8", &["Non", "Oui"], 1),
+    Param::choice(
+        "chord",
+        "Accord",
+        &["Aucun", "Octave", "Quinte", "Majeur", "Mineur", "Septième"],
+        0,
+    )
+    .structural(),
+];
+/// Accords du séquenceur, dans l'ordre des valeurs du paramètre `chord` :
+/// les intervalles, en demi-tons, joués au-dessus de la note de chaque pas.
+/// Chaque note de l'accord occupe une voix.
+pub const SEQUENCER_CHORDS: &[&[f32]] = &[
+    &[0.0],
+    &[0.0, 12.0],
+    &[0.0, 7.0],
+    &[0.0, 4.0, 7.0],
+    &[0.0, 3.0, 7.0],
+    &[0.0, 4.0, 7.0, 10.0],
 ];
 
 /// Longueurs de boucle du piano roll, en mesures de quatre temps, dans
 /// l'ordre des valeurs du paramètre `bars`.
 pub const PIANO_ROLL_BARS: &[usize] = &[1, 2, 4];
-const PIANO_ROLL_PARAMS: &[Param] = &[Param::choice("bars", "Mesures", &["1", "2", "4"], 0)];
+/// `voices` : nombre de notes que le piano roll peut tenir à la fois, pris
+/// dans [`KEYBOARD_VOICES`].
+const PIANO_ROLL_PARAMS: &[Param] = &[
+    Param::choice("bars", "Mesures", &["1", "2", "4"], 0),
+    Param::choice("voices", "Voix", &["1", "2", "4", "6", "8"], 2).structural(),
+];
 
 /// Nombre d'entrées et de sorties d'un sous-patch.
 pub const BOUNDARY_PORTS: usize = 4;

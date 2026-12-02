@@ -278,6 +278,25 @@ const V1_PATCH: &str = r#"{
 }"#;
 
 #[test]
+fn piano_rolls_saved_before_version_5_keep_a_single_voice() {
+    let saved = |version: u32| {
+        format!(
+            r#"{{"version":{version},"next_id":2,"cables":[],
+            "nodes":[{{"id":1,"kind":"piano_roll","position":[0,0],"params":{{"bars":1}}}}]}}"#
+        )
+    };
+    let old = Patch::from_json(&saved(4)).unwrap();
+    assert_eq!(old.node(NodeId(1)).unwrap().param("voices"), Some(0.0));
+    // Enregistré de nouveau, il est au format courant et garde sa voix.
+    let again = Patch::from_json(&old.to_json()).unwrap();
+    assert_eq!(again, old);
+
+    // Un piano roll récent sans réglage de voix prend la valeur par défaut.
+    let new = Patch::from_json(&saved(FORMAT_VERSION)).unwrap();
+    assert_eq!(new.node(NodeId(1)).unwrap().param("voices"), Some(2.0));
+}
+
+#[test]
 fn version_1_patches_gain_a_keyboard_wired_like_the_implicit_midi() {
     let patch = Patch::from_json(V1_PATCH).unwrap();
     let keyboard = patch

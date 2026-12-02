@@ -471,3 +471,121 @@ fn reverb_tails_differ_between_channels() {
     let [left, right] = stereo(&patch);
     assert_eq!(left, right);
 }
+
+/// Source de notes → oscillateur sinus → VCA piloté par une enveloppe →
+/// sortie. Renvoie le patch et la source.
+fn played_by(source: ModuleKind) -> (Patch, ear_patch::NodeId) {
+    let mut patch = Patch::new();
+    let source = patch.add_node(source, [0.0, 0.0]);
+    let osc = patch.add_node(ModuleKind::Oscillator, [0.0, 0.0]);
+    let env = patch.add_node(ModuleKind::Envelope, [0.0, 0.0]);
+    let vca = patch.add_node(ModuleKind::Vca, [0.0, 0.0]);
+    let out = patch.add_node(ModuleKind::Output, [0.0, 0.0]);
+    patch.set_param(osc, "waveform", 0.0).unwrap();
+    patch.set_param(env, "sustain", 1.0).unwrap();
+    for (from, from_port, to, to_port) in [
+        (source, "pitch", osc, "pitch"),
+        (source, "gate", env, "gate"),
+        (osc, "out", vca, "in"),
+        (env, "out", vca, "cv"),
+        (vca, "out", out, "in"),
+    ] {
+        patch
+            .connect(PortRef::new(from, from_port), PortRef::new(to, to_port))
+            .unwrap();
+    }
+    (patch, source)
+}
+
+/// Niveau efficace d'une seconde de lecture, une fois l'attaque passée.
+fn played_level(patch: &Patch) -> f32 {
+    let playing = Transport {
+        playing: true,
+        tempo: 120.0,
+        beats: 0.0,
+    };
+    let samples = render_with(patch, SR, 1.0, &[], playing).unwrap();
+    let held = seconds(&samples, 0.5, 1.0);
+    (held.iter().map(|x| x * x).sum::<f32>() / held.len() as f32).sqrt()
+}
+
+#[test]
+fn a_piano_roll_plays_chords_without_any_keyboard() {
+    let (mut patch, roll) = played_by(ModuleKind::PianoRoll);
+    let note = |note| ear_patch::ClipNote {
+        start: 0.0,
+        length: 4.0,
+        note,
+    };
+    patch
+        .set_notes(roll, vec![note(60), note(64), note(67)])
+        .unwrap();
+
+    // Quatre voix (valeur par défaut) : les trois notes sonnent ensemble.
+    let chord = played_level(&patch);
+    // Une voix : une seule note. Trois sinus de fréquences différentes
+    // portent trois fois sa puissance.
+    patch.set_param(roll, "voices", 0.0).unwrap();
+    let single = played_level(&patch);
+    assert!(single > 0.1);
+    assert!(
+        (chord / single - 3f32.sqrt()).abs() < 0.1,
+        "{chord} / {single}"
+    );
+}
+
+#[test]
+fn a_sequencer_chord_plays_several_notes_per_step() {
+    let (mut patch, sequencer) = played_by(ModuleKind::Sequencer);
+    // Noires liées : le pas tient toute la mesure d'analyse.
+    patch.set_param(sequencer, "rate", 0.0).unwrap();
+    patch.set_param(sequencer, "gate", 1.0).unwrap();
+    let single = played_level(&patch);
+    assert!(single > 0.1);
+    // Accord majeur : trois notes.
+    patch.set_param(sequencer, "chord", 3.0).unwrap();
+    let chord = played_level(&patch);
+    assert!(
+        (chord / single - 3f32.sqrt()).abs() < 0.15,
+        "{chord} / {single}"
+    );
+}
+
+#[test]
+fn a_mono_keyboard_stays_mono_next_to_a_polyphonic_piano_roll() {
+    // Le clavier (une voix) et le piano roll (quatre voix) pilotent chacun
+    // leur oscillateur : jouer deux touches ne fait sonner que la dernière.
+    let (mut patch, _roll) = played_by(ModuleKind::PianoRoll);
+    let keyboard = patch.add_node(ModuleKind::Keyboard, [0.0, 0.0]);
+    let osc = patch.add_node(ModuleKind::Oscillator, [0.0, 0.0]);
+    let env = patch.add_node(ModuleKind::Envelope, [0.0, 0.0]);
+    let vca = patch.add_node(ModuleKind::Vca, [0.0, 0.0]);
+    let out = patch
+        .nodes()
+        .iter()
+        .find(|n| n.kind == ModuleKind::Output)
+        .unwrap()
+        .id;
+    patch.set_param(osc, "waveform", 0.0).unwrap();
+    patch.set_param(env, "sustain", 1.0).unwrap();
+    for (from, from_port, to, to_port) in [
+        (keyboard, "pitch", osc, "pitch"),
+        (keyboard, "gate", env, "gate"),
+        (osc, "out", vca, "in"),
+        (env, "out", vca, "cv"),
+        (vca, "out", out, "in"),
+    ] {
+        patch
+            .connect(PortRef::new(from, from_port), PortRef::new(to, to_port))
+            .unwrap();
+    }
+    let level = |events: &[NoteEvent]| {
+        let samples = render(&patch, SR, 1.0, events).unwrap();
+        let held = seconds(&samples, 0.5, 1.0);
+        (held.iter().map(|x| x * x).sum::<f32>() / held.len() as f32).sqrt()
+    };
+    let one = level(&[NoteEvent::on(0.0, 60)]);
+    let two = level(&[NoteEvent::on(0.0, 60), NoteEvent::on(0.01, 67)]);
+    assert!(one > 0.1);
+    assert!((two / one - 1.0).abs() < 0.05, "{two} / {one}");
+}

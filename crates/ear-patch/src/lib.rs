@@ -17,7 +17,7 @@ pub use error::PatchError;
 pub use factory::factory_presets;
 pub use module::{
     BOUNDARY_PORTS, KEYBOARD_OCTAVE_CENTER, KEYBOARD_OCTAVES, KEYBOARD_VOICES, MATH_OPERATIONS,
-    MAX_VOICES, ModuleKind, PIANO_ROLL_BARS, Param, Port, SCOPE_DECIMATIONS,
+    MAX_VOICES, ModuleKind, PIANO_ROLL_BARS, Param, Port, SCOPE_DECIMATIONS, SEQUENCER_CHORDS,
     SEQUENCER_FIRST_STEP_PARAM, SEQUENCER_RATES, SEQUENCER_STEPS, Scale, SignalKind, WAVEFORMS,
     WAVETABLES,
 };
@@ -30,7 +30,9 @@ pub use script::{ScriptError, from_script, to_script};
 /// - 2 : les notes passent par un module « Clavier », câblé explicitement.
 /// - 3 : nouveaux modules, polyphonie, fichier d'échantillon, macros.
 /// - 4 : piano roll, sous-patchs, oscilloscope.
-pub const FORMAT_VERSION: u32 = 4;
+/// - 5 : stéréo, piano roll polyphonique, accords du séquenceur, macros dans
+///   les sous-patchs.
+pub const FORMAT_VERSION: u32 = 5;
 
 /// Identifiant stable d'un nœud : jamais réutilisé au sein d'un patch.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -222,6 +224,18 @@ impl RawPatch {
     }
 }
 
+impl RawPatch {
+    /// Avant la version 5, le piano roll ne jouait qu'une note à la fois :
+    /// ceux des anciens patchs restent à une voix.
+    fn migrate_from_v4(&mut self) {
+        for node in &mut self.nodes {
+            if node.kind == ModuleKind::PianoRoll {
+                node.params.entry("voices".to_owned()).or_insert(0.0);
+            }
+        }
+    }
+}
+
 impl TryFrom<RawPatch> for Patch {
     type Error = PatchError;
 
@@ -232,6 +246,9 @@ impl TryFrom<RawPatch> for Patch {
         let mut raw = raw;
         if raw.version == 1 {
             raw.migrate_from_v1();
+        }
+        if raw.version < 5 {
+            raw.migrate_from_v4();
         }
         let mut patch = Patch {
             version: FORMAT_VERSION,

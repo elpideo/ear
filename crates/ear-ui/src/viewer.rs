@@ -551,6 +551,9 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
             if kind == ModuleKind::Sequencer {
                 self.show_params(id, kind, 0..SEQUENCER_FIRST_STEP_PARAM, ui, scale);
                 self.show_steps(id, ui, scale);
+                // Après les pas : l'accord joué sur chacun.
+                let after_steps = SEQUENCER_FIRST_STEP_PARAM + 2 * SEQUENCER_STEPS;
+                self.show_params(id, kind, after_steps..kind.params().len(), ui, scale);
             } else {
                 self.show_params(id, kind, 0..kind.params().len(), ui, scale);
             }

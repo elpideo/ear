@@ -1,6 +1,9 @@
 //! Compilation d'un patch en graphe exécutable.
 
-use ear_patch::{KEYBOARD_VOICES, MACRO_COUNT, ModuleKind, NodeId, Param, Patch, PatchError};
+use ear_patch::{
+    KEYBOARD_VOICES, MACRO_COUNT, ModuleKind, Node, NodeId, Param, Patch, PatchError,
+    SEQUENCER_CHORDS,
+};
 
 use crate::dsp::{Context, MAX_BLOCK, MAX_INPUTS, MAX_OUTPUTS, Processor, Voice};
 use crate::engine::Transport;
@@ -41,10 +44,11 @@ struct GraphNode {
 /// Graphe prêt à être exécuté par le thread audio : nœuds en ordre
 /// topologique et tampons pré-alloués. L'exécution n'alloue jamais.
 ///
-/// Polyphonie : un nœud est polyphonique s'il dépend d'un clavier réglé sur
-/// plusieurs voix. Il a alors un traitement et des tampons par voix. Quand
-/// un nœud polyphonique alimente un nœud monophonique (la sortie, par
-/// exemple), ses voix sont additionnées.
+/// Polyphonie : un nœud est polyphonique s'il dépend d'une source de notes
+/// à plusieurs voix (clavier ou piano roll réglé sur plusieurs voix,
+/// séquenceur qui joue un accord). Il a alors un traitement et des tampons
+/// par voix. Quand un nœud polyphonique alimente un nœud monophonique (la
+/// sortie, par exemple), ses voix sont additionnées.
 pub struct CompiledGraph {
     nodes: Vec<GraphNode>,
     /// Tampons de sortie des nœuds, dans l'ordre des nœuds.
@@ -53,6 +57,9 @@ pub struct CompiledGraph {
     lookup: Vec<(FlatId, usize)>,
     /// Tampons des modules de sortie.
     outputs: Vec<usize>,
+    /// Nombre de voix que les claviers demandent au moteur. Un nœud
+    /// polyphonique peut avoir plus de traitements, si un piano roll ou un
+    /// accord de séquenceur en demande davantage.
     voices: usize,
     legato: bool,
     /// Pour chaque macro : rang du nœud, rang du paramètre, description.
@@ -78,20 +85,44 @@ fn per_voice(kind: ModuleKind) -> bool {
     )
 }
 
-/// Nombre de voix et mode legato demandés par les claviers du patch, sous-patchs
-/// compris.
-fn voice_settings(nodes: &[FlatNode]) -> (usize, bool) {
-    let mut voices = 1;
-    let mut legato = false;
-    for node in nodes.iter().map(|n| n.node) {
-        if node.kind != ModuleKind::Keyboard {
-            continue;
+/// Nombre de voix qu'une source de notes joue à elle seule ; 1 pour les
+/// autres modules.
+fn own_voices(node: &Node) -> usize {
+    let choice = |id: &str| node.param(id).unwrap_or(0.0) as usize;
+    match node.kind {
+        ModuleKind::Keyboard | ModuleKind::PianoRoll => {
+            KEYBOARD_VOICES.get(choice("voices")).copied().unwrap_or(1)
         }
-        let choice = node.param("voices").unwrap_or(0.0) as usize;
-        voices = voices.max(KEYBOARD_VOICES.get(choice).copied().unwrap_or(1));
-        legato |= node.param("legato").unwrap_or(0.0) >= 0.5;
+        ModuleKind::Sequencer => SEQUENCER_CHORDS.get(choice("chord")).map_or(1, |c| c.len()),
+        _ => 1,
     }
-    (voices, legato)
+}
+
+/// Réglages de voix du patch, sous-patchs compris.
+struct VoiceSettings {
+    /// Nombre de traitements d'un nœud polyphonique : le plus grand nombre
+    /// de voix demandé par une source de notes.
+    total: usize,
+    /// Nombre de voix entre lesquelles le moteur répartit les notes jouées
+    /// au clavier.
+    keyboard: usize,
+    legato: bool,
+}
+
+fn voice_settings(nodes: &[FlatNode]) -> VoiceSettings {
+    let mut settings = VoiceSettings {
+        total: 1,
+        keyboard: 1,
+        legato: false,
+    };
+    for node in nodes.iter().map(|n| n.node) {
+        settings.total = settings.total.max(own_voices(node));
+        if node.kind == ModuleKind::Keyboard {
+            settings.keyboard = settings.keyboard.max(own_voices(node));
+            settings.legato |= node.param("legato").unwrap_or(0.0) >= 0.5;
+        }
+    }
+    settings
 }
 
 /// Compile un patch. À appeler hors du thread audio.
@@ -105,7 +136,11 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
     // Les sous-patchs disparaissent ici : il ne reste que des modules
     // ordinaires, dans l'ordre d'évaluation.
     let flat = flatten(patch)?;
-    let (voices, legato) = voice_settings(&flat);
+    let VoiceSettings {
+        total: voices,
+        keyboard: keyboard_voices,
+        legato,
+    } = voice_settings(&flat);
 
     // La polyphonie d'un nœud se déduit de celle de ses sources, déjà
     // connue puisqu'elles le précèdent.
@@ -133,9 +168,8 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
         }
 
         let fed_by_voices = inputs.iter().flatten().any(|s| s.voices > 1);
-        let polyphonic = voices > 1
-            && per_voice(node.kind)
-            && (node.kind == ModuleKind::Keyboard || fed_by_voices);
+        let polyphonic =
+            voices > 1 && per_voice(node.kind) && (own_voices(node) > 1 || fed_by_voices);
         let node_voices = if polyphonic { voices } else { 1 };
         let buffer_count = match node.kind {
             ModuleKind::Output => 2,
@@ -193,7 +227,7 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
         nodes,
         lookup,
         outputs,
-        voices,
+        voices: keyboard_voices,
         legato,
         macros,
         peaks: vec![0.0; meter_total.min(METER_SLOTS)],
@@ -201,7 +235,8 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
 }
 
 impl CompiledGraph {
-    /// Nombre de voix du graphe (1 : monophonique).
+    /// Nombre de voix entre lesquelles répartir les notes jouées au clavier
+    /// (1 : monophonique).
     pub fn voices(&self) -> usize {
         self.voices
     }
@@ -287,7 +322,7 @@ impl CompiledGraph {
 
     /// Calcule au plus [`MAX_BLOCK`] échantillons : la somme des modules de
     /// sortie est écrite dans `left` et `right`, de même longueur. `voices`
-    /// contient au moins [`CompiledGraph::voices`] voix.
+    /// contient [`ear_patch::MAX_VOICES`] voix.
     pub(crate) fn process_block(
         &mut self,
         sample_rate: f32,
