@@ -15,6 +15,7 @@ mod viewer;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
 
 use ear_patch::{MACRO_COUNT, NodeId, Patch};
 use egui::{Key, KeyboardShortcut, Modifiers, Ui};
@@ -76,6 +77,19 @@ pub struct PatchEditor {
     modules: PresetStore,
     /// Fenêtre du mode script, quand elle est ouverte.
     script: Option<ScriptWindow>,
+    /// Boîte de dialogue de choix d'un échantillon, quand elle est ouverte.
+    picking: Option<SamplePick>,
+}
+
+/// Choix d'un fichier en cours : la boîte de dialogue tourne dans son propre
+/// fil, pour ne pas figer l'éditeur ni l'hôte.
+struct SamplePick {
+    /// Sous-patchs traversés pour atteindre l'échantillonneur.
+    path: Vec<NodeId>,
+    node: NodeId,
+    /// Rempli à la fermeture de la boîte de dialogue : le fichier choisi, ou
+    /// `None` si le choix est abandonné.
+    result: Arc<OnceLock<Option<PathBuf>>>,
 }
 
 /// État de la fenêtre du mode script.
@@ -97,6 +111,7 @@ impl PatchEditor {
             levels: HashMap::new(),
             scopes: HashMap::new(),
             script: None,
+            picking: None,
             modules: PresetStore::new(presets_dir.with_file_name("Modules")),
             snarl: build_snarl(patch),
             mirror: patch.clone(),
@@ -114,6 +129,50 @@ impl PatchEditor {
     /// par note MIDI : le clavier à l'écran les montre enfoncées.
     pub fn set_held_notes(&mut self, notes: u128) {
         self.held_notes = notes;
+    }
+
+    /// Ouvre la boîte de dialogue de choix d'un fichier WAV pour
+    /// l'échantillonneur `node` du niveau affiché. Une seule à la fois.
+    fn browse_sample(&mut self, node: NodeId) {
+        if self.picking.is_some() {
+            return;
+        }
+        let result = Arc::new(OnceLock::new());
+        let sender = result.clone();
+        std::thread::spawn(move || {
+            let file = rfd::FileDialog::new()
+                .set_title("Choisir un échantillon")
+                .add_filter("Fichiers WAV", &["wav", "wave"])
+                .pick_file();
+            let _ = sender.set(file);
+        });
+        self.picking = Some(SamplePick {
+            path: self.path.clone(),
+            node,
+            result,
+        });
+    }
+
+    /// Applique le fichier choisi dans la boîte de dialogue, s'il est arrivé.
+    fn receive_sample(&mut self, patch: &mut Patch) -> Vec<Change> {
+        // Tant que la boîte de dialogue est ouverte, rien n'est arrivé.
+        let Some(pick) = self.picking.take_if(|pick| pick.result.get().is_some()) else {
+            return Vec::new();
+        };
+        let Some(Some(file)) = pick.result.get().cloned() else {
+            return Vec::new();
+        };
+        // Le patch a pu changer pendant le choix : le module peut avoir
+        // disparu, et le fichier est alors ignoré.
+        let file = file.to_string_lossy().into_owned();
+        let set = patch
+            .subpatch_mut(&pick.path)
+            .is_some_and(|level| level.set_sample(pick.node, Some(file)).is_ok());
+        if set {
+            vec![Change::Structure]
+        } else {
+            Vec::new()
+        }
     }
 
     /// Applique une modification des macros demandée dans le niveau affiché.
@@ -484,6 +543,7 @@ impl PatchEditor {
         let mut key_released = false;
         let macros = patch.macros().to_vec();
         let mut macro_edit = None;
+        let mut browse = None;
         if let Some(current) = patch.subpatch_mut(&self.path) {
             let mut removal = None;
             let mut viewer = Viewer {
@@ -499,6 +559,7 @@ impl PatchEditor {
                 macro_edit: &mut macro_edit,
                 inside,
                 open: &mut open,
+                browse: &mut browse,
                 modules: &self.modules,
                 levels: &self.levels,
                 scopes: &self.scopes,
@@ -528,6 +589,10 @@ impl PatchEditor {
             changes.push(Change::NoteOff(note));
         }
         changes.extend(self.edit_macros(patch, macro_edit));
+        if let Some(node) = browse {
+            self.browse_sample(node);
+        }
+        changes.extend(self.receive_sample(patch));
         // Un module supprimé ou regroupé dans un sous-patch emporte ses
         // macros : le patch principal, qui les porte, ne l'a pas vu passer.
         if changes.contains(&Change::Structure) {

@@ -12,6 +12,7 @@ publish.workspace = true
 egui.workspace = true
 egui-snarl.workspace = true
 ear-patch.workspace = true
+rfd.workspace = true
 
 [lints]
 workspace = true

@@ -111,6 +111,9 @@ pub(crate) struct Viewer<'a> {
     pub inside: bool,
     /// Sous-patch dans lequel entrer une fois le dessin terminé.
     pub open: &'a mut Option<NodeId>,
+    /// Échantillonneur dont le fichier est à choisir dans une boîte de
+    /// dialogue, une fois le dessin terminé.
+    pub browse: &'a mut Option<NodeId>,
     /// Modules réutilisables enregistrés.
     pub modules: &'a PresetStore,
     /// Niveau de chaque sortie : (module, rang de sortie).
@@ -255,11 +258,19 @@ impl Viewer<'_> {
         let mut text = ui
             .data(|d| d.get_temp::<String>(memory))
             .unwrap_or_else(|| current.clone());
-        let response = ui.add(
-            egui::TextEdit::singleline(&mut text)
-                .hint_text("Chemin d'un fichier WAV")
-                .desired_width(SAMPLE_FIELD_WIDTH * scale),
-        );
+        let response = ui
+            .horizontal(|ui| {
+                let field = ui.add(
+                    egui::TextEdit::singleline(&mut text)
+                        .hint_text("Chemin d'un fichier WAV")
+                        .desired_width(SAMPLE_FIELD_WIDTH * scale * 0.7),
+                );
+                if ui.button("Parcourir…").clicked() {
+                    *self.browse = Some(id);
+                }
+                field
+            })
+            .inner;
         if response.lost_focus() {
             ui.data_mut(|d| d.remove::<String>(memory));
             let path = text.trim();

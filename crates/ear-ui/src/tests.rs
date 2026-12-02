@@ -66,6 +66,7 @@ fn act(
         macro_edit: &mut None,
         inside: !editor.path.is_empty(),
         open: &mut None,
+        browse: &mut None,
         modules: &editor.modules,
         levels: &editor.levels,
         scopes: &editor.scopes,
@@ -491,4 +492,69 @@ fn a_script_replaces_the_patch_and_can_be_undone() {
     });
     assert_eq!(frame(&ctx, &mut editor, &mut patch), []);
     assert_eq!(patch, original);
+}
+
+/// Simule la fermeture de la boîte de dialogue de choix d'un échantillon.
+fn picked(editor: &mut PatchEditor, path: &[NodeId], node: NodeId, file: Option<&str>) {
+    let result = Arc::new(OnceLock::new());
+    result.set(file.map(PathBuf::from)).unwrap();
+    editor.picking = Some(SamplePick {
+        path: path.to_vec(),
+        node,
+        result,
+    });
+}
+
+#[test]
+fn a_file_picked_in_the_dialog_becomes_the_sample() {
+    let mut patch = Patch::new();
+    let sampler = patch.add_node(ModuleKind::Sampler, [0.0, 0.0]);
+    let mut editor = PatchEditor::new(&patch, std::env::temp_dir().join("ear-pick"));
+
+    // Boîte de dialogue encore ouverte : rien ne change, et elle reste
+    // attendue.
+    editor.picking = Some(SamplePick {
+        path: Vec::new(),
+        node: sampler,
+        result: Arc::new(OnceLock::new()),
+    });
+    assert!(editor.receive_sample(&mut patch).is_empty());
+    assert!(editor.picking.is_some());
+
+    picked(&mut editor, &[], sampler, Some("/sons/caisse.wav"));
+    assert_eq!(editor.receive_sample(&mut patch), [Change::Structure]);
+    assert_eq!(
+        patch.node(sampler).unwrap().sample.as_deref(),
+        Some("/sons/caisse.wav")
+    );
+    assert!(editor.picking.is_none());
+
+    // Choix abandonné : le fichier en place est gardé.
+    picked(&mut editor, &[], sampler, None);
+    assert!(editor.receive_sample(&mut patch).is_empty());
+    assert!(patch.node(sampler).unwrap().sample.is_some());
+    assert!(
+        editor.picking.is_none(),
+        "on peut rouvrir la boîte de dialogue"
+    );
+
+    // Module supprimé pendant le choix : le fichier est ignoré.
+    patch.remove_node(sampler).unwrap();
+    picked(&mut editor, &[], sampler, Some("/sons/autre.wav"));
+    assert!(editor.receive_sample(&mut patch).is_empty());
+}
+
+#[test]
+fn a_file_can_be_picked_for_a_sampler_inside_a_subpatch() {
+    let mut patch = Patch::new();
+    let sampler = patch.add_node(ModuleKind::Sampler, [0.0, 0.0]);
+    let group = patch.group(&[sampler]).unwrap();
+    let mut editor = PatchEditor::new(&patch, std::env::temp_dir().join("ear-pick"));
+    picked(&mut editor, &[group], sampler, Some("/sons/caisse.wav"));
+    assert_eq!(editor.receive_sample(&mut patch), [Change::Structure]);
+    let inner = patch.subpatch(&[group]).unwrap();
+    assert_eq!(
+        inner.node(sampler).unwrap().sample.as_deref(),
+        Some("/sons/caisse.wav")
+    );
 }
