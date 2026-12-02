@@ -42,6 +42,8 @@ pub enum Change {
     NoteOn(u8),
     /// Une touche du clavier à l'écran est relâchée.
     NoteOff(u8),
+    /// Toutes les notes doivent être relâchées, clavier MIDI compris.
+    AllNotesOff,
 }
 
 const UNDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Z);
@@ -103,6 +105,13 @@ impl PatchEditor {
             pressed: None,
             macro_values: None,
         }
+    }
+
+    /// Relâche toutes les notes : celle du clavier à l'écran, et celles que
+    /// le moteur tient encore.
+    pub fn all_notes_off(&mut self) -> Vec<Change> {
+        self.pressed = None;
+        vec![Change::AllNotesOff]
     }
 
     /// Donne la position (de 0 à 1) de chaque macro chez l'hôte : les
@@ -343,6 +352,12 @@ impl PatchEditor {
             let redo = ui.add_enabled(self.history.can_redo(), egui::Button::new("Rétablir"));
             if redo.clicked() {
                 changes.extend(self.redo(patch));
+            }
+            let panic = ui
+                .button("Couper les notes")
+                .on_hover_text("Relâche toutes les notes, y compris une note restée bloquée.");
+            if panic.clicked() {
+                changes.extend(self.all_notes_off());
             }
             ui.separator();
 

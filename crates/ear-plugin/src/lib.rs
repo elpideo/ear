@@ -143,6 +143,7 @@ fn forward_changes(
         let _ = match *change {
             Change::NoteOn(note) => handle.note_on(note),
             Change::NoteOff(note) => handle.note_off(note),
+            Change::AllNotesOff => handle.all_notes_off(),
             _ => Ok(()),
         };
     }

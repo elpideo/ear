@@ -47,6 +47,7 @@ enum Message {
     },
     NoteOn(u8),
     NoteOff(u8),
+    AllNotesOff,
 }
 
 /// Erreur renvoyée par [`EngineHandle`].
@@ -149,6 +150,14 @@ impl EngineHandle {
     pub fn note_off(&mut self, note: u8) -> Result<(), EngineError> {
         self.messages
             .push(Message::NoteOff(note))
+            .map_err(|_| EngineError::QueueFull)
+    }
+
+    /// Relâche toutes les notes, d'où qu'elles viennent : c'est le recours
+    /// quand une note reste bloquée (relâchement jamais reçu).
+    pub fn all_notes_off(&mut self) -> Result<(), EngineError> {
+        self.messages
+            .push(Message::AllNotesOff)
             .map_err(|_| EngineError::QueueFull)
     }
 
@@ -359,6 +368,19 @@ impl Engine {
         }
     }
 
+    /// Relâche toutes les notes. Les enveloppes font leur relâche : le son
+    /// s'éteint sans clic.
+    pub fn all_notes_off(&mut self) {
+        self.clock += 1;
+        self.held_len = 0;
+        for (voice, age) in self.voices.iter_mut().zip(&mut self.ages) {
+            if voice.gate {
+                voice.gate = false;
+                *age = self.clock;
+            }
+        }
+    }
+
     fn release_held(&mut self, note: u8) {
         if let Some(index) = self.held[..self.held_len].iter().position(|&n| n == note) {
             self.held.copy_within(index + 1..self.held_len, index);
@@ -398,6 +420,7 @@ impl Engine {
                 }
                 Ok(Message::NoteOn(note)) => self.note_on(note),
                 Ok(Message::NoteOff(note)) => self.note_off(note),
+                Ok(Message::AllNotesOff) => self.all_notes_off(),
                 Err(_) => return,
             }
         }
@@ -606,6 +629,42 @@ mod tests {
         patch.set_param(keyboard, "voices", 0.0).unwrap();
         engine.install(compile(&patch).unwrap());
         assert_eq!(engine.voice_count, 1);
+        assert!(sounding(&engine).is_empty());
+    }
+
+    #[test]
+    fn all_notes_off_releases_a_stuck_note() {
+        // Monophonie : une note sans relâchement reprendrait la main après
+        // chaque autre note.
+        let mut engine = engine_with(0.0, 0.0);
+        engine.note_on(96);
+        engine.note_on(60);
+        engine.note_off(60);
+        assert_eq!(sounding(&engine), [96], "la note bloquée revient");
+        engine.all_notes_off();
+        assert!(sounding(&engine).is_empty());
+        engine.note_on(60);
+        engine.note_off(60);
+        assert!(sounding(&engine).is_empty(), "elle ne revient plus");
+
+        // Polyphonie : toutes les voix sont relâchées.
+        let mut engine = engine_with(2.0, 0.0);
+        for note in [60, 64, 67] {
+            engine.note_on(note);
+        }
+        engine.all_notes_off();
+        assert!(sounding(&engine).is_empty());
+    }
+
+    #[test]
+    fn all_notes_off_reaches_the_engine_through_its_handle() {
+        let (mut handle, mut engine) = engine(48_000.0);
+        engine.install(compile(&Patch::default_synth()).unwrap());
+        handle.note_on(72).unwrap();
+        engine.process(&mut [0.0; 64]);
+        assert_eq!(sounding(&engine), [72]);
+        handle.all_notes_off().unwrap();
+        engine.process(&mut [0.0; 64]);
         assert!(sounding(&engine).is_empty());
     }
 }
