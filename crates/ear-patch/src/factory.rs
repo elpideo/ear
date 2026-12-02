@@ -32,6 +32,12 @@ impl Builder {
             .expect("câble de preset valide");
     }
 
+    /// Câble les deux canaux d'un module stéréo sur la sortie générale.
+    fn stereo(&mut self, from: NodeId, out: NodeId) {
+        self.wire((from, "out"), (out, "in"));
+        self.wire((from, "right"), (out, "right"));
+    }
+
     /// Enchaîne des modules par leurs ports `out` et `in`.
     fn chain(&mut self, nodes: &[NodeId]) {
         for pair in nodes.windows(2) {
@@ -46,8 +52,8 @@ impl Builder {
 }
 
 use ModuleKind::{
-    Delay, Envelope, Filter, Keyboard, Lfo, Mixer, Noise, Oscillator, Output, PianoRoll, Reverb,
-    Sequencer, Vca,
+    Chorus, Compressor, Delay, Envelope, Filter, Keyboard, Lfo, Mixer, Noise, Oscillator, Output,
+    Phaser, PianoRoll, Reverb, Sequencer, Vca, Wavetable,
 };
 
 const SAW: f32 = 1.0;
@@ -111,7 +117,8 @@ fn pad() -> Patch {
     b.wire((keys, "gate"), (env, "gate"));
     b.wire((osc_a, "out"), (mixer, "in1"));
     b.wire((osc_b, "out"), (mixer, "in2"));
-    b.chain(&[mixer, filter, vca, reverb, out]);
+    b.chain(&[mixer, filter, vca, reverb]);
+    b.stereo(reverb, out);
     b.wire((lfo, "out"), (filter, "cutoff"));
     b.wire((env, "out"), (vca, "cv"));
     b.finish()
@@ -232,7 +239,8 @@ fn wind() -> Patch {
     let out = b.add(Output, &[("volume", 0.3)]);
     b.wire((keys, "gate"), (env, "gate"));
     b.wire((noise, "out"), (filter, "in"));
-    b.chain(&[filter, vca, reverb, out]);
+    b.chain(&[filter, vca, reverb]);
+    b.stereo(reverb, out);
     b.wire((lfo, "out"), (filter, "cutoff"));
     b.wire((keys, "pitch"), (filter, "cutoff"));
     b.wire((env, "out"), (vca, "cv"));
@@ -276,8 +284,121 @@ fn melody() -> Patch {
     let out = b.add(Output, &[("volume", 0.5)]);
     b.wire((roll, "pitch"), (osc, "pitch"));
     b.wire((roll, "gate"), (env, "gate"));
-    b.chain(&[osc, vca, reverb, out]);
+    b.chain(&[osc, vca, reverb]);
+    b.stereo(reverb, out);
     b.wire((env, "out"), (vca, "cv"));
+    b.finish()
+}
+
+/// Piano électrique : un sinus dont la phase est modulée par un autre, une
+/// octave au-dessus, que sa propre enveloppe fait vite retomber.
+fn electric_piano() -> Patch {
+    let mut b = Builder::new();
+    let keys = b.add(Keyboard, &[("voices", 3.0)]);
+    let modulator = b.add(Oscillator, &[("waveform", SINE), ("tune", 12.0)]);
+    let strike = b.add(
+        Envelope,
+        &[
+            ("attack", 0.001),
+            ("decay", 0.35),
+            ("sustain", 0.15),
+            ("release", 0.3),
+        ],
+    );
+    let amount = b.add(Vca, &[]);
+    let carrier = b.add(Oscillator, &[("waveform", SINE), ("fm", 2.5)]);
+    let env = b.add(
+        Envelope,
+        &[
+            ("attack", 0.002),
+            ("decay", 1.2),
+            ("sustain", 0.3),
+            ("release", 0.4),
+        ],
+    );
+    let vca = b.add(Vca, &[]);
+    let chorus = b.add(Chorus, &[("rate", 0.6), ("depth", 0.4), ("mix", 0.4)]);
+    let out = b.add(Output, &[("volume", 0.3)]);
+    for osc in [modulator, carrier] {
+        b.wire((keys, "pitch"), (osc, "pitch"));
+    }
+    for envelope in [strike, env] {
+        b.wire((keys, "gate"), (envelope, "gate"));
+    }
+    b.wire((modulator, "out"), (amount, "in"));
+    b.wire((strike, "out"), (amount, "cv"));
+    b.wire((amount, "out"), (carrier, "fm"));
+    b.chain(&[carrier, vca, chorus]);
+    b.wire((env, "out"), (vca, "cv"));
+    b.stereo(chorus, out);
+    b.finish()
+}
+
+/// Table d'ondes dont un LFO promène lentement la position.
+fn moving_table() -> Patch {
+    let mut b = Builder::new();
+    let keys = b.add(Keyboard, &[("voices", 2.0)]);
+    let osc = b.add(Wavetable, &[("table", 2.0), ("position", 0.5)]);
+    let lfo = b.add(Lfo, &[("rate", 0.12), ("depth", 0.5)]);
+    let env = b.add(
+        Envelope,
+        &[
+            ("attack", 0.3),
+            ("decay", 0.8),
+            ("sustain", 0.8),
+            ("release", 1.2),
+        ],
+    );
+    let vca = b.add(Vca, &[]);
+    let phaser = b.add(Phaser, &[("rate", 0.2), ("mix", 0.6)]);
+    let reverb = b.add(Reverb, &[("size", 0.75), ("mix", 0.35)]);
+    let out = b.add(Output, &[("volume", 0.3)]);
+    b.wire((keys, "pitch"), (osc, "pitch"));
+    b.wire((keys, "gate"), (env, "gate"));
+    b.wire((lfo, "out"), (osc, "position"));
+    b.chain(&[osc, vca, phaser, reverb]);
+    b.wire((env, "out"), (vca, "cv"));
+    b.stereo(reverb, out);
+    b.finish()
+}
+
+/// Séquence d'accords mineurs, resserrée par un compresseur.
+fn chords() -> Patch {
+    let mut b = Builder::new();
+    let params = [
+        ("rate", 1.0),
+        ("gate", 0.8),
+        ("chord", 4.0),
+        ("pitch1", 0.0),
+        ("pitch2", 0.0),
+        ("pitch3", -4.0),
+        ("pitch4", -4.0),
+        ("pitch5", -7.0),
+        ("pitch6", -7.0),
+        ("pitch7", -5.0),
+        ("pitch8", -5.0),
+    ];
+    let sequencer = b.add(Sequencer, &params);
+    let osc = b.add(Oscillator, &[("waveform", SAW)]);
+    let filter = b.add(Filter, &[("cutoff", 1_400.0), ("resonance", 0.2)]);
+    let env = b.add(
+        Envelope,
+        &[
+            ("attack", 0.01),
+            ("decay", 0.3),
+            ("sustain", 0.6),
+            ("release", 0.25),
+        ],
+    );
+    let vca = b.add(Vca, &[]);
+    let compressor = b.add(Compressor, &[("threshold", -20.0), ("makeup", 4.0)]);
+    let chorus = b.add(Chorus, &[("mix", 0.35)]);
+    let out = b.add(Output, &[("volume", 0.3)]);
+    b.wire((sequencer, "pitch"), (osc, "pitch"));
+    b.wire((sequencer, "gate"), (env, "gate"));
+    b.chain(&[osc, filter, vca, compressor, chorus]);
+    b.wire((env, "out"), (vca, "cv"));
+    b.stereo(chorus, out);
     b.finish()
 }
 
@@ -291,5 +412,8 @@ pub fn factory_presets() -> Vec<(&'static str, Patch)> {
         ("Séquence", sequence()),
         ("Mélodie", melody()),
         ("Vent", wind()),
+        ("Piano électrique", electric_piano()),
+        ("Table mouvante", moving_table()),
+        ("Accords", chords()),
     ]
 }

@@ -104,6 +104,44 @@ mais rien n'a encore été essayé à la main dans un DAW ni à l'écran. Resten
 séquenceur et du piano roll sur le tempo, et l'ergonomie des nouveaux
 modules dans l'éditeur.
 
+## Jalon 4 : consolidation, stéréo, palette sonore
+
+Contenu choisi une fois le jalon 3 terminé : lever les limites connues des
+jalons précédents, passer en stéréo et élargir la palette sonore.
+
+### Consolidation
+
+- [x] Accords dans le piano roll (une à huit voix) et le séquenceur (un
+  accord par pas)
+- [x] Bouton « Couper les notes », pour une note restée bloquée
+- [x] Boîte de dialogue pour choisir le fichier d'un échantillonneur
+- [x] Macros sur les réglages situés dans un sous-patch
+- [x] Touches du clavier à l'écran allumées par le clavier MIDI
+
+### Stéréo
+
+- [x] Moteur à deux canaux : la sortie générale a une entrée gauche et une
+  entrée droite (voir « Stéréo » dans [decisions.md](decisions.md))
+- [x] Module « Panoramique », réverbe et chorus stéréo
+
+### Nouveaux modules
+
+- [x] Chorus, phaser, compresseur
+- [x] Oscillateur à table d'ondes
+- [x] Modulation de fréquence : entrée « FM » de l'oscillateur
+
+État du jalon 4 : tout est codé et couvert par des tests automatiques. Comme
+pour les jalons 2 et 3, rien n'a été essayé à la main dans un DAW ni à
+l'écran ; la boîte de dialogue de choix d'un fichier, en particulier, n'a
+pu être ouverte par aucun test.
+
+Limites connues :
+
+- un réglage tourné dans un sous-patch recompile le graphe, au lieu d'un
+  simple message de paramètre ;
+- regrouper des modules libère les macros qui les pilotaient ;
+- le délai reste mono.
+
 ## Points à trancher
 
 - **Granularité des modules** : modules de haut niveau façon Eurorack, ou

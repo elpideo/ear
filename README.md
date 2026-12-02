@@ -20,17 +20,30 @@ distribué comme plugin CLAP / VST3 (avec une version autonome).
 - Les notes entrent dans le graphe par le module « Clavier » : sa sortie
   « Hauteur » se branche sur un oscillateur, sa sortie « Gate » sur une
   enveloppe. Il reçoit les notes du clavier MIDI et celles de son clavier à
-  l'écran, jouable à la souris (une voix, priorité à la dernière note).
+  l'écran, jouable à la souris ; les touches tenues au clavier MIDI s'y
+  allument.
+- « Couper les notes » relâche toutes les notes, y compris une note restée
+  bloquée.
 - Un oscillateur sans câble de hauteur joue le do central en continu ; une
   enveloppe sans câble de gate reste fermée.
 - Le module « Clavier » règle aussi le nombre de voix (jusqu'à 8) et le
   mode legato.
 - Le module « Séquenceur » joue huit pas, calés sur le tempo de l'hôte ; il
-  ne joue que pendant la lecture.
+  ne joue que pendant la lecture. Son réglage « Accord » fait jouer un accord
+  sur chaque pas.
 - Clic droit sur un potentiomètre : le confier à l'une des huit macros, que
-  l'hôte peut automatiser.
+  l'hôte peut automatiser. Cela vaut aussi à l'intérieur d'un sous-patch.
 - Le module « Piano roll » joue en boucle une mélodie dessinée sur sa
   grille : un clic pose ou retire une note, glisser vers la droite l'allonge.
+  Les notes superposées forment des accords, dans la limite de son nombre
+  de voix.
+- Le signal d'un câble est mono. La sortie générale a une entrée gauche et
+  une entrée droite ; sans câble à droite, la gauche alimente les deux
+  canaux. Le panoramique, la réverbe et le chorus ont une sortie par canal.
+- L'entrée « FM » d'un oscillateur module sa phase : on y branche un autre
+  oscillateur, et « Indice FM » dose l'effet.
+- Le bouton « Parcourir… » de l'échantillonneur ouvre le sélecteur de
+  fichiers ; le chemin peut aussi être saisi à la main.
 - « Grouper la sélection » range les modules sélectionnés (Maj + glisser sur
   le fond) dans un sous-patch. Son bouton « Ouvrir » montre son contenu ;
   « Enregistrer » en fait un module réutilisable, proposé dans le menu

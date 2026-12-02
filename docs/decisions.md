@@ -97,8 +97,14 @@ câblé sur chaque oscillateur et chaque enveloppe, ce qui donne le même son.
 **Décision : des nœuds polyphoniques, plutôt qu'un graphe par voix.**
 
 Le nombre de voix se règle sur le module « Clavier » (1 à 8). À la
-compilation, un nœud devient polyphonique s'il dépend d'un clavier à
-plusieurs voix : il reçoit alors un traitement et des tampons par voix. Les
+compilation, un nœud devient polyphonique s'il dépend d'une source de notes
+à plusieurs voix : il reçoit alors un traitement et des tampons par voix.
+
+Depuis le jalon 4, le piano roll (réglé sur plusieurs voix) et le séquenceur
+(quand il joue un accord) sont aussi des sources à plusieurs voix. Le piano
+roll répartit ses notes entre ses voix une fois pour toutes, à la
+compilation. Le nombre de voix du clavier reste le sien : un clavier
+monophonique le reste à côté d'un piano roll qui joue des accords. Les
 autres restent uniques. Quand un nœud polyphonique alimente un nœud unique
 (la sortie, un effet), ses voix sont additionnées.
 

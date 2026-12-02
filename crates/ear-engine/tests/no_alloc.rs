@@ -71,6 +71,10 @@ fn audio_thread_never_allocates() {
         ModuleKind::Reverb,
         ModuleKind::Mixer,
         ModuleKind::Math,
+        ModuleKind::Phaser,
+        ModuleKind::Compressor,
+        ModuleKind::Chorus,
+        ModuleKind::Pan,
     ] {
         let node = patch.add_node(kind, [0.0, 0.0]);
         let input = kind.inputs()[0].id;
@@ -82,13 +86,22 @@ fn audio_thread_never_allocates() {
             .unwrap();
         previous = node;
     }
-    let noise = patch.add_node(ModuleKind::Noise, [0.0, 0.0]);
+    // Le dernier module de la chaîne est stéréo.
     patch
         .connect(
-            ear_patch::PortRef::new(noise, "out"),
-            ear_patch::PortRef::new(out, "in"),
+            ear_patch::PortRef::new(previous, "right"),
+            ear_patch::PortRef::new(out, "right"),
         )
         .unwrap();
+    for kind in [ModuleKind::Noise, ModuleKind::Wavetable] {
+        let source = patch.add_node(kind, [0.0, 0.0]);
+        patch
+            .connect(
+                ear_patch::PortRef::new(source, "out"),
+                ear_patch::PortRef::new(out, "in"),
+            )
+            .unwrap();
+    }
     handle.set_patch(&patch).unwrap();
     handle.set_patch(&patch).unwrap();
     handle.set_param(filter, 0, 500.0).unwrap();
@@ -96,6 +109,7 @@ fn audio_thread_never_allocates() {
     handle.set_patch(&patch).unwrap();
     handle.set_param(lfo, 1, 5.0).unwrap();
     let mut buffer = vec![0.0f32; 512];
+    let mut right = vec![0.0f32; 512];
 
     // Vérifie que le compteur fonctionne.
     WATCHED.set(true);
@@ -115,6 +129,9 @@ fn audio_thread_never_allocates() {
         }
         engine.process(&mut buffer);
     }
+    engine.note_on(72);
+    engine.all_notes_off();
+    engine.process_stereo(&mut buffer, &mut right);
     engine.reset();
     engine.set_sample_rate(44_100.0);
     engine.process(&mut buffer);
