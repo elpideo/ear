@@ -116,6 +116,24 @@ impl PatchEditor {
         self.held_notes = notes;
     }
 
+    /// Applique une modification des macros demandée dans le niveau affiché.
+    /// Les macros appartiennent au patch principal, où que soit le module.
+    fn edit_macros(&mut self, patch: &mut Patch, edit: Option<viewer::MacroEdit>) -> Vec<Change> {
+        match edit {
+            Some(viewer::MacroEdit::Assign { index, node, param }) => {
+                if patch
+                    .assign_macro_at(index, &self.path, node, param)
+                    .is_err()
+                {
+                    return Vec::new();
+                }
+            }
+            Some(viewer::MacroEdit::Clear(index)) => patch.clear_macro(index),
+            None => return Vec::new(),
+        }
+        vec![Change::Structure]
+    }
+
     /// Relâche toutes les notes : celle du clavier à l'écran, et celles que
     /// le moteur tient encore.
     pub fn all_notes_off(&mut self) -> Vec<Change> {
@@ -464,6 +482,8 @@ impl PatchEditor {
         let inside = !self.path.is_empty();
         let mut open = None;
         let mut key_released = false;
+        let macros = patch.macros().to_vec();
+        let mut macro_edit = None;
         if let Some(current) = patch.subpatch_mut(&self.path) {
             let mut removal = None;
             let mut viewer = Viewer {
@@ -473,7 +493,10 @@ impl PatchEditor {
                 removal: &mut removal,
                 pressed: &mut self.pressed,
                 held_notes: self.held_notes,
-                macro_values: self.macro_values.filter(|_| !inside),
+                macro_values: self.macro_values,
+                macros: &macros,
+                path: &self.path,
+                macro_edit: &mut macro_edit,
                 inside,
                 open: &mut open,
                 modules: &self.modules,
@@ -503,6 +526,12 @@ impl PatchEditor {
         }
         if key_released && let Some((_, note)) = self.pressed.take() {
             changes.push(Change::NoteOff(note));
+        }
+        changes.extend(self.edit_macros(patch, macro_edit));
+        // Un module supprimé ou regroupé dans un sous-patch emporte ses
+        // macros : le patch principal, qui les porte, ne l'a pas vu passer.
+        if changes.contains(&Change::Structure) {
+            patch.prune_macros();
         }
         if let Some(id) = open {
             self.open_subpatch(id, patch);

@@ -52,6 +52,7 @@ fn act(
 ) -> Vec<Change> {
     let mut changes = Vec::new();
     let mut removal = None;
+    let macros = Vec::new();
     let mut viewer = Viewer {
         patch,
         changes: &mut changes,
@@ -60,6 +61,9 @@ fn act(
         pressed: &mut editor.pressed,
         held_notes: editor.held_notes,
         macro_values: editor.macro_values,
+        macros: &macros,
+        path: &editor.path,
+        macro_edit: &mut None,
         inside: !editor.path.is_empty(),
         open: &mut None,
         modules: &editor.modules,

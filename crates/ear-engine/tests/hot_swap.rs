@@ -310,3 +310,20 @@ fn modules_inside_a_subpatch_are_measured_under_their_path() {
     run(&mut engine, 4);
     assert!(handle.meters().level(slot) > 0.8);
 }
+
+#[test]
+fn a_macro_drives_a_parameter_inside_a_subpatch() {
+    let (mut patch, _, out) = sine_patch();
+    let group = patch.group(&[out]).unwrap();
+    patch.assign_macro_at(0, &[group], out, "volume").unwrap();
+    let (_handle, mut engine) = playing(&patch);
+    assert!(run(&mut engine, 10).iter().any(|x| x.abs() > 0.4));
+
+    engine.set_macro(0, 0.0);
+    let closed = run(&mut engine, 20);
+    assert!(
+        closed[closed.len() - BLOCK..]
+            .iter()
+            .all(|x| x.abs() < 1e-4)
+    );
+}

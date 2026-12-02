@@ -160,7 +160,15 @@ struct Parser {
 }
 
 /// Modules déclarés à un niveau, par nom.
-type Names = Vec<(String, NodeId)>;
+/// Noms d'un niveau ; un sous-patch porte aussi ceux de son contenu.
+type Names = Vec<Name>;
+
+struct Name {
+    name: String,
+    id: NodeId,
+    /// Pour un sous-patch : les noms de son contenu.
+    inner: Names,
+}
 
 impl Parser {
     fn peek(&self) -> Option<&Token> {
@@ -241,7 +249,7 @@ impl Parser {
 
     /// Lit les instructions d'un niveau, jusqu'à la fin du script ou à
     /// l'accolade fermante d'un sous-patch.
-    fn level(&mut self, root: bool) -> Result<Patch> {
+    fn level(&mut self, root: bool) -> Result<(Patch, Names)> {
         let mut patch = Patch::new();
         let mut names: Names = Vec::new();
         let mut placed = false;
@@ -267,7 +275,7 @@ impl Parser {
         if !placed {
             patch.auto_layout();
         }
-        Ok(patch)
+        Ok((patch, names))
     }
 
     fn is_macro(&self) -> bool {
@@ -277,8 +285,8 @@ impl Parser {
     fn lookup(&self, names: &Names, name: &str, line: usize) -> Result<NodeId> {
         names
             .iter()
-            .find(|(known, _)| known == name)
-            .map(|&(_, id)| id)
+            .find(|known| known.name == name)
+            .map(|known| known.id)
             .ok_or(ScriptError {
                 line,
                 message: format!("module inconnu : « {name} »"),
@@ -290,7 +298,7 @@ impl Parser {
     fn declaration(&mut self, patch: &mut Patch, names: &mut Names) -> Result<bool> {
         let line = self.line();
         let name = self.word("un nom de module")?;
-        if names.iter().any(|(known, _)| *known == name) {
+        if names.iter().any(|known| known.name == name) {
             return error(line, format!("le nom « {name} » est déjà pris"));
         }
         self.symbol('=')?;
@@ -307,6 +315,7 @@ impl Parser {
             );
         };
 
+        let mut inner_names = Names::new();
         let id = if kind == ModuleKind::SubPatch {
             let label = match self.peek() {
                 Some(Token::Text(text)) => {
@@ -317,7 +326,8 @@ impl Parser {
                 _ => None,
             };
             self.symbol('{')?;
-            let inner = self.level(false)?;
+            let (inner, names) = self.level(false)?;
+            inner_names = names;
             self.symbol('}')?;
             patch.add_subpatch(inner, label, [0.0, 0.0])
         } else {
@@ -331,7 +341,11 @@ impl Parser {
             }
             id
         };
-        names.push((name, id));
+        names.push(Name {
+            name,
+            id,
+            inner: inner_names,
+        });
 
         if !self.accept('@') {
             return Ok(false);
@@ -515,7 +529,8 @@ impl Parser {
             .or_else(|e| error(line, e.to_string()))
     }
 
-    /// `macro 1 = module.réglage`
+    /// `macro 1 = module.réglage`, ou `macro 1 = groupe.module.réglage` pour
+    /// un module situé dans un sous-patch.
     fn macro_statement(&mut self, patch: &mut Patch, names: &Names) -> Result<()> {
         let line = self.line();
         self.position += 1;
@@ -524,12 +539,28 @@ impl Parser {
             return error(line, format!("les macros vont de 1 à {MACRO_COUNT}"));
         }
         self.symbol('=')?;
-        let (id, param, _) = self.endpoint(names)?;
-        let Some(param) = param else {
+        let mut words = vec![self.word("un nom de module")?];
+        while self.accept('.') {
+            words.push(self.word("un nom de réglage")?);
+        }
+        let Some((param, modules)) = words.split_last().filter(|(_, m)| !m.is_empty()) else {
+            return error(line, "une macro pilote un réglage : « module.réglage »");
+        };
+        // Tous les noms sauf le dernier module désignent des sous-patchs.
+        let mut level = names;
+        let mut ids = Vec::new();
+        for name in modules {
+            let Some(known) = level.iter().find(|known| known.name == *name) else {
+                return error(line, format!("module inconnu : « {name} »"));
+            };
+            ids.push(known.id);
+            level = &known.inner;
+        }
+        let Some((&node, path)) = ids.split_last() else {
             return error(line, "une macro pilote un réglage : « module.réglage »");
         };
         patch
-            .assign_macro(number as usize - 1, id, &param)
+            .assign_macro_at(number as usize - 1, path, node, param)
             .or_else(|e| error(line, e.to_string()))
     }
 }
@@ -540,7 +571,7 @@ pub fn from_script(source: &str) -> Result<Patch> {
         tokens: tokenize(source)?,
         position: 0,
     };
-    let patch = parser.level(true)?;
+    let (patch, _) = parser.level(true)?;
     patch
         .validate()
         .or_else(|e| error(parser.line(), e.to_string()))?;
@@ -633,10 +664,18 @@ fn write_level(patch: &Patch, indent: usize, out: &mut String) {
         .enumerate()
         .filter_map(|(index, target)| {
             let target = target.as_ref()?;
+            // Le nom de chaque sous-patch traversé, puis celui du module.
+            let mut level = patch;
+            let mut words = Vec::new();
+            for &id in target.path.iter().chain([&target.node]) {
+                let names = names_of(level);
+                words.push(names.iter().find(|(known, _)| *known == id)?.1.clone());
+                level = level.node(id).and_then(|n| n.inner()).unwrap_or(level);
+            }
             Some(format!(
                 "{pad}macro {} = {}.{}\n",
                 index + 1,
-                name(target.node),
+                words.join("."),
                 target.param
             ))
         })

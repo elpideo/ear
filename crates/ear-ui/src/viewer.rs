@@ -2,7 +2,7 @@
 //! appliqué au patch, qui peut le refuser.
 
 use ear_patch::{
-    MACRO_COUNT, ModuleKind, NodeId, PIANO_ROLL_BARS, Param, Patch, PortRef,
+    MACRO_COUNT, MacroTarget, ModuleKind, NodeId, PIANO_ROLL_BARS, Param, Patch, PortRef,
     SEQUENCER_FIRST_STEP_PARAM, SEQUENCER_STEPS, SignalKind,
 };
 use egui::{Align, Color32, Layout, Pos2, Ui};
@@ -101,6 +101,12 @@ pub(crate) struct Viewer<'a> {
     /// Position de chaque macro chez l'hôte, si elle est connue : un
     /// potentiomètre piloté par une macro la suit.
     pub macro_values: Option<[f32; MACRO_COUNT]>,
+    /// Cibles des macros, qui appartiennent au patch principal.
+    pub macros: &'a [Option<MacroTarget>],
+    /// Sous-patchs traversés pour arriver au niveau affiché.
+    pub path: &'a [NodeId],
+    /// Macro à assigner ou à libérer une fois le dessin terminé.
+    pub macro_edit: &'a mut Option<MacroEdit>,
     /// Le niveau affiché est un sous-patch.
     pub inside: bool,
     /// Sous-patch dans lequel entrer une fois le dessin terminé.
@@ -113,7 +119,29 @@ pub(crate) struct Viewer<'a> {
     pub scopes: &'a HashMap<NodeId, Vec<f32>>,
 }
 
+/// Modification des macros demandée depuis le menu d'un potentiomètre.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum MacroEdit {
+    /// Confie à la macro le réglage `param` du module `node` du niveau
+    /// affiché.
+    Assign {
+        index: usize,
+        node: NodeId,
+        param: &'static str,
+    },
+    Clear(usize),
+}
+
 impl Viewer<'_> {
+    /// Macro qui pilote ce réglage d'un module du niveau affiché.
+    fn macro_of(&self, id: NodeId, param: &str) -> Option<usize> {
+        self.macros.iter().position(|target| {
+            target
+                .as_ref()
+                .is_some_and(|t| t.path == self.path && t.node == id && t.param == param)
+        })
+    }
+
     fn kind(&self, node: NodeId) -> Option<ModuleKind> {
         self.patch.node(node).map(|n| n.kind)
     }
@@ -318,23 +346,24 @@ impl Viewer<'_> {
         ui.label("Automation par l'hôte");
         ui.separator();
         for index in 0..MACRO_COUNT {
-            let label = match &self.patch.macros()[index] {
+            let label = match &self.macros[index] {
                 _ if current == Some(index) => format!("Macro {} (ce réglage)", index + 1),
                 Some(_) => format!("Macro {} (déjà utilisée)", index + 1),
                 None => format!("Macro {}", index + 1),
             };
             if ui.button(label).clicked() {
-                if self.patch.assign_macro(index, id, param.id).is_ok() {
-                    self.changes.push(Change::Structure);
-                }
+                *self.macro_edit = Some(MacroEdit::Assign {
+                    index,
+                    node: id,
+                    param: param.id,
+                });
                 ui.close_menu();
             }
         }
         if let Some(index) = current {
             ui.separator();
             if ui.button("Retirer la macro").clicked() {
-                self.patch.clear_macro(index);
-                self.changes.push(Change::Structure);
+                *self.macro_edit = Some(MacroEdit::Clear(index));
                 ui.close_menu();
             }
         }
@@ -372,8 +401,7 @@ impl Viewer<'_> {
         scale: f32,
     ) {
         // Un paramètre piloté par une macro affiche la valeur automatisée.
-        // Les macros ne pilotent que les modules du patch principal.
-        let macro_index = self.patch.macro_of(id, param.id).filter(|_| !self.inside);
+        let macro_index = self.macro_of(id, param.id);
         if let (Some(index), Some(values)) = (macro_index, self.macro_values) {
             value = param.denormalize(values[index]);
         }
@@ -389,7 +417,7 @@ impl Viewer<'_> {
             };
             if param.choices.is_empty() {
                 let (_, response) = knob(ui, param, &mut value, scale);
-                if !param.structural && !self.inside {
+                if !param.structural {
                     response.context_menu(|ui| self.show_macro_menu(id, param, macro_index, ui));
                 }
                 ui.small(format_value(param, value));

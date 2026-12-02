@@ -73,6 +73,14 @@ pub struct ClipNote {
     pub note: u8,
 }
 
+impl MacroTarget {
+    /// Module du patch principal dont dépend la cible : elle-même, ou le
+    /// premier sous-patch qui la contient.
+    pub fn outermost(&self) -> NodeId {
+        self.path.first().copied().unwrap_or(self.node)
+    }
+}
+
 impl ClipNote {
     fn is_valid(&self) -> bool {
         self.start.is_finite()
@@ -175,6 +183,10 @@ pub const MACRO_COUNT: usize = 8;
 /// Paramètre piloté par une macro.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct MacroTarget {
+    /// Sous-patchs à traverser depuis le patch principal pour atteindre le
+    /// module ; vide pour un module du patch principal.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub path: Vec<NodeId>,
     pub node: NodeId,
     pub param: String,
 }
@@ -348,8 +360,9 @@ impl Patch {
             .ok_or(PatchError::UnknownNode(id))?;
         self.nodes.remove(index);
         self.cables.retain(|c| c.from.node != id && c.to.node != id);
+        // Les macros du module, ou de ce que contenait un sous-patch.
         for target in &mut self.macros {
-            if target.as_ref().is_some_and(|t| t.node == id) {
+            if target.as_ref().is_some_and(|t| t.outermost() == id) {
                 *target = None;
             }
         }
@@ -361,19 +374,48 @@ impl Patch {
         &self.macros
     }
 
-    /// Macro qui pilote ce paramètre, s'il y en a une.
+    /// Macro qui pilote ce paramètre d'un module du patch principal, s'il y
+    /// en a une.
     pub fn macro_of(&self, node: NodeId, param: &str) -> Option<usize> {
+        self.macro_of_at(&[], node, param)
+    }
+
+    /// Comme [`Patch::macro_of`], pour un module situé au bout de `path`, la
+    /// suite des sous-patchs traversés depuis le patch principal.
+    pub fn macro_of_at(&self, path: &[NodeId], node: NodeId, param: &str) -> Option<usize> {
         self.macros.iter().position(|t| {
             t.as_ref()
-                .is_some_and(|t| t.node == node && t.param == param)
+                .is_some_and(|t| t.path == path && t.node == node && t.param == param)
         })
+    }
+
+    /// Module désigné par une cible de macro.
+    pub fn macro_node(&self, target: &MacroTarget) -> Option<&Node> {
+        self.subpatch(&target.path)?.node(target.node)
+    }
+
+    /// Libère les macros dont la cible n'existe plus : un module supprimé ou
+    /// regroupé à l'intérieur d'un sous-patch, que le patch principal ne voit
+    /// pas passer. Renvoie `true` si une macro a été libérée.
+    pub fn prune_macros(&mut self) -> bool {
+        let stale: Vec<usize> = (0..self.macros.len())
+            .filter(|&index| {
+                self.macros[index]
+                    .as_ref()
+                    .is_some_and(|target| self.macro_param(target).is_err())
+            })
+            .collect();
+        for &index in &stale {
+            self.macros[index] = None;
+        }
+        !stale.is_empty()
     }
 
     /// Paramètre désigné par une cible de macro, s'il se prête à
     /// l'automation : continu, et sans effet sur la forme du graphe.
     fn macro_param(&self, target: &MacroTarget) -> Result<&'static Param, PatchError> {
         let node = self
-            .node(target.node)
+            .macro_node(target)
             .ok_or(PatchError::UnknownNode(target.node))?;
         node.kind
             .params()
@@ -385,12 +427,13 @@ impl Patch {
             })
     }
 
-    /// Description du paramètre piloté par la macro `index`.
-    pub fn macro_binding(&self, index: usize) -> Option<(NodeId, usize, &'static Param)> {
+    /// Cible de la macro `index`, avec le rang et la description du
+    /// paramètre qu'elle pilote.
+    pub fn macro_binding(&self, index: usize) -> Option<(&MacroTarget, usize, &'static Param)> {
         let target = self.macros.get(index)?.as_ref()?;
-        let node = self.node(target.node)?;
+        let node = self.macro_node(target)?;
         let param = node.kind.param_index(&target.param)?;
-        Some((target.node, param, &node.kind.params()[param]))
+        Some((target, param, &node.kind.params()[param]))
     }
 
     /// Fait piloter un paramètre par la macro `index`. Un paramètre n'a
@@ -401,7 +444,21 @@ impl Patch {
         node: NodeId,
         param: &str,
     ) -> Result<(), PatchError> {
+        self.assign_macro_at(index, &[], node, param)
+    }
+
+    /// Comme [`Patch::assign_macro`], pour un module situé au bout de
+    /// `path`, la suite des sous-patchs traversés depuis le patch principal.
+    /// Les macros appartiennent toujours au patch principal.
+    pub fn assign_macro_at(
+        &mut self,
+        index: usize,
+        path: &[NodeId],
+        node: NodeId,
+        param: &str,
+    ) -> Result<(), PatchError> {
         let target = MacroTarget {
+            path: path.to_vec(),
             node,
             param: param.to_owned(),
         };
@@ -409,7 +466,7 @@ impl Patch {
         if index >= MACRO_COUNT {
             return Err(PatchError::UnknownMacro(index));
         }
-        if let Some(previous) = self.macro_of(node, param) {
+        if let Some(previous) = self.macro_of_at(path, node, param) {
             self.macros[previous] = None;
         }
         self.macros[index] = Some(target);

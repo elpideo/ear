@@ -351,7 +351,7 @@ fn macros_point_at_continuous_parameters() {
     assert_eq!(patch.assign_macro(0, filter, "cutoff"), Ok(()));
     assert_eq!(patch.macro_of(filter, "cutoff"), Some(0));
     let (node, index, param) = patch.macro_binding(0).unwrap();
-    assert_eq!((node, index, param.id), (filter, 0, "cutoff"));
+    assert_eq!((node.node, index, param.id), (filter, 0, "cutoff"));
 
     // Ni liste de choix, ni réglage qui change la forme du graphe.
     assert!(patch.assign_macro(1, osc, "waveform").is_err());
@@ -519,4 +519,101 @@ fn module_identifiers_match_the_file_format() {
         assert_eq!(ModuleKind::from_id(kind.id()), Some(kind));
     }
     assert_eq!(ModuleKind::from_id("theremin"), None);
+}
+
+/// Patch de départ dont le filtre est regroupé dans un sous-patch. Renvoie
+/// le patch, le sous-patch et le filtre.
+fn patch_with_grouped_filter() -> (Patch, NodeId, NodeId) {
+    let mut patch = Patch::default_synth();
+    let filter = patch
+        .nodes()
+        .iter()
+        .find(|n| n.kind == ModuleKind::Filter)
+        .unwrap()
+        .id;
+    let group = patch.group(&[filter]).unwrap();
+    (patch, group, filter)
+}
+
+#[test]
+fn a_macro_can_drive_a_parameter_inside_a_subpatch() {
+    let (mut patch, group, filter) = patch_with_grouped_filter();
+    patch
+        .assign_macro_at(0, &[group], filter, "cutoff")
+        .unwrap();
+    assert_eq!(patch.macro_of_at(&[group], filter, "cutoff"), Some(0));
+    assert_eq!(
+        patch.macro_of(filter, "cutoff"),
+        None,
+        "pas au niveau principal"
+    );
+    let (target, index, param) = patch.macro_binding(0).unwrap();
+    assert_eq!(
+        (target.path.as_slice(), target.node),
+        (&[group][..], filter)
+    );
+    assert_eq!((index, param.id), (0, "cutoff"));
+    assert_eq!(patch.macro_node(target).unwrap().kind, ModuleKind::Filter);
+
+    // Le chemin est enregistré avec le patch.
+    let again = Patch::from_json(&patch.to_json()).unwrap();
+    assert_eq!(again, patch);
+
+    // Un chemin qui ne mène nulle part est refusé.
+    assert!(
+        patch
+            .assign_macro_at(1, &[filter], filter, "cutoff")
+            .is_err()
+    );
+    assert!(patch.assign_macro_at(1, &[group], group, "cutoff").is_err());
+}
+
+#[test]
+fn macros_follow_what_happens_to_their_subpatch() {
+    // Le module disparaît à l'intérieur du sous-patch : le patch principal
+    // ne le voit pas, `prune_macros` libère la macro.
+    let (mut patch, group, filter) = patch_with_grouped_filter();
+    patch
+        .assign_macro_at(0, &[group], filter, "cutoff")
+        .unwrap();
+    assert!(!patch.prune_macros(), "rien à libérer");
+    patch
+        .subpatch_mut(&[group])
+        .unwrap()
+        .remove_node(filter)
+        .unwrap();
+    assert!(patch.prune_macros());
+    assert_eq!(patch.macros()[0], None);
+    assert!(Patch::from_json(&patch.to_json()).is_ok());
+
+    // Le sous-patch entier est supprimé : ses macros partent avec lui.
+    let (mut patch, group, filter) = patch_with_grouped_filter();
+    patch
+        .assign_macro_at(3, &[group], filter, "resonance")
+        .unwrap();
+    patch.remove_node(group).unwrap();
+    assert_eq!(patch.macros()[3], None);
+}
+
+#[test]
+fn scripts_name_macros_inside_subpatches_by_their_path() {
+    let (mut patch, group, filter) = patch_with_grouped_filter();
+    patch
+        .assign_macro_at(1, &[group], filter, "cutoff")
+        .unwrap();
+    let script = to_script(&patch);
+    assert!(
+        script.contains("macro 2 = sub_patch1.filter1.cutoff"),
+        "{script}"
+    );
+    // Relu, le script désigne le même réglage (les identifiants changent).
+    let read = from_script(&script).unwrap();
+    let (target, _, param) = read.macro_binding(1).unwrap();
+    assert_eq!((target.path.len(), param.id), (1, "cutoff"));
+    assert_eq!(read.macro_node(target).unwrap().kind, ModuleKind::Filter);
+    assert_eq!(to_script(&read), script);
+
+    let error = from_script("f = filter()\nmacro 1 = ailleurs.f.cutoff").unwrap_err();
+    assert_eq!(error.line, 2);
+    assert!(error.message.contains("ailleurs"), "{error}");
 }

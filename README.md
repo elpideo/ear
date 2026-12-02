@@ -70,6 +70,8 @@ macro 1 = filtre.cutoff
   gauche).
 - Un sous-patch s'écrit `nom = sub_patch "Titre" { … }`, avec `sub_input()`
   et `sub_output()` pour ses frontières.
+- Une macro s'écrit `macro 1 = module.réglage`, toujours au niveau principal ;
+  pour un module rangé dans un sous-patch, `macro 1 = groupe.module.réglage`.
 - Les erreurs sont signalées avec leur numéro de ligne, et un script fautif
   ne modifie pas le patch.
 

@@ -7,7 +7,7 @@ use ear_patch::{
 
 use crate::dsp::{Context, MAX_BLOCK, MAX_INPUTS, MAX_OUTPUTS, Processor, Voice};
 use crate::engine::Transport;
-use crate::flatten::{FlatId, FlatNode, flatten};
+use crate::flatten::{FlatId, FlatNode, flat_id_at, flatten};
 use crate::meters::{METER_SLOTS, MeterBank, SCOPE_SLOTS};
 use crate::samples::SampleCache;
 
@@ -215,12 +215,14 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
             .ok()
             .map(|i| lookup[i].1)
     };
-    // Les macros ne pilotent que des modules du patch principal.
     let mut macros = [None; MACRO_COUNT];
     for (index, slot) in macros.iter_mut().enumerate() {
         *slot = patch
             .macro_binding(index)
-            .and_then(|(node, param, description)| Some((rank(node.0)?, param, description)));
+            .and_then(|(target, param, description)| {
+                let id = flat_id_at(&target.path, target.node);
+                Some((rank(id)?, param, description))
+            });
     }
     Ok(CompiledGraph {
         buffers: vec![[0.0; MAX_BLOCK]; buffer_total],

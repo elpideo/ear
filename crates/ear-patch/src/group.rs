@@ -51,7 +51,7 @@ impl Patch {
             inner.nodes.push(node);
         }
         for target in &mut outer.macros {
-            if target.as_ref().is_some_and(|t| selected(t.node)) {
+            if target.as_ref().is_some_and(|t| selected(t.outermost())) {
                 *target = None;
             }
         }

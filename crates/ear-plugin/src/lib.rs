@@ -105,7 +105,7 @@ struct EditorSession {
 fn macro_states(patch: &Patch) -> [Option<(MacroTarget, f32)>; MACRO_COUNT] {
     std::array::from_fn(|index| {
         let target = patch.macros().get(index)?.clone()?;
-        let value = patch.node(target.node)?.param(&target.param)?;
+        let value = patch.macro_node(&target)?.param(&target.param)?;
         Some((target, value))
     })
 }
