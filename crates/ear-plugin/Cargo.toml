@@ -16,6 +16,8 @@ crate-type = ["cdylib", "lib"]
 ear-engine.workspace = true
 ear-patch.workspace = true
 ear-ui.workspace = true
+# Même version que nih-plug : sert à lire la fréquence de la sortie audio.
+cpal = "0.15"
 dirs = "6"
 nih_plug = { workspace = true, features = ["standalone"] }
 nih_plug_egui.workspace = true
