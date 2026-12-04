@@ -762,3 +762,42 @@ fn recorder_buttons_become_requests_for_the_host() {
         Some(folder.to_string_lossy().as_ref())
     );
 }
+
+/// Hauteur occupée par les modules dans une image : de l'élément le plus
+/// haut au plus bas, sans le fond du graphe.
+fn modules_height(ctx: &egui::Context, editor: &mut PatchEditor, patch: &mut Patch) -> f32 {
+    let output = ctx.run(egui::RawInput::default(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            editor.show(ui, patch);
+        });
+    });
+    let mut area = egui::Rect::NOTHING;
+    for clipped in &output.shapes {
+        let rect = clipped.shape.visual_bounding_rect();
+        // Le fond du graphe et la barre d'outils ne comptent pas.
+        if rect.is_finite() && rect.height() < 5_000.0 && rect.min.y > 1_000.0 {
+            area = area.union(rect);
+        }
+    }
+    area.height()
+}
+
+#[test]
+fn modules_keep_their_size_from_one_frame_to_the_next() {
+    let mut patch = Patch::default_synth();
+    let mut editor = editor(&patch);
+    let ctx = egui::Context::default();
+    for _ in 0..5 {
+        modules_height(&ctx, &mut editor, &mut patch);
+    }
+    let settled = modules_height(&ctx, &mut editor, &mut patch);
+    for _ in 0..30 {
+        modules_height(&ctx, &mut editor, &mut patch);
+    }
+    let later = modules_height(&ctx, &mut editor, &mut patch);
+    assert!(settled < 1_000.0, "modules trop hauts : {settled}");
+    assert!(
+        (later - settled).abs() < 1.0,
+        "les modules grandissent : {settled} puis {later}"
+    );
+}

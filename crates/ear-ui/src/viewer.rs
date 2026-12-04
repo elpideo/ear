@@ -642,33 +642,34 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
             return;
         };
         let (kind, collapsed) = (patch_node.kind, patch_node.collapsed);
-        // Les boutons se rangent à droite du titre.
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui
-                .small_button("×")
-                .on_hover_text("Supprimer ce module")
-                .clicked()
-            {
-                *self.removal = Some(node);
+        // Les boutons suivent le titre. Pas de mise en page de droite à
+        // gauche ici : elle prendrait toute la hauteur disponible et le
+        // module grandirait à chaque image.
+        ui.add_space(8.0);
+        if has_controls(kind) {
+            let (label, hint) = if collapsed {
+                ("+", "Afficher les réglages")
+            } else {
+                ("−", "Masquer les réglages")
+            };
+            if ui.small_button(label).on_hover_text(hint).clicked() {
+                let _ = self.patch.set_collapsed(id, !collapsed);
             }
-            if ui
-                .small_button("?")
-                .on_hover_text("Aide : à quoi sert ce module, comment le brancher")
-                .clicked()
-            {
-                *self.help = Some(kind);
-            }
-            if has_controls(kind) {
-                let (label, hint) = if collapsed {
-                    ("+", "Afficher les réglages")
-                } else {
-                    ("−", "Masquer les réglages")
-                };
-                if ui.small_button(label).on_hover_text(hint).clicked() {
-                    let _ = self.patch.set_collapsed(id, !collapsed);
-                }
-            }
-        });
+        }
+        if ui
+            .small_button("?")
+            .on_hover_text("Aide : à quoi sert ce module, comment le brancher")
+            .clicked()
+        {
+            *self.help = Some(kind);
+        }
+        if ui
+            .small_button("×")
+            .on_hover_text("Supprimer ce module")
+            .clicked()
+        {
+            *self.removal = Some(node);
+        }
     }
 
     fn inputs(&mut self, node: &NodeId) -> usize {
