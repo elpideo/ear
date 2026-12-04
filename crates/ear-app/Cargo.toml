@@ -1,0 +1,27 @@
+[package]
+name = "ear-app"
+description = "Application autonome d'Ear : éditeur, sortie audio, claviers MIDI, enregistrement"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "ear"
+path = "src/main.rs"
+
+[dependencies]
+ear-engine.workspace = true
+ear-host.workspace = true
+ear-patch.workspace = true
+ear-ui.workspace = true
+cpal = "0.15"
+dirs = "6"
+eframe = "0.31.1"
+midir = "0.9"
+parking_lot.workspace = true
+
+[lints]
+workspace = true

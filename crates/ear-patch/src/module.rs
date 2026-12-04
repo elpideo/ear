@@ -203,6 +203,8 @@ pub enum ModuleKind {
     SubOutput,
     /// Affiche la forme du signal qui lui arrive.
     Scope,
+    /// Enregistre sur disque ce qui lui arrive, en direct ou hors ligne.
+    Recorder,
 }
 
 use Scale::{Linear, Logarithmic};
@@ -467,9 +469,13 @@ const SCOPE_PARAMS: &[Param] = &[Param::choice(
     1,
 )];
 
+/// Durée d'un rendu hors ligne de l'enregistreur, en secondes.
+const RECORDER_PARAMS: &[Param] =
+    &[Param::continuous("length", "Durée", 1.0, 600.0, 30.0, "s", Logarithmic).stepped()];
+
 impl ModuleKind {
     /// Tous les modules, dans l'ordre du menu d'ajout.
-    pub const ALL: [ModuleKind; 22] = [
+    pub const ALL: [ModuleKind; 23] = [
         ModuleKind::Keyboard,
         ModuleKind::Sequencer,
         ModuleKind::PianoRoll,
@@ -491,11 +497,12 @@ impl ModuleKind {
         ModuleKind::Delay,
         ModuleKind::Reverb,
         ModuleKind::Scope,
+        ModuleKind::Recorder,
         ModuleKind::Output,
     ];
 
     /// Tous les types de module, y compris ceux des sous-patchs.
-    pub const EVERY: [ModuleKind; 25] = [
+    pub const EVERY: [ModuleKind; 26] = [
         ModuleKind::Keyboard,
         ModuleKind::Sequencer,
         ModuleKind::PianoRoll,
@@ -517,6 +524,7 @@ impl ModuleKind {
         ModuleKind::Delay,
         ModuleKind::Reverb,
         ModuleKind::Scope,
+        ModuleKind::Recorder,
         ModuleKind::Output,
         ModuleKind::SubPatch,
         ModuleKind::SubInput,
@@ -551,6 +559,7 @@ impl ModuleKind {
             ModuleKind::SubInput => "sub_input",
             ModuleKind::SubOutput => "sub_output",
             ModuleKind::Scope => "scope",
+            ModuleKind::Recorder => "recorder",
         }
     }
 
@@ -583,10 +592,11 @@ impl ModuleKind {
             ModuleKind::Math => "Maths",
             ModuleKind::Sequencer => "Séquenceur",
             ModuleKind::PianoRoll => "Piano roll",
-            ModuleKind::SubPatch => "Sous-patch",
+            ModuleKind::SubPatch => "Groupe",
             ModuleKind::SubInput => "Entrées",
             ModuleKind::SubOutput => "Sorties",
             ModuleKind::Scope => "Oscilloscope",
+            ModuleKind::Recorder => "Enregistreur",
         }
     }
 
@@ -615,7 +625,7 @@ impl ModuleKind {
             ModuleKind::Math => MATH_INPUTS,
             ModuleKind::Envelope => ENVELOPE_INPUTS,
             ModuleKind::Vca => VCA_INPUTS,
-            ModuleKind::Output => OUTPUT_INPUTS,
+            ModuleKind::Output | ModuleKind::Recorder => OUTPUT_INPUTS,
         }
     }
 
@@ -638,7 +648,10 @@ impl ModuleKind {
             | ModuleKind::Math => AUDIO_OUTPUT,
             ModuleKind::Reverb | ModuleKind::Pan | ModuleKind::Chorus => STEREO_OUTPUTS,
             ModuleKind::Envelope | ModuleKind::Lfo => CONTROL_OUTPUT,
-            ModuleKind::Output | ModuleKind::SubOutput | ModuleKind::Scope => &[],
+            ModuleKind::Output
+            | ModuleKind::SubOutput
+            | ModuleKind::Scope
+            | ModuleKind::Recorder => &[],
             ModuleKind::SubPatch | ModuleKind::SubInput => BOUNDARY_OUTPUTS,
         }
     }
@@ -668,6 +681,7 @@ impl ModuleKind {
             ModuleKind::PianoRoll => PIANO_ROLL_PARAMS,
             ModuleKind::SubPatch | ModuleKind::SubInput | ModuleKind::SubOutput => &[],
             ModuleKind::Scope => SCOPE_PARAMS,
+            ModuleKind::Recorder => RECORDER_PARAMS,
         }
     }
 

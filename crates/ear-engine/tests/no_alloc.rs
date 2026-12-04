@@ -86,6 +86,16 @@ fn audio_thread_never_allocates() {
             .unwrap();
         previous = node;
     }
+    // Un enregistreur capte la fin de la chaîne.
+    let recorder = patch.add_node(ModuleKind::Recorder, [0.0, 0.0]);
+    for (port, input) in [("out", "in"), ("right", "right")] {
+        patch
+            .connect(
+                ear_patch::PortRef::new(previous, port),
+                ear_patch::PortRef::new(recorder, input),
+            )
+            .unwrap();
+    }
     // Le dernier module de la chaîne est stéréo.
     patch
         .connect(

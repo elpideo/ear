@@ -48,6 +48,10 @@ enum Message {
     NoteOn(u8),
     NoteOff(u8),
     AllNotesOff,
+    Playback {
+        playing: bool,
+        tempo: f64,
+    },
 }
 
 /// Erreur renvoyée par [`EngineHandle`].
@@ -140,6 +144,12 @@ impl EngineHandle {
         &self.meters
     }
 
+    /// Les mêmes mesures, à partager avec un autre fil (écriture des
+    /// enregistrements).
+    pub fn shared_meters(&self) -> Arc<MeterBank> {
+        self.meters.clone()
+    }
+
     /// Joue une note, comme le ferait le clavier MIDI (clavier à l'écran).
     pub fn note_on(&mut self, note: u8) -> Result<(), EngineError> {
         self.messages
@@ -159,6 +169,15 @@ impl EngineHandle {
     pub fn all_notes_off(&mut self) -> Result<(), EngineError> {
         self.messages
             .push(Message::AllNotesOff)
+            .map_err(|_| EngineError::QueueFull)
+    }
+
+    /// Lance ou arrête la lecture, pour un moteur sans hôte (application
+    /// autonome) : le moteur compte alors lui-même les battements, à partir
+    /// de zéro à chaque lancement.
+    pub fn set_playback(&mut self, playing: bool, tempo: f64) -> Result<(), EngineError> {
+        self.messages
+            .push(Message::Playback { playing, tempo })
             .map_err(|_| EngineError::QueueFull)
     }
 
@@ -429,6 +448,12 @@ impl Engine {
                 Ok(Message::NoteOn(note)) => self.note_on(note),
                 Ok(Message::NoteOff(note)) => self.note_off(note),
                 Ok(Message::AllNotesOff) => self.all_notes_off(),
+                Ok(Message::Playback { playing, tempo }) => {
+                    if playing && !self.transport.playing {
+                        self.transport.beats = 0.0;
+                    }
+                    self.set_host_transport(playing, Some(tempo), None);
+                }
                 Err(_) => return,
             }
         }
@@ -675,6 +700,21 @@ mod tests {
         handle.all_notes_off().unwrap();
         engine.process(&mut [0.0; 64]);
         assert!(sounding(&engine).is_empty());
+    }
+
+    #[test]
+    fn playback_starts_from_the_first_beat_at_the_given_tempo() {
+        let (mut handle, mut engine) = engine(48_000.0);
+        handle.set_playback(true, 120.0).unwrap();
+        engine.process(&mut [0.0; 24_000]);
+        assert!((engine.transport.beats - 1.0).abs() < 1e-9, "une noire");
+        handle.set_playback(false, 120.0).unwrap();
+        engine.process(&mut [0.0; 24_000]);
+        assert!((engine.transport.beats - 1.0).abs() < 1e-9, "à l'arrêt");
+        // Relancée, la lecture repart du début, au nouveau tempo.
+        handle.set_playback(true, 60.0).unwrap();
+        engine.process(&mut [0.0; 48_000]);
+        assert!((engine.transport.beats - 1.0).abs() < 1e-9);
     }
 
     #[test]

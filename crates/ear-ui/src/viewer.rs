@@ -15,7 +15,7 @@ use crate::keys::keyboard;
 use crate::knob::{KNOB_DIAMETER, format_value, knob};
 use crate::roll::piano_roll;
 use crate::scope::scope;
-use crate::{Change, PresetStore};
+use crate::{Change, Devices, PresetStore, RecorderKey, RecorderRequest, RecorderStatus};
 
 /// Largeur de la colonne d'un réglage, avant mise à l'échelle.
 const COLUMN_WIDTH: f32 = 62.0;
@@ -26,8 +26,8 @@ const SAMPLE_FIELD_WIDTH: f32 = 200.0;
 /// Largeur de la colonne d'un pas de séquenceur, avant mise à l'échelle.
 const STEP_WIDTH: f32 = 40.0;
 
-const AUDIO_COLOR: Color32 = Color32::from_rgb(0xE8, 0x9A, 0x3C);
-const CONTROL_COLOR: Color32 = Color32::from_rgb(0x4F, 0xB3, 0xD9);
+pub(crate) const AUDIO_COLOR: Color32 = Color32::from_rgb(0xE8, 0x9A, 0x3C);
+pub(crate) const CONTROL_COLOR: Color32 = Color32::from_rgb(0x4F, 0xB3, 0xD9);
 
 /// Broche d'un port. `level` est le niveau du signal qui y passe, s'il est
 /// connu : le câble s'éclaire avec lui.
@@ -50,6 +50,11 @@ pub(crate) fn wire_color(color: Color32, level: f32) -> Color32 {
     let brightness = 0.3 + 0.7 * glow;
     let scale = |channel: u8| (f32::from(channel) * brightness) as u8;
     Color32::from_rgb(scale(color.r()), scale(color.g()), scale(color.b()))
+}
+
+/// Indique si un module a des réglages à afficher sous ses ports.
+pub(crate) fn has_controls(kind: ModuleKind) -> bool {
+    !kind.params().is_empty() || kind == ModuleKind::SubPatch
 }
 
 /// Reconstruit la vue à partir du patch.
@@ -120,6 +125,28 @@ pub(crate) struct Viewer<'a> {
     pub levels: &'a HashMap<(NodeId, usize), f32>,
     /// Trace de chaque oscilloscope.
     pub scopes: &'a HashMap<NodeId, Vec<f32>>,
+    /// Module dont l'aide est à afficher.
+    pub help: &'a mut Option<ModuleKind>,
+    /// Action sur un groupe, à faire une fois le dessin terminé.
+    pub group_action: &'a mut Option<GroupAction>,
+    /// Périphériques proposés, dans l'application autonome.
+    pub devices: Option<&'a Devices>,
+    /// État des enregistreurs, quand l'hôte sait enregistrer.
+    pub recorders: Option<&'a HashMap<RecorderKey, RecorderStatus>>,
+    /// Demandes faites depuis les enregistreurs.
+    pub recorder_requests: &'a mut Vec<RecorderRequest>,
+    /// Enregistreur dont le dossier est à choisir, une fois le dessin
+    /// terminé.
+    pub pick_folder: &'a mut Option<NodeId>,
+}
+
+/// Action demandée sur un groupe depuis son corps.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(crate) enum GroupAction {
+    /// Remettre ses modules à plat.
+    Ungroup(NodeId),
+    /// Écrire son contenu dans un fichier.
+    Export(NodeId),
 }
 
 /// Modification des macros demandée depuis le menu d'un potentiomètre.
@@ -202,7 +229,7 @@ impl Viewer<'_> {
             .unwrap_or_else(|| current.clone());
         let response = ui.add(
             egui::TextEdit::singleline(&mut text)
-                .hint_text("Nom du sous-patch")
+                .hint_text("Nom du groupe")
                 .desired_width(SAMPLE_FIELD_WIDTH * scale * 0.7),
         );
         if response.lost_focus() {
@@ -212,13 +239,34 @@ impl Viewer<'_> {
             ui.data_mut(|d| d.insert_temp(memory, text));
         }
         ui.horizontal(|ui| {
-            if ui.button("Ouvrir").clicked() {
+            if ui
+                .button("Ouvrir")
+                .on_hover_text("Entrer dans le groupe (Tab)")
+                .clicked()
+            {
                 *self.open = Some(id);
             }
             if ui
-                .button("Enregistrer")
+                .button("Dégrouper")
+                .on_hover_text("Remettre ses modules à plat, à sa place")
+                .clicked()
+            {
+                *self.group_action = Some(GroupAction::Ungroup(id));
+            }
+        });
+        ui.horizontal(|ui| {
+            if ui
+                .button("Exporter…")
+                .on_hover_text("Écrire ce groupe dans un fichier, pour l'importer ailleurs")
+                .clicked()
+            {
+                *self.group_action = Some(GroupAction::Export(id));
+            }
+            if ui
+                .button("Ajouter à mes modules")
                 .on_hover_text(format!(
-                    "Enregistre ce sous-patch comme module réutilisable, sous son nom.\nDossier : {}",
+                    "Enregistre ce groupe sous son nom : il apparaîtra dans « Mes modules », \
+                     au menu du clic droit.\nDossier : {}",
                     self.modules.dir().display()
                 ))
                 .clicked()
@@ -230,6 +278,106 @@ impl Viewer<'_> {
                 });
             }
         });
+    }
+
+    /// Liste de choix du périphérique d'un module « Sortie » ou « Clavier ».
+    fn show_device(&mut self, id: NodeId, kind: ModuleKind, ui: &mut Ui, scale: f32) {
+        let Some(devices) = self.devices else {
+            return;
+        };
+        let (label, none, names) = match kind {
+            ModuleKind::Output => ("Sortie audio", "Celle du système", &devices.audio_outputs),
+            ModuleKind::Keyboard => ("Entrée MIDI", "Tous les claviers", &devices.midi_inputs),
+            _ => return,
+        };
+        let Some(node) = self.patch.node(id) else {
+            return;
+        };
+        let mut choice = node.device.clone();
+        ui.horizontal(|ui| {
+            ui.small(label);
+            let shown = choice.clone().unwrap_or_else(|| none.to_owned());
+            egui::ComboBox::from_id_salt(("ear-device", id.0))
+                .width(SAMPLE_FIELD_WIDTH * scale * 0.8)
+                .selected_text(shown)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut choice, None, none);
+                    for name in names {
+                        ui.selectable_value(&mut choice, Some(name.clone()), name);
+                    }
+                    // Un périphérique enregistré mais débranché reste affiché.
+                    if let Some(missing) = node.device.as_ref().filter(|d| !names.contains(d)) {
+                        ui.selectable_value(
+                            &mut choice,
+                            Some(missing.clone()),
+                            format!("{missing} (absent)"),
+                        );
+                    }
+                });
+        });
+        if choice != node.device {
+            let _ = self.patch.set_device(id, choice);
+        }
+    }
+
+    /// Corps d'un enregistreur : son dossier, la prise en direct et le rendu
+    /// hors ligne.
+    fn show_recorder(&mut self, id: NodeId, ui: &mut Ui, scale: f32) {
+        let Some(recorders) = self.recorders else {
+            ui.weak("L'enregistrement se fait dans l'application autonome.");
+            return;
+        };
+        let Some(node) = self.patch.node(id) else {
+            return;
+        };
+        let key: RecorderKey = (self.path.to_vec(), id);
+        let status = recorders.get(&key).cloned().unwrap_or_default();
+        ui.horizontal(|ui| {
+            let folder = node.folder.as_deref().unwrap_or("Musique/Ear (par défaut)");
+            let shown = std::path::Path::new(folder)
+                .file_name()
+                .map_or(folder.to_owned(), |name| {
+                    name.to_string_lossy().into_owned()
+                });
+            ui.small("Dossier");
+            ui.label(shown).on_hover_text(folder);
+            if ui.small_button("Choisir…").clicked() {
+                *self.pick_folder = Some(id);
+            }
+        });
+        ui.horizontal(|ui| {
+            if status.recording {
+                let stop = egui::Button::new("■ Arrêter").fill(Color32::from_rgb(0x8A, 0x22, 0x22));
+                if ui.add(stop).clicked() {
+                    self.recorder_requests
+                        .push(RecorderRequest::Stop(key.clone()));
+                }
+                let seconds = status.seconds as u64;
+                ui.label(format!("{:02}:{:02}", seconds / 60, seconds % 60));
+            } else if ui
+                .button("● Enregistrer")
+                .on_hover_text("Capte en direct ce qui arrive au module.")
+                .clicked()
+            {
+                self.recorder_requests
+                    .push(RecorderRequest::Start(key.clone()));
+            }
+            let render = ui
+                .add_enabled(!status.rendering, egui::Button::new("Rendre hors ligne"))
+                .on_hover_text(
+                    "Calcule d'un coup la durée réglée, lecture lancée : pour les patchs \
+                     qui jouent seuls (séquenceur, piano roll).",
+                );
+            if render.clicked() {
+                self.recorder_requests
+                    .push(RecorderRequest::Render(key.clone()));
+            }
+        });
+        if let Some(message) = &status.message {
+            ui.add(egui::Label::new(egui::RichText::new(message).small()).wrap())
+                .on_hover_text(message);
+        }
+        ui.set_max_width(SAMPLE_FIELD_WIDTH * scale * 1.6);
     }
 
     /// Dessine la grille d'un piano roll et applique les notes modifiées.
@@ -488,14 +636,39 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
         _scale: f32,
         snarl: &mut Snarl<NodeId>,
     ) {
-        ui.label(self.title(&snarl[node]));
-        if ui
-            .small_button("×")
-            .on_hover_text("Supprimer ce module")
-            .clicked()
-        {
-            *self.removal = Some(node);
-        }
+        let id = snarl[node];
+        ui.label(self.title(&id));
+        let Some(patch_node) = self.patch.node(id) else {
+            return;
+        };
+        let (kind, collapsed) = (patch_node.kind, patch_node.collapsed);
+        // Les boutons se rangent à droite du titre.
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if ui
+                .small_button("×")
+                .on_hover_text("Supprimer ce module")
+                .clicked()
+            {
+                *self.removal = Some(node);
+            }
+            if ui
+                .small_button("?")
+                .on_hover_text("Aide : à quoi sert ce module, comment le brancher")
+                .clicked()
+            {
+                *self.help = Some(kind);
+            }
+            if has_controls(kind) {
+                let (label, hint) = if collapsed {
+                    ("+", "Afficher les réglages")
+                } else {
+                    ("−", "Masquer les réglages")
+                };
+                if ui.small_button(label).on_hover_text(hint).clicked() {
+                    let _ = self.patch.set_collapsed(id, !collapsed);
+                }
+            }
+        });
     }
 
     fn inputs(&mut self, node: &NodeId) -> usize {
@@ -560,8 +733,9 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
     }
 
     fn has_body(&mut self, node: &NodeId) -> bool {
-        self.kind(*node)
-            .is_some_and(|kind| !kind.params().is_empty() || kind == ModuleKind::SubPatch)
+        self.patch
+            .node(*node)
+            .is_some_and(|node| has_controls(node.kind) && !node.collapsed)
     }
 
     fn show_body(
@@ -580,7 +754,12 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
         let kind = patch_node.kind;
         ui.vertical(|ui| {
             match kind {
-                ModuleKind::Keyboard => self.show_keys(id, ui, scale),
+                ModuleKind::Keyboard => {
+                    self.show_device(id, kind, ui, scale);
+                    self.show_keys(id, ui, scale);
+                }
+                ModuleKind::Output => self.show_device(id, kind, ui, scale),
+                ModuleKind::Recorder => self.show_recorder(id, ui, scale),
                 ModuleKind::Sampler => self.show_sample(id, ui, scale),
                 ModuleKind::PianoRoll => self.show_roll(id, ui, scale),
                 ModuleKind::SubPatch => self.show_subpatch(id, ui, scale),

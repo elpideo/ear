@@ -10,7 +10,9 @@ ear/
 │   ├── ear-patch/    # Description du graphe : nœuds, ports, câbles, paramètres (serde)
 │   ├── ear-engine/   # Compilation du patch en graphe exécutable, DSP, temps réel
 │   ├── ear-ui/       # Éditeur de nœuds (egui + egui-snarl)
-│   └── ear-plugin/   # Enveloppe nih-plug : CLAP, VST3, autonome
+│   ├── ear-host/     # Liaison éditeur ↔ moteur, écriture des enregistrements
+│   ├── ear-plugin/   # Enveloppe nih-plug : CLAP, VST3
+│   └── ear-app/      # Application autonome « ear » : eframe, cpal, midir
 └── docs/
 ```
 
@@ -141,6 +143,54 @@ Limites connues :
   simple message de paramètre ;
 - regrouper des modules libère les macros qui les pilotaient ;
 - le délai reste mono.
+
+## Jalon 5 : l'application autonome
+
+L'usage principal devient la version autonome (voir la révision du jalon 5
+dans [decisions.md](decisions.md), « Plugin plutôt qu'application
+autonome »).
+
+### Sorties définies par des nœuds
+
+- [x] Application autonome `ear` à part entière, à la place de celle de
+  nih-plug : fenêtre redimensionnable, lecture et tempo, session gardée
+  d'un lancement à l'autre
+- [x] Module « Sortie » : choix de la sortie audio, ouverte à sa fréquence
+  propre ; retour à la sortie du système si elle disparaît
+- [x] Module « Clavier » : choix du clavier MIDI écouté (tous par défaut),
+  claviers branchés en cours de route pris en compte
+- [x] Module « Enregistreur » : prise en direct en WAV stéréo, et rendu hors
+  ligne d'une durée réglée
+
+### Groupes à la manière de Blender
+
+- [x] Tab pour entrer dans le groupe sélectionné ou en sortir, Ctrl+G pour
+  grouper
+- [x] Dégrouper, en gardant câbles et macros
+- [x] Exporter un groupe dans un fichier, l'importer dans n'importe quel
+  niveau ; les groupes s'imbriquent
+- [x] Ouvrir et enregistrer un patch entier dans un fichier
+
+### Éditeur
+
+- [x] Fenêtre redimensionnable, dans l'application comme dans le plugin
+- [x] Bouton « ? » sur chaque module : rôle, branchement, rôle de chaque
+  port et réglage ; aide générale et explication des couleurs des broches
+- [x] Bouton « − / + » pour masquer ou afficher les réglages d'un module
+
+État du jalon 5 : tout est couvert par des tests automatiques, sauf ce qui
+demande un écran ou un périphérique : l'application a été lancée sans
+erreur, mais ni sa fenêtre, ni le choix des périphériques, ni une prise
+réelle n'ont été vérifiés à la main.
+
+Limites connues :
+
+- quatre enregistreurs au plus enregistrent à la fois ;
+- changer de sortie audio arrête les prises en cours ;
+- le rendu hors ligne ne joue aucune note au clavier : il sert aux patchs
+  qui jouent seuls ;
+- tous les modules « Clavier » reçoivent les notes de tous les claviers MIDI
+  écoutés.
 
 ## Points à trancher
 

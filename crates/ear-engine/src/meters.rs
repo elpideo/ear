@@ -18,6 +18,11 @@ pub const METER_SLOTS: usize = 512;
 pub const SCOPE_SLOTS: usize = 4;
 /// Nombre de points d'une trace d'oscilloscope.
 pub const SCOPE_POINTS: usize = 256;
+/// Nombre d'enregistreurs servis.
+pub const RECORD_SLOTS: usize = 4;
+/// Nombre d'images stéréo gardées pour chaque enregistreur, le temps que le
+/// fil d'écriture les lise : plus d'une seconde à 48 kHz.
+pub const RECORD_FRAMES: usize = 1 << 16;
 
 /// Cases partagées entre le moteur et l'interface.
 pub struct MeterBank {
@@ -27,6 +32,11 @@ pub struct MeterBank {
     scope_heads: Vec<AtomicUsize>,
     /// Touches enfoncées : un bit par note MIDI, en deux moitiés.
     notes: [AtomicU64; 2],
+    /// Signal reçu par chaque enregistreur : gauche et droite entrelacées,
+    /// en anneau.
+    records: Vec<AtomicU32>,
+    /// Nombre total d'images écrites par chaque enregistreur.
+    record_heads: Vec<AtomicU64>,
 }
 
 impl Default for MeterBank {
@@ -37,6 +47,8 @@ impl Default for MeterBank {
             scopes: zeros(SCOPE_SLOTS * SCOPE_POINTS),
             scope_heads: (0..SCOPE_SLOTS).map(|_| AtomicUsize::new(0)).collect(),
             notes: [AtomicU64::new(0), AtomicU64::new(0)],
+            records: zeros(RECORD_SLOTS * RECORD_FRAMES * 2),
+            record_heads: (0..RECORD_SLOTS).map(|_| AtomicU64::new(0)).collect(),
         }
     }
 }
@@ -79,6 +91,50 @@ impl MeterBank {
             .collect()
     }
 
+    /// Ajoute un bloc au signal de l'enregistreur `slot`.
+    pub(crate) fn push_record(&self, slot: usize, left: &[f32], right: &[f32]) {
+        let Some(head) = self.record_heads.get(slot) else {
+            return;
+        };
+        let start = head.load(Ordering::Relaxed);
+        let ring = &self.records[slot * RECORD_FRAMES * 2..(slot + 1) * RECORD_FRAMES * 2];
+        for (i, (&l, &r)) in left.iter().zip(right).enumerate() {
+            let position = (start as usize + i) % RECORD_FRAMES * 2;
+            ring[position].store(l.to_bits(), Ordering::Relaxed);
+            ring[position + 1].store(r.to_bits(), Ordering::Relaxed);
+        }
+        // Publié après les échantillons : le lecteur ne voit que des images
+        // complètes.
+        head.store(start + left.len() as u64, Ordering::Release);
+    }
+
+    /// Nombre total d'images reçues par l'enregistreur `slot`.
+    pub fn record_head(&self, slot: usize) -> u64 {
+        self.record_heads
+            .get(slot)
+            .map_or(0, |head| head.load(Ordering::Acquire))
+    }
+
+    /// Lit les images `from..to` de l'enregistreur `slot`, gauche et droite
+    /// entrelacées. Seules les [`RECORD_FRAMES`] dernières sont gardées :
+    /// les plus anciennes sont perdues, et lues comme du silence.
+    pub fn read_record(&self, slot: usize, from: u64, to: u64, out: &mut Vec<f32>) {
+        if slot >= RECORD_SLOTS {
+            return;
+        }
+        let oldest = to.saturating_sub(RECORD_FRAMES as u64);
+        let ring = &self.records[slot * RECORD_FRAMES * 2..(slot + 1) * RECORD_FRAMES * 2];
+        for frame in from..to {
+            if frame < oldest {
+                out.extend([0.0, 0.0]);
+                continue;
+            }
+            let position = frame as usize % RECORD_FRAMES * 2;
+            out.push(f32::from_bits(ring[position].load(Ordering::Relaxed)));
+            out.push(f32::from_bits(ring[position + 1].load(Ordering::Relaxed)));
+        }
+    }
+
     pub(crate) fn set_notes(&self, notes: u128) {
         self.notes[0].store(notes as u64, Ordering::Relaxed);
         self.notes[1].store((notes >> 64) as u64, Ordering::Relaxed);
@@ -107,6 +163,8 @@ pub struct MeterLayout {
     levels: HashMap<(FlatId, usize), usize>,
     /// Rang de l'oscilloscope de chaque module « Oscilloscope ».
     scopes: HashMap<FlatId, usize>,
+    /// Rang de chaque module « Enregistreur ».
+    records: HashMap<FlatId, usize>,
 }
 
 impl MeterLayout {
@@ -119,6 +177,11 @@ impl MeterLayout {
     pub fn scope_slot(&self, id: FlatId) -> Option<usize> {
         self.scopes.get(&id).copied()
     }
+
+    /// Rang de l'enregistreur `id`.
+    pub fn record_slot(&self, id: FlatId) -> Option<usize> {
+        self.records.get(&id).copied()
+    }
 }
 
 /// Répartition des mesures d'un patch, identique à celle que suit le graphe
@@ -127,7 +190,14 @@ pub fn meter_layout(patch: &Patch) -> Result<MeterLayout, PatchError> {
     let mut layout = MeterLayout::default();
     let mut next_level = 0;
     let mut next_scope = 0;
+    let mut next_record = 0;
     for node in flatten(patch)? {
+        if node.node.kind == ModuleKind::Recorder {
+            if next_record < RECORD_SLOTS {
+                layout.records.insert(node.id, next_record);
+            }
+            next_record += 1;
+        }
         for output in 0..node.node.kind.outputs().len() {
             if next_level < METER_SLOTS {
                 layout.levels.insert((node.id, output), next_level);

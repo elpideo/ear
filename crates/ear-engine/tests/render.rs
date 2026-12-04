@@ -1,6 +1,8 @@
 //! Rendu hors ligne : déterminisme et contenu du patch de référence.
 
-use ear_engine::{NoteEvent, Transport, render, render_to_wav, render_with};
+use ear_engine::{
+    NoteEvent, Transport, compile, engine, render, render_recorder, render_to_wav, render_with,
+};
 use ear_patch::{ModuleKind, Patch, PortRef};
 
 const SR: u32 = 48_000;
@@ -588,4 +590,56 @@ fn a_mono_keyboard_stays_mono_next_to_a_polyphonic_piano_roll() {
     let two = level(&[NoteEvent::on(0.0, 60), NoteEvent::on(0.01, 67)]);
     assert!(one > 0.1);
     assert!((two / one - 1.0).abs() < 0.05, "{two} / {one}");
+}
+
+#[test]
+fn a_recorder_receives_what_is_plugged_into_it() {
+    // Séquenceur → oscillateur → panoramique à droite → enregistreur ; la
+    // sortie générale ne reçoit rien.
+    let mut patch = Patch::new();
+    let sequencer = patch.add_node(ModuleKind::Sequencer, [0.0, 0.0]);
+    let osc = patch.add_node(ModuleKind::Oscillator, [0.0, 0.0]);
+    let pan = patch.add_node(ModuleKind::Pan, [0.0, 0.0]);
+    let recorder = patch.add_node(ModuleKind::Recorder, [0.0, 0.0]);
+    patch.add_node(ModuleKind::Output, [0.0, 0.0]);
+    patch.set_param(pan, "pan", 1.0).unwrap();
+    for (from, from_port, to, to_port) in [
+        (sequencer, "pitch", osc, "pitch"),
+        (osc, "out", pan, "in"),
+        (pan, "out", recorder, "in"),
+        (pan, "right", recorder, "right"),
+    ] {
+        patch
+            .connect(PortRef::new(from, from_port), PortRef::new(to, to_port))
+            .unwrap();
+    }
+    let [left, right] = render_recorder(&patch, &[], recorder, 48_000, 0.5, 120.0).unwrap();
+    assert_eq!((left.len(), right.len()), (24_000, 24_000));
+    assert!(peak(&left) < 1e-3, "tout est à droite");
+    assert!(peak(&right) > 0.1);
+    // Le rendu est déterministe, et la sortie générale reste muette.
+    let again = render_recorder(&patch, &[], recorder, 48_000, 0.5, 120.0).unwrap();
+    assert_eq!(again, [left, right]);
+    assert!(peak(&render(&patch, 48_000, 0.5, &[]).unwrap()) == 0.0);
+    // Un module qui n'est pas un enregistreur est refusé.
+    assert!(render_recorder(&patch, &[], osc, 48_000, 0.5, 120.0).is_err());
+}
+
+#[test]
+fn a_recorder_inside_a_group_is_reached_by_its_path() {
+    let mut patch = Patch::new();
+    let osc = patch.add_node(ModuleKind::Oscillator, [0.0, 0.0]);
+    let recorder = patch.add_node(ModuleKind::Recorder, [0.0, 0.0]);
+    patch
+        .connect(PortRef::new(osc, "out"), PortRef::new(recorder, "in"))
+        .unwrap();
+    let group = patch.group(&[osc, recorder]).unwrap();
+    let [left, right] = render_recorder(&patch, &[group], recorder, 48_000, 0.1, 120.0).unwrap();
+    assert!(peak(&left) > 0.1);
+    assert_eq!(left, right, "sans câble à droite, la gauche des deux côtés");
+    // Le moteur temps réel publie le même signal.
+    let (handle, mut engine) = engine(48_000.0);
+    engine.install(compile(&patch).unwrap());
+    engine.process(&mut [0.0; 480]);
+    assert_eq!(handle.meters().record_head(0), 480);
 }

@@ -1,0 +1,464 @@
+//! Aide intégrée : à quoi sert chaque module, comment le brancher, et ce que
+//! veulent dire les couleurs des broches.
+
+use ear_patch::{ModuleKind, Port, SignalKind};
+use egui::{RichText, Ui};
+
+use crate::viewer::{AUDIO_COLOR, CONTROL_COLOR};
+
+/// Aide d'un module.
+pub(crate) struct ModuleHelp {
+    /// À quoi sert le module.
+    pub summary: &'static str,
+    /// Comment le brancher, avec un exemple.
+    pub wiring: &'static str,
+}
+
+/// Aide d'un module.
+pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
+    let (summary, wiring) = match kind {
+        ModuleKind::Keyboard => (
+            "Point d'entrée des notes : celles du clavier MIDI et celles du clavier à \
+             l'écran, jouable à la souris. Il règle aussi la polyphonie.",
+            "Branchez « Hauteur » sur l'entrée « Hauteur » d'un oscillateur, et « Gate » \
+             sur l'entrée « Gate » d'une enveloppe. Sans clavier, aucune note jouée ne \
+             parvient au patch.",
+        ),
+        ModuleKind::Sequencer => (
+            "Joue en boucle une suite de huit pas, au tempo. Chaque pas a sa note et peut \
+             être éteint ; un accord peut être joué sur chaque pas.",
+            "Se branche comme un clavier : « Hauteur » vers un oscillateur, « Gate » vers \
+             une enveloppe. Il ne joue que pendant la lecture (bouton ▶ de la version \
+             autonome, ou lecture de l'hôte).",
+        ),
+        ModuleKind::PianoRoll => (
+            "Mélodie dessinée sur une grille et jouée en boucle au tempo. Clic sur une \
+             case vide : ajouter une note ; clic sur une note : l'effacer.",
+            "Se branche comme un clavier : « Hauteur » vers un oscillateur, « Gate » vers \
+             une enveloppe. Il ne joue que pendant la lecture.",
+        ),
+        ModuleKind::Oscillator => (
+            "Source sonore de base : produit une onde (sinus, scie, carré, triangle) à la \
+             hauteur demandée.",
+            "Entrée « Hauteur » : la sortie « Hauteur » d'un clavier. Sortie : vers un \
+             filtre, un VCA ou directement la sortie. Sans câble de hauteur, il joue le do \
+             central en continu. Pour de la FM, branchez un second oscillateur sur \
+             l'entrée « FM » et montez l'indice FM.",
+        ),
+        ModuleKind::Wavetable => (
+            "Oscillateur dont le timbre se déplace entre plusieurs formes d'onde d'une \
+             table, selon la position.",
+            "Comme un oscillateur : « Hauteur » depuis un clavier, sortie vers un filtre ou \
+             un VCA. Branchez un LFO ou une enveloppe sur « Position » pour que le timbre \
+             évolue.",
+        ),
+        ModuleKind::Noise => (
+            "Bruit blanc : un souffle qui contient toutes les fréquences. Utile pour les \
+             percussions, le vent, les attaques.",
+            "Sortie vers un filtre (pour colorer le souffle) puis un VCA piloté par une \
+             enveloppe.",
+        ),
+        ModuleKind::Sampler => (
+            "Lit un fichier WAV à chaque déclenchement, transposé selon la hauteur.",
+            "« Gate » depuis un clavier ou un séquenceur, « Hauteur » depuis la même \
+             source. Choisissez le fichier avec « Parcourir… ». La note de référence est \
+             le do central : le fichier y est lu à sa hauteur d'origine.",
+        ),
+        ModuleKind::Filter => (
+            "Filtre passe-bas résonant : retire les aigus au-dessus de la fréquence de \
+             coupure. C'est lui qui rend un son plus sombre ou plus brillant.",
+            "« Entrée » : le son d'un oscillateur. « Coupure » : une modulation, par \
+             exemple une enveloppe ou un LFO, dosée par le réglage « Modulation ». Sortie \
+             vers un VCA.",
+        ),
+        ModuleKind::Envelope => (
+            "Enveloppe ADSR : une courbe qui monte quand une touche est enfoncée (attaque, \
+             déclin, maintien) et redescend quand elle est relâchée (relâche).",
+            "« Gate » depuis un clavier. Sortie vers l'entrée « Niveau » d'un VCA pour \
+             façonner le volume, ou vers « Coupure » d'un filtre pour façonner le timbre.",
+        ),
+        ModuleKind::Lfo => (
+            "Oscillateur lent (moins de 50 Hz) : il ne s'entend pas, il fait bouger un \
+             autre réglage (vibrato, trémolo, filtre qui ondule).",
+            "Sortie vers une entrée bleue : « Coupure » d'un filtre, « Niveau » d'un VCA, \
+             « Position » d'un panoramique ou d'une table d'ondes.",
+        ),
+        ModuleKind::Vca => (
+            "Amplificateur commandé : règle le volume d'un son selon un signal de contrôle.",
+            "« Entrée » : le son. « Niveau » : une enveloppe, pour que le son ne joue que \
+             pendant la note. Sans câble de niveau, le son passe en permanence, au gain \
+             réglé.",
+        ),
+        ModuleKind::Mixer => (
+            "Additionne jusqu'à quatre sons, chacun avec son niveau.",
+            "Branchez plusieurs sources sur les entrées 1 à 4, et la sortie vers un effet \
+             ou la sortie générale.",
+        ),
+        ModuleKind::Pan => (
+            "Place un son mono entre la gauche et la droite.",
+            "« Entrée » : le son. Les deux sorties vont vers « Gauche » et « Droite » de la \
+             sortie générale (ou d'un enregistreur). Un LFO sur « Position » fait \
+             voyager le son.",
+        ),
+        ModuleKind::Math => (
+            "Combine deux signaux (somme, différence, produit, minimum, maximum), puis \
+             applique un gain et un décalage. Sert autant à l'audio qu'aux modulations.",
+            "« A » et « B » acceptent tout signal. Exemple : un LFO sur A et une enveloppe \
+             sur B, opération « A × B », pour une modulation qui suit la note.",
+        ),
+        ModuleKind::Distortion => (
+            "Sature le son : l'écrête doucement pour lui ajouter des harmoniques.",
+            "À placer après un oscillateur ou un filtre, avant le VCA ou la sortie.",
+        ),
+        ModuleKind::Compressor => (
+            "Réduit l'écart entre les passages forts et faibles. L'entrée « Détection » \
+             permet de faire baisser un son quand un autre joue (effet de pompe).",
+            "« Entrée » : le son à compresser. « Détection » (facultative) : le son qui \
+             commande la compression ; sans câble, c'est l'entrée elle-même.",
+        ),
+        ModuleKind::Chorus => (
+            "Double le son avec de légers décalages qui varient : il paraît plus large, \
+             plus riche. Sortie stéréo.",
+            "À placer en fin de chaîne : les deux sorties vers « Gauche » et « Droite » de \
+             la sortie générale.",
+        ),
+        ModuleKind::Phaser => (
+            "Creuse dans le spectre des encoches qui se déplacent : un son qui tourne, \
+             qui « respire ».",
+            "Entre la source et la sortie, souvent après un filtre.",
+        ),
+        ModuleKind::Delay => (
+            "Écho : répète le son après un temps réglable, chaque répétition plus faible.",
+            "Entre la source et la sortie. Le dosage règle la part d'écho.",
+        ),
+        ModuleKind::Reverb => (
+            "Réverbération : donne l'impression d'une pièce, d'une salle. Sortie stéréo.",
+            "En fin de chaîne : les deux sorties vers « Gauche » et « Droite » de la \
+             sortie générale.",
+        ),
+        ModuleKind::Scope => (
+            "Oscilloscope : dessine la forme du signal qui lui arrive. Il ne produit aucun \
+             son.",
+            "Branchez n'importe quelle sortie sur son entrée, en plus de ses autres câbles : \
+             une sortie peut alimenter plusieurs entrées.",
+        ),
+        ModuleKind::Recorder => (
+            "Enregistre sur disque, en fichier WAV stéréo, ce qui lui arrive. « ● Enregistrer » \
+             capte en direct ce que vous jouez ; « Rendre hors ligne » calcule d'un coup la \
+             durée réglée, lecture lancée (pour les patchs qui jouent seuls : séquenceur, \
+             piano roll). Il ne produit aucun son.",
+            "Branchez sur « Gauche » (et « Droite ») ce que vous voulez enregistrer, en plus \
+             de la sortie générale : par exemple les deux sorties d'une réverbe. Une sortie \
+             peut alimenter plusieurs entrées. Les fichiers vont dans le dossier choisi \
+             (Musique/Ear par défaut).",
+        ),
+        ModuleKind::Output => (
+            "Sortie générale : ce qui y arrive part vers les haut-parleurs (ou vers l'hôte, \
+             dans un plugin). Dans la version autonome, c'est aussi là qu'on choisit la \
+             sortie audio.",
+            "Branchez le dernier module de la chaîne sur « Gauche ». Sans câble sur \
+             « Droite », la gauche est envoyée des deux côtés.",
+        ),
+        ModuleKind::SubPatch => (
+            "Groupe de modules rangés dans un seul nœud, comme les groupes de nœuds de \
+             Blender. « Ouvrir » (ou Tab) pour entrer dedans, « Dégrouper » pour remettre \
+             les modules à plat, « Exporter » pour le réutiliser ailleurs.",
+            "Ses entrées et sorties sont celles des modules « Entrées » et « Sorties » qu'il \
+             contient. Un groupe peut contenir d'autres groupes.",
+        ),
+        ModuleKind::SubInput => (
+            "À l'intérieur d'un groupe : ce qui arrive sur les entrées du groupe, vu de \
+             l'extérieur.",
+            "Branchez ses sorties sur les modules du groupe qui doivent recevoir ces \
+             signaux.",
+        ),
+        ModuleKind::SubOutput => (
+            "À l'intérieur d'un groupe : ce qui repart par les sorties du groupe.",
+            "Branchez sur ses entrées les modules du groupe dont le signal doit sortir.",
+        ),
+    };
+    ModuleHelp { summary, wiring }
+}
+
+/// Rôle d'un port : la description propre au module, ou à défaut celle que
+/// partagent les ports de même identifiant.
+pub(crate) fn port_help(kind: ModuleKind, port: &str, input: bool) -> Option<&'static str> {
+    let specific = match (kind, port, input) {
+        (ModuleKind::Keyboard | ModuleKind::Sequencer | ModuleKind::PianoRoll, "pitch", false) => {
+            "Hauteur de la note jouée, en octaves par rapport au do central."
+        }
+        (ModuleKind::Keyboard | ModuleKind::Sequencer | ModuleKind::PianoRoll, "gate", false) => {
+            "Vaut 1 tant que la note est tenue, 0 sinon : déclenche les enveloppes."
+        }
+        (ModuleKind::Oscillator, "fm", true) => {
+            "Modulation de phase : un second oscillateur, dosé par l'indice FM."
+        }
+        (ModuleKind::Wavetable, "position", true) => {
+            "Déplace le timbre dans la table, en plus du réglage « Position »."
+        }
+        (ModuleKind::Filter, "cutoff", true) => {
+            "Modulation de la coupure (enveloppe, LFO), dosée par le réglage « Modulation »."
+        }
+        (ModuleKind::Vca, "cv", true) => "Niveau : multiplie le son, d'ordinaire une enveloppe.",
+        (ModuleKind::Compressor, "sidechain", true) => {
+            "Son qui commande la compression ; sans câble, l'entrée elle-même."
+        }
+        (ModuleKind::Pan, "pan", true) => "Déplace le son, en plus du réglage « Position ».",
+        (ModuleKind::Math, "a" | "b", true) => "Signal à combiner, audio ou contrôle.",
+        (ModuleKind::Scope, "in", true) => "Signal à afficher, audio ou contrôle.",
+        (ModuleKind::Output, "in", true) => "Canal gauche ; seul, il alimente les deux canaux.",
+        (ModuleKind::Output, "right", true) => "Canal droit.",
+        (ModuleKind::Recorder, "in", true) => {
+            "Canal gauche ; seul, il est enregistré des deux côtés."
+        }
+        (ModuleKind::Recorder, "right", true) => "Canal droit.",
+        (ModuleKind::Sampler, "gate", true) => "Chaque front montant relance la lecture.",
+        (ModuleKind::Envelope, "gate", true) => {
+            "La courbe monte quand il passe à 1 et redescend quand il retombe."
+        }
+        (ModuleKind::Envelope | ModuleKind::Lfo, "out", false) => {
+            "Signal de modulation, de 0 à 1 pour l'enveloppe, de -1 à 1 pour le LFO."
+        }
+        (ModuleKind::SubPatch, _, true) => "Entrée du groupe, reprise par son module « Entrées ».",
+        (ModuleKind::SubPatch, _, false) => {
+            "Sortie du groupe, alimentée par son module « Sorties »."
+        }
+        (ModuleKind::SubInput, _, false) => "Ce qui arrive sur l'entrée de même rang du groupe.",
+        (ModuleKind::SubOutput, _, true) => "Ce qui repart par la sortie de même rang du groupe.",
+        (_, "in" | "in1" | "in2" | "in3" | "in4", true) => "Son à traiter.",
+        (_, "pitch", true) => {
+            "Hauteur : la sortie « Hauteur » d'un clavier, d'un séquenceur ou d'un piano roll."
+        }
+        (_, "out", false) => "Signal produit par le module (canal gauche s'il est stéréo).",
+        (_, "right", false) => {
+            "Canal droit. Seule, la sortie gauche se câble comme une sortie mono."
+        }
+        _ => return None,
+    };
+    Some(specific)
+}
+
+/// Rôle d'un réglage.
+pub(crate) fn param_help(kind: ModuleKind, param: &str) -> Option<&'static str> {
+    if kind == ModuleKind::Sequencer {
+        if param.starts_with("pitch") {
+            return Some("Note du pas, en demi-tons au-dessus ou au-dessous du do central.");
+        }
+        if param.starts_with("on") {
+            return Some("Le pas joue (case cochée) ou reste muet.");
+        }
+    }
+    let text = match (kind, param) {
+        (ModuleKind::Keyboard, "octave") => "Décale toutes les notes d'une à trois octaves.",
+        (ModuleKind::Keyboard | ModuleKind::PianoRoll, "voices") => {
+            "Nombre de notes jouées à la fois. Au-delà de 1, les modules qui suivent sont \
+             dupliqués, un par voix."
+        }
+        (ModuleKind::Keyboard, "legato") => {
+            "En monophonie : une note jouée sans relâcher la précédente ne relance pas les \
+             enveloppes."
+        }
+        (ModuleKind::Sequencer, "rate") => "Durée d'un pas, en fraction de ronde.",
+        (ModuleKind::Sequencer, "steps") => "Nombre de pas joués avant de reboucler.",
+        (ModuleKind::Sequencer, "gate") => "Part du pas pendant laquelle la note est tenue.",
+        (ModuleKind::Sequencer, "chord") => "Accord joué au-dessus de la note de chaque pas.",
+        (ModuleKind::PianoRoll, "bars") => "Longueur de la boucle, en mesures de quatre temps.",
+        (ModuleKind::Oscillator | ModuleKind::Lfo, "waveform") => "Forme de l'onde.",
+        (ModuleKind::Oscillator, "fm") => "Profondeur de la modulation reçue sur l'entrée « FM ».",
+        (ModuleKind::Wavetable, "table") => "Famille de formes d'onde parcourue.",
+        (ModuleKind::Wavetable, "position") => "Point de la table : du premier au dernier timbre.",
+        (_, "tune") => "Transposition, en demi-tons.",
+        (_, "fine") => "Accord fin, en centièmes de demi-ton.",
+        (ModuleKind::Filter, "cutoff") => "Fréquence au-dessus de laquelle les aigus sont retirés.",
+        (ModuleKind::Filter, "resonance") => "Accentue les fréquences proches de la coupure.",
+        (ModuleKind::Filter, "mod_amount") => {
+            "Effet de l'entrée « Coupure », en octaves ; négatif, la modulation ferme le filtre."
+        }
+        (ModuleKind::Envelope, "attack") => "Temps de montée, à l'enfoncement.",
+        (ModuleKind::Envelope, "decay") => "Temps de descente vers le maintien.",
+        (ModuleKind::Envelope, "sustain") => "Niveau tenu tant que la touche est enfoncée.",
+        (ModuleKind::Envelope, "release") => "Temps de retombée, au relâchement.",
+        (ModuleKind::Lfo, "rate") | (ModuleKind::Chorus | ModuleKind::Phaser, "rate") => {
+            "Vitesse de l'oscillation."
+        }
+        (ModuleKind::Lfo, "depth") => "Amplitude de la modulation produite.",
+        (ModuleKind::Chorus | ModuleKind::Phaser, "depth") => "Ampleur du mouvement.",
+        (ModuleKind::Vca, "gain") => "Volume, multiplié par l'entrée « Niveau ».",
+        (ModuleKind::Output, "volume") => "Volume général.",
+        (ModuleKind::Noise | ModuleKind::Sampler | ModuleKind::Distortion, "level") => {
+            "Volume en sortie."
+        }
+        (ModuleKind::Sampler, "loop") => "Relit le fichier en boucle tant que la note est tenue.",
+        (ModuleKind::Mixer, _) => "Niveau de l'entrée de même numéro.",
+        (ModuleKind::Pan, "pan") => "Position : -1 à gauche, 0 au centre, 1 à droite.",
+        (ModuleKind::Math, "op") => "Opération entre A et B.",
+        (ModuleKind::Math, "scale") => "Gain appliqué au résultat.",
+        (ModuleKind::Math, "offset") => "Valeur ajoutée au résultat.",
+        (ModuleKind::Distortion, "drive") => "Force de la saturation.",
+        (ModuleKind::Compressor, "threshold") => "Niveau au-dessus duquel le son est réduit.",
+        (ModuleKind::Compressor, "ratio") => "Force de la réduction au-dessus du seuil.",
+        (ModuleKind::Compressor, "attack") => "Rapidité de la réduction.",
+        (ModuleKind::Compressor, "release") => "Rapidité du retour à la normale.",
+        (ModuleKind::Compressor, "makeup") => "Gain ajouté après compression.",
+        (ModuleKind::Phaser, "feedback") => "Accentue les encoches : son plus métallique.",
+        (ModuleKind::Delay, "time") => "Temps entre deux répétitions.",
+        (ModuleKind::Delay, "feedback") => "Part de chaque répétition réinjectée.",
+        (ModuleKind::Reverb, "size") => "Taille de la pièce, donc durée de la réverbération.",
+        (ModuleKind::Reverb, "damping") => "Absorbe les aigus des réflexions : son plus feutré.",
+        (_, "mix") => "Dosage entre le son d'origine (0) et le son traité (1).",
+        (ModuleKind::Recorder, "length") => "Durée d'un rendu hors ligne.",
+        (ModuleKind::Scope, "time") => "Durée affichée : courte pour l'audio, longue pour un LFO.",
+        _ => return None,
+    };
+    Some(text)
+}
+
+/// Pastille de la couleur d'un type de signal.
+fn swatch(ui: &mut Ui, kind: SignalKind) {
+    let color = match kind {
+        SignalKind::Audio => AUDIO_COLOR,
+        SignalKind::Control => CONTROL_COLOR,
+    };
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
+    ui.painter().circle_filled(rect.center(), 5.0, color);
+}
+
+/// Liste des ports d'un module, avec leur couleur et leur rôle.
+fn ports(ui: &mut Ui, kind: ModuleKind, title: &str, ports: &[Port], input: bool) {
+    if ports.is_empty() {
+        return;
+    }
+    ui.add_space(6.0);
+    ui.label(RichText::new(title).strong());
+    for port in ports {
+        ui.horizontal_wrapped(|ui| {
+            swatch(ui, port.kind);
+            ui.label(RichText::new(port.label).strong());
+            ui.label(port_help(kind, port.id, input).unwrap_or(""));
+        });
+    }
+}
+
+/// Explication des couleurs des broches et des câbles.
+pub(crate) fn color_legend(ui: &mut Ui) {
+    ui.label(RichText::new("Couleur des broches").strong());
+    ui.horizontal_wrapped(|ui| {
+        swatch(ui, SignalKind::Audio);
+        ui.label(
+            "Orange : audio. Le son lui-même, qui vibre des centaines ou des milliers de \
+             fois par seconde.",
+        );
+    });
+    ui.horizontal_wrapped(|ui| {
+        swatch(ui, SignalKind::Control);
+        ui.label(
+            "Bleu : contrôle. Un signal qui commande un réglage : hauteur de note, gate, \
+             enveloppe, LFO.",
+        );
+    });
+    ui.label(
+        "Une sortie orange peut aller vers une entrée orange ou bleue (le son peut moduler \
+         un réglage, comme en FM). Une sortie bleue ne va que vers une entrée bleue : un \
+         signal de contrôle n'est pas un son. Les entrées des modules Maths, Oscilloscope \
+         et des groupes acceptent tout.",
+    );
+    ui.label(
+        "Un câble s'éclaire avec le niveau du signal qu'il porte. Plusieurs câbles sur une \
+         même entrée s'additionnent.",
+    );
+}
+
+/// Contenu de la fenêtre d'aide d'un module.
+pub(crate) fn show_module_help(ui: &mut Ui, kind: ModuleKind) {
+    let help = module_help(kind);
+    ui.label(help.summary);
+    ui.add_space(6.0);
+    ui.label(RichText::new("Comment le brancher").strong());
+    ui.label(help.wiring);
+    ports(ui, kind, "Entrées", kind.inputs(), true);
+    ports(ui, kind, "Sorties", kind.outputs(), false);
+    let params = kind.params();
+    if !params.is_empty() {
+        ui.add_space(6.0);
+        ui.label(RichText::new("Réglages").strong());
+        // Les pas du séquenceur partagent une explication : une seule ligne
+        // pour chaque famille.
+        let mut seen = Vec::new();
+        for param in params {
+            let Some(text) = param_help(kind, param.id) else {
+                continue;
+            };
+            if seen.contains(&text) {
+                continue;
+            }
+            seen.push(text);
+            let name = match param.id {
+                id if kind == ModuleKind::Sequencer && id.starts_with("pitch") => "Notes",
+                id if kind == ModuleKind::Sequencer && id.starts_with("on") => "Pas",
+                _ => param.label,
+            };
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(name).strong());
+                ui.label(text);
+            });
+        }
+    }
+    ui.add_space(8.0);
+    ui.separator();
+    color_legend(ui);
+}
+
+/// Aide générale : les gestes de l'éditeur et les couleurs.
+pub(crate) fn show_general_help(ui: &mut Ui) {
+    ui.label(RichText::new("Gestes").strong());
+    for line in [
+        "Clic droit sur le fond : ajouter un module.",
+        "Glisser d'une sortie (à droite d'un module) vers une entrée (à gauche) : câbler.",
+        "Clic droit sur une broche : la débrancher.",
+        "Glisser un potentiomètre : le régler. Maj : réglage fin. Double-clic : valeur par \
+         défaut. Clic droit : le confier à une macro.",
+        "Maj + glisser sur le fond : sélectionner plusieurs modules, puis « Grouper la \
+         sélection » (ou Ctrl+G).",
+        "Tab : entrer dans le groupe sélectionné, ou en sortir.",
+        "« ? » en haut d'un module : son aide. « − » / « + » : masquer ou afficher ses \
+         réglages. « × » : le supprimer.",
+    ] {
+        ui.label(format!("• {line}"));
+    }
+    ui.add_space(8.0);
+    color_legend(ui);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_port_and_setting_is_explained() {
+        for kind in ModuleKind::EVERY {
+            let help = module_help(kind);
+            assert!(!help.summary.is_empty() && !help.wiring.is_empty());
+            for port in kind.inputs() {
+                assert!(
+                    port_help(kind, port.id, true).is_some(),
+                    "{kind:?} {}",
+                    port.id
+                );
+            }
+            for port in kind.outputs() {
+                assert!(
+                    port_help(kind, port.id, false).is_some(),
+                    "{kind:?} {}",
+                    port.id
+                );
+            }
+            for param in kind.params() {
+                assert!(
+                    param_help(kind, param.id).is_some(),
+                    "{kind:?} {}",
+                    param.id
+                );
+            }
+        }
+    }
+}

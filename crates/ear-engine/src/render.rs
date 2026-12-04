@@ -2,10 +2,12 @@
 
 use std::path::Path;
 
-use ear_patch::{Patch, PatchError};
+use ear_patch::{NodeId, Patch, PatchError};
 
 use crate::engine::{Transport, engine};
+use crate::flatten::flat_id_at;
 use crate::graph::compile;
+use crate::meters::meter_layout;
 
 /// Événement de note dans un rendu hors ligne.
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -97,6 +99,68 @@ pub fn render_stereo(
     }
     engine.process_stereo(&mut left[position..], &mut right[position..]);
     Ok([left, right])
+}
+
+/// Rend `duration` secondes du signal qui arrive à l'enregistreur `node`,
+/// atteint par les groupes `path`. La lecture est lancée au début, au
+/// tempo donné : les séquenceurs et les piano rolls jouent, aucune note
+/// n'est jouée au clavier. Renvoie la gauche et la droite.
+pub fn render_recorder(
+    patch: &Patch,
+    path: &[NodeId],
+    node: NodeId,
+    sample_rate: u32,
+    duration: f64,
+    tempo: f64,
+) -> Result<[Vec<f32>; 2], PatchError> {
+    let slot = meter_layout(patch)?
+        .record_slot(flat_id_at(path, node))
+        .ok_or(PatchError::UnknownNode(node))?;
+    let (handle, mut engine) = engine(sample_rate as f32);
+    engine.install(compile(patch)?);
+    engine.set_transport(Transport {
+        playing: true,
+        tempo,
+        beats: 0.0,
+    });
+    let total = (duration * f64::from(sample_rate)).round() as u64;
+    let mut scratch = [vec![0.0; 1024], vec![0.0; 1024]];
+    let mut frames = Vec::with_capacity(total as usize * 2);
+    let mut done = 0;
+    while done < total {
+        let count = (total - done).min(1024) as usize;
+        let [left, right] = &mut scratch;
+        engine.process_stereo(&mut left[..count], &mut right[..count]);
+        let head = handle.meters().record_head(slot);
+        handle
+            .meters()
+            .read_record(slot, head - count as u64, head, &mut frames);
+        done += count as u64;
+    }
+    let left = frames.iter().step_by(2).copied().collect();
+    let right = frames.iter().skip(1).step_by(2).copied().collect();
+    Ok([left, right])
+}
+
+/// Écrit deux canaux dans un fichier WAV stéréo 32 bits flottant.
+pub fn write_wav_stereo(
+    path: &Path,
+    left: &[f32],
+    right: &[f32],
+    sample_rate: u32,
+) -> Result<(), hound::Error> {
+    let spec = hound::WavSpec {
+        channels: 2,
+        sample_rate,
+        bits_per_sample: 32,
+        sample_format: hound::SampleFormat::Float,
+    };
+    let mut writer = hound::WavWriter::create(path, spec)?;
+    for (&l, &r) in left.iter().zip(right) {
+        writer.write_sample(l)?;
+        writer.write_sample(r)?;
+    }
+    writer.finalize()
 }
 
 /// Écrit des échantillons mono dans un fichier WAV 32 bits flottant.

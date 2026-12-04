@@ -8,7 +8,7 @@ use ear_patch::{
 use crate::dsp::{Context, MAX_BLOCK, MAX_INPUTS, MAX_OUTPUTS, Processor, Voice};
 use crate::engine::Transport;
 use crate::flatten::{FlatId, FlatNode, flat_id_at, flatten};
-use crate::meters::{METER_SLOTS, MeterBank, SCOPE_SLOTS};
+use crate::meters::{METER_SLOTS, MeterBank, RECORD_SLOTS, SCOPE_SLOTS};
 use crate::samples::SampleCache;
 
 /// Sortie d'un nœud, vue depuis une entrée qu'elle alimente.
@@ -82,6 +82,7 @@ fn per_voice(kind: ModuleKind) -> bool {
             | ModuleKind::Chorus
             | ModuleKind::Compressor
             | ModuleKind::Scope
+            | ModuleKind::Recorder
     )
 }
 
@@ -150,6 +151,7 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
     // Même répartition que `meter_layout` : une case par sortie, dans l'ordre.
     let mut meter_total = 0;
     let mut scope_total = 0;
+    let mut record_total = 0;
     for flat_node in &flat {
         let node = flat_node.node;
         assert!(node.kind.inputs().len() <= MAX_INPUTS);
@@ -183,6 +185,14 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
         let scope =
             (node.kind == ModuleKind::Scope && scope_total < SCOPE_SLOTS).then_some(scope_total);
         scope_total += usize::from(node.kind == ModuleKind::Scope);
+        // L'enregistreur prend sa case comme l'oscilloscope la sienne.
+        let scope = match node.kind {
+            ModuleKind::Recorder => {
+                record_total += 1;
+                (record_total <= RECORD_SLOTS).then_some(record_total - 1)
+            }
+            _ => scope,
+        };
         nodes.push(GraphNode {
             id: flat_node.id,
             processors: (0..node_voices)

@@ -1,0 +1,19 @@
+[package]
+name = "ear-host"
+description = "Liaison entre l'éditeur et le moteur d'Ear, commune au plugin et à l'application"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+ear-engine.workspace = true
+ear-patch.workspace = true
+ear-ui.workspace = true
+dirs = "6"
+hound = "3.5"
+
+[lints]
+workspace = true

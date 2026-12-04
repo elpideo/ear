@@ -1,6 +1,6 @@
 [package]
 name = "ear-plugin"
-description = "Enveloppe plugin d'Ear : CLAP, VST3, autonome"
+description = "Enveloppe plugin d'Ear : CLAP et VST3"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,17 +9,16 @@ repository.workspace = true
 publish.workspace = true
 
 [lib]
-# `cdylib` pour les plugins CLAP et VST3, `lib` pour la version autonome.
+# `cdylib` pour les plugins CLAP et VST3, `lib` pour les tests.
 crate-type = ["cdylib", "lib"]
 
 [dependencies]
 ear-engine.workspace = true
 ear-patch.workspace = true
 ear-ui.workspace = true
-# Même version que nih-plug : sert à lire la fréquence de la sortie audio.
-cpal = "0.15"
+ear-host.workspace = true
 dirs = "6"
-nih_plug = { workspace = true, features = ["standalone"] }
+nih_plug.workspace = true
 nih_plug_egui.workspace = true
 parking_lot.workspace = true
 

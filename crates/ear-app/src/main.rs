@@ -1,0 +1,330 @@
+//! Application autonome d'Ear : l'éditeur dans une fenêtre, le son sur la
+//! sortie audio choisie dans le module « Sortie », les notes des claviers
+//! MIDI choisis dans le module « Clavier ».
+
+mod audio;
+mod midi;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+
+use ear_engine::{EngineHandle, engine};
+use ear_host::{Recorders, forward_changes, read_meters};
+use ear_patch::{ModuleKind, Node, Patch};
+use ear_ui::{Devices, PatchEditor};
+use eframe::egui;
+use parking_lot::Mutex;
+
+use audio::AudioOutput;
+use midi::{MidiInputs, MidiSelection};
+
+/// Intervalle entre deux relevés des périphériques branchés.
+const DEVICE_SCAN: Duration = Duration::from_secs(2);
+/// Délai avant d'enregistrer la session après une modification.
+const AUTOSAVE_DELAY: Duration = Duration::from_secs(2);
+
+fn main() -> eframe::Result {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("Ear")
+            .with_inner_size([1280.0, 780.0])
+            .with_min_inner_size([640.0, 400.0]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "Ear",
+        options,
+        Box::new(|cc| {
+            ear_ui::apply_theme(&cc.egui_ctx);
+            Ok(Box::new(EarApp::new()))
+        }),
+    )
+}
+
+/// Dossier des données d'Ear : presets, modules, session.
+fn data_dir() -> PathBuf {
+    dirs::data_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("Ear")
+}
+
+/// Fichier où la session est gardée d'un lancement à l'autre.
+fn session_file() -> PathBuf {
+    data_dir().join("Session.json")
+}
+
+/// Tous les modules du patch, groupes compris.
+fn all_nodes(patch: &Patch) -> Vec<&Node> {
+    let mut nodes = Vec::new();
+    for node in patch.nodes() {
+        nodes.push(node);
+        if let Some(inner) = node.inner() {
+            nodes.extend(all_nodes(inner));
+        }
+    }
+    nodes
+}
+
+/// Sortie audio demandée par le patch : celle du premier module « Sortie »
+/// (`None` : celle du système).
+fn wanted_output(patch: &Patch) -> Option<String> {
+    all_nodes(patch)
+        .into_iter()
+        .find(|node| node.kind == ModuleKind::Output)
+        .and_then(|node| node.device.clone())
+}
+
+/// Claviers MIDI demandés par les modules « Clavier » : tous, si l'un d'eux
+/// n'en choisit aucun ou s'il n'y a pas de clavier.
+fn wanted_midi(patch: &Patch) -> MidiSelection {
+    let keyboards: Vec<&Node> = all_nodes(patch)
+        .into_iter()
+        .filter(|node| node.kind == ModuleKind::Keyboard)
+        .collect();
+    let named: Option<Vec<String>> = keyboards.iter().map(|k| k.device.clone()).collect();
+    match named {
+        Some(names) if !names.is_empty() => MidiSelection::Named(names),
+        _ => MidiSelection::All,
+    }
+}
+
+struct EarApp {
+    patch: Patch,
+    editor: PatchEditor,
+    /// Télécommande du moteur qui joue, partagée avec les claviers MIDI.
+    handle: Arc<Mutex<EngineHandle>>,
+    output: Option<AudioOutput>,
+    /// Sortie demandée lors de la dernière ouverture.
+    opened_for: Option<Option<String>>,
+    /// Problème de sortie audio à signaler.
+    audio_problem: Option<String>,
+    midi: MidiInputs,
+    devices: Devices,
+    last_scan: Option<Instant>,
+    playing: bool,
+    tempo: f64,
+    /// Un envoi au moteur a échoué : le patch entier est à renvoyer.
+    resync: bool,
+    /// Le patch tel qu'enregistré dans la session, et quand il a changé.
+    saved: Patch,
+    changed_at: Option<Instant>,
+    /// Écriture des enregistrements.
+    recorders: Recorders,
+}
+
+impl EarApp {
+    fn new() -> Self {
+        let patch = std::fs::read_to_string(session_file())
+            .ok()
+            .and_then(|json| Patch::from_json(&json).ok())
+            .unwrap_or_else(Patch::default_synth);
+        // Moteur muet tant qu'aucune sortie n'est ouverte.
+        let (handle, _) = engine(48_000.0);
+        Self {
+            editor: PatchEditor::new(&patch, data_dir().join("Presets")),
+            saved: patch.clone(),
+            patch,
+            handle: Arc::new(Mutex::new(handle)),
+            output: None,
+            opened_for: None,
+            audio_problem: None,
+            midi: MidiInputs::default(),
+            devices: Devices::default(),
+            last_scan: None,
+            playing: false,
+            tempo: 120.0,
+            resync: false,
+            changed_at: None,
+            recorders: Recorders::new(),
+        }
+    }
+
+    /// Ouvre la sortie audio demandée par le patch si elle a changé, ou si
+    /// la sortie ouverte a disparu.
+    fn update_output(&mut self) {
+        let wanted = wanted_output(&self.patch);
+        let lost = self
+            .output
+            .as_ref()
+            .is_some_and(|output| output.failed.load(Ordering::Relaxed));
+        if self.opened_for.as_ref() == Some(&wanted) && !lost {
+            return;
+        }
+        // L'ancienne sortie se ferme avant d'ouvrir la nouvelle.
+        self.output = None;
+        self.opened_for = Some(wanted.clone());
+        let opened = match audio::open_output(wanted.as_deref(), &self.patch) {
+            Ok(opened) => {
+                self.audio_problem = None;
+                Ok(opened)
+            }
+            Err(error) if wanted.is_some() => {
+                // Sortie absente : celle du système, en le signalant.
+                self.audio_problem = Some(format!("{error} : sortie du système utilisée"));
+                audio::open_output(None, &self.patch)
+            }
+            Err(error) => Err(error),
+        };
+        match opened {
+            Ok((output, handle)) => {
+                self.recorders
+                    .set_engine(handle.shared_meters(), output.sample_rate);
+                let mut shared = self.handle.lock();
+                *shared = handle;
+                let _ = shared.set_playback(self.playing, self.tempo);
+                self.output = Some(output);
+            }
+            Err(error) => self.audio_problem = Some(format!("Pas de son : {error}.")),
+        }
+    }
+
+    /// Relève les périphériques branchés et ouvre ceux que le patch demande.
+    fn update_devices(&mut self) {
+        let due = self.last_scan.is_none_or(|at| at.elapsed() >= DEVICE_SCAN);
+        if due {
+            self.last_scan = Some(Instant::now());
+            self.devices = Devices {
+                audio_outputs: audio::output_names(),
+                midi_inputs: midi::input_names(),
+            };
+            self.editor.set_devices(self.devices.clone());
+        }
+        self.update_output();
+        self.midi.update(
+            wanted_midi(&self.patch),
+            self.devices.midi_inputs.clone(),
+            &self.handle,
+        );
+    }
+
+    /// Enregistre la session quand le patch n'a plus bougé depuis un moment.
+    fn autosave(&mut self, force: bool) {
+        if self.patch == self.saved {
+            self.changed_at = None;
+            return;
+        }
+        let changed_at = *self.changed_at.get_or_insert_with(Instant::now);
+        if force || changed_at.elapsed() >= AUTOSAVE_DELAY {
+            let _ = std::fs::create_dir_all(data_dir());
+            if std::fs::write(session_file(), self.patch.to_json()).is_ok() {
+                self.saved = self.patch.clone();
+                self.changed_at = None;
+            }
+        }
+    }
+
+    /// Barre du haut : lecture, tempo, état des périphériques.
+    fn transport(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            let typing = ui.ctx().wants_keyboard_input();
+            let space =
+                !typing && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Space));
+            let label = if self.playing {
+                "■ Arrêt"
+            } else {
+                "▶ Lecture"
+            };
+            let toggle = ui
+                .button(label)
+                .on_hover_text("Lance ou arrête séquenceurs et piano rolls (Espace).");
+            let mut changed = false;
+            if toggle.clicked() || space {
+                self.playing = !self.playing;
+                changed = true;
+            }
+            ui.label("Tempo");
+            changed |= ui
+                .add(
+                    egui::DragValue::new(&mut self.tempo)
+                        .range(20.0..=300.0)
+                        .speed(0.5)
+                        .suffix(" bpm"),
+                )
+                .changed();
+            if changed {
+                let _ = self.handle.lock().set_playback(self.playing, self.tempo);
+            }
+            ui.separator();
+            match &self.output {
+                Some(output) => ui.label(format!(
+                    "Sortie : {} · {} Hz",
+                    output.name, output.sample_rate
+                )),
+                None => ui.label("Sortie : aucune"),
+            };
+            if let Some(problem) = &self.audio_problem {
+                ui.colored_label(ui.visuals().warn_fg_color, problem);
+            }
+            ui.separator();
+            match self.midi.connected() {
+                [] => ui.weak("Aucun clavier MIDI"),
+                names => ui.label(format!("MIDI : {}", names.join(", "))),
+            };
+        });
+    }
+}
+
+impl eframe::App for EarApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.update_devices();
+        egui::TopBottomPanel::top("ear-transport").show(ctx, |ui| self.transport(ui));
+        read_meters(&self.handle.lock(), &self.patch, &mut self.editor);
+        self.editor.set_recorders(self.recorders.status());
+        let changes = egui::CentralPanel::default()
+            .show(ctx, |ui| self.editor.show(ui, &mut self.patch))
+            .inner;
+        forward_changes(
+            &mut self.handle.lock(),
+            &self.patch,
+            &changes,
+            &mut self.resync,
+        );
+        for request in self.editor.take_recorder_requests() {
+            self.recorders.handle(request, &self.patch, self.tempo);
+        }
+        self.recorders.sync(&self.patch);
+        self.autosave(false);
+        // Les niveaux bougent sans que rien ne soit touché : la fenêtre se
+        // redessine en continu.
+        ctx.request_repaint();
+    }
+}
+
+impl Drop for EarApp {
+    fn drop(&mut self) {
+        self.autosave(true);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_patch_chooses_the_audio_output_and_the_midi_keyboards() {
+        let mut patch = Patch::default_synth();
+        assert_eq!(wanted_output(&patch), None);
+        assert_eq!(wanted_midi(&patch), MidiSelection::All);
+
+        let out = patch.nodes()[3].id;
+        let keyboard = patch.nodes()[5].id;
+        patch.set_device(out, Some("Casque".into())).unwrap();
+        patch.set_device(keyboard, Some("LPK25".into())).unwrap();
+        assert_eq!(wanted_output(&patch).as_deref(), Some("Casque"));
+        assert_eq!(
+            wanted_midi(&patch),
+            MidiSelection::Named(vec!["LPK25".into()])
+        );
+
+        // Un second clavier sans choix : tous les claviers sont écoutés.
+        patch.add_node(ModuleKind::Keyboard, [0.0, 0.0]);
+        assert_eq!(wanted_midi(&patch), MidiSelection::All);
+
+        // Les modules rangés dans un groupe comptent aussi.
+        let mut outer = Patch::new();
+        outer.add_subpatch(patch, None, [0.0, 0.0]);
+        assert_eq!(wanted_output(&outer).as_deref(), Some("Casque"));
+    }
+}

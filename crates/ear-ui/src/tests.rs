@@ -70,6 +70,12 @@ fn act(
         modules: &editor.modules,
         levels: &editor.levels,
         scopes: &editor.scopes,
+        help: &mut None,
+        group_action: &mut None,
+        devices: editor.devices.as_ref(),
+        recorders: editor.recorders.as_ref(),
+        recorder_requests: &mut editor.recorder_requests,
+        pick_folder: &mut None,
     };
     gesture(&mut viewer, &mut editor.snarl);
     viewer.apply_removal(&mut editor.snarl);
@@ -498,9 +504,11 @@ fn a_script_replaces_the_patch_and_can_be_undone() {
 fn picked(editor: &mut PatchEditor, path: &[NodeId], node: NodeId, file: Option<&str>) {
     let result = Arc::new(OnceLock::new());
     result.set(file.map(PathBuf::from)).unwrap();
-    editor.picking = Some(SamplePick {
-        path: path.to_vec(),
-        node,
+    editor.dialog = Some(FileDialog {
+        purpose: DialogPurpose::Sample {
+            path: path.to_vec(),
+            node,
+        },
         result,
     });
 }
@@ -513,35 +521,37 @@ fn a_file_picked_in_the_dialog_becomes_the_sample() {
 
     // Boîte de dialogue encore ouverte : rien ne change, et elle reste
     // attendue.
-    editor.picking = Some(SamplePick {
-        path: Vec::new(),
-        node: sampler,
+    editor.dialog = Some(FileDialog {
+        purpose: DialogPurpose::Sample {
+            path: Vec::new(),
+            node: sampler,
+        },
         result: Arc::new(OnceLock::new()),
     });
-    assert!(editor.receive_sample(&mut patch).is_empty());
-    assert!(editor.picking.is_some());
+    assert!(editor.receive_dialog(&mut patch).is_empty());
+    assert!(editor.dialog.is_some());
 
     picked(&mut editor, &[], sampler, Some("/sons/caisse.wav"));
-    assert_eq!(editor.receive_sample(&mut patch), [Change::Structure]);
+    assert_eq!(editor.receive_dialog(&mut patch), [Change::Structure]);
     assert_eq!(
         patch.node(sampler).unwrap().sample.as_deref(),
         Some("/sons/caisse.wav")
     );
-    assert!(editor.picking.is_none());
+    assert!(editor.dialog.is_none());
 
     // Choix abandonné : le fichier en place est gardé.
     picked(&mut editor, &[], sampler, None);
-    assert!(editor.receive_sample(&mut patch).is_empty());
+    assert!(editor.receive_dialog(&mut patch).is_empty());
     assert!(patch.node(sampler).unwrap().sample.is_some());
     assert!(
-        editor.picking.is_none(),
+        editor.dialog.is_none(),
         "on peut rouvrir la boîte de dialogue"
     );
 
     // Module supprimé pendant le choix : le fichier est ignoré.
     patch.remove_node(sampler).unwrap();
     picked(&mut editor, &[], sampler, Some("/sons/autre.wav"));
-    assert!(editor.receive_sample(&mut patch).is_empty());
+    assert!(editor.receive_dialog(&mut patch).is_empty());
 }
 
 #[test]
@@ -551,10 +561,204 @@ fn a_file_can_be_picked_for_a_sampler_inside_a_subpatch() {
     let group = patch.group(&[sampler]).unwrap();
     let mut editor = PatchEditor::new(&patch, std::env::temp_dir().join("ear-pick"));
     picked(&mut editor, &[group], sampler, Some("/sons/caisse.wav"));
-    assert_eq!(editor.receive_sample(&mut patch), [Change::Structure]);
+    assert_eq!(editor.receive_dialog(&mut patch), [Change::Structure]);
     let inner = patch.subpatch(&[group]).unwrap();
     assert_eq!(
         inner.node(sampler).unwrap().sample.as_deref(),
         Some("/sons/caisse.wav")
+    );
+}
+
+#[test]
+fn a_collapsed_module_hides_its_settings_but_keeps_its_pins() {
+    let mut patch = Patch::default_synth();
+    let filter = patch.nodes()[1].id;
+    let mut editor = editor(&patch);
+    act(&mut editor, &mut patch, |viewer, _| {
+        assert!(viewer.has_body(&filter));
+    });
+    patch.set_collapsed(filter, true).unwrap();
+    act(&mut editor, &mut patch, |viewer, _| {
+        assert!(!viewer.has_body(&filter), "réglages masqués");
+        assert_eq!(viewer.inputs(&filter), 2, "les broches restent");
+    });
+    // L'état replié est enregistré avec le patch, et se dessine.
+    let read = Patch::from_json(&patch.to_json()).unwrap();
+    assert!(read.node(filter).unwrap().collapsed);
+    let ctx = egui::Context::default();
+    frame(&ctx, &mut editor, &mut patch);
+    // Un module sans réglage n'a rien à replier.
+    assert!(!crate::viewer::has_controls(ModuleKind::SubInput));
+}
+
+/// Simule le choix d'un fichier pour `purpose`.
+fn chosen(editor: &mut PatchEditor, purpose: DialogPurpose, file: &std::path::Path) {
+    let result = Arc::new(OnceLock::new());
+    result.set(Some(file.to_path_buf())).unwrap();
+    editor.dialog = Some(FileDialog { purpose, result });
+}
+
+#[test]
+fn groups_can_be_exported_imported_and_ungrouped() {
+    let mut patch = Patch::default_synth();
+    let (osc, filter) = (patch.nodes()[0].id, patch.nodes()[1].id);
+    let mut editor = editor(&patch);
+    editor.group(&[osc, filter], &mut patch);
+    let group = patch.nodes().last().unwrap().id;
+    let inner = patch.node(group).unwrap().inner().unwrap().clone();
+    let dir = std::env::temp_dir().join(format!("ear-ui-groups-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("Voix.json");
+
+    chosen(
+        &mut editor,
+        DialogPurpose::ExportGroup(Box::new(inner.clone())),
+        &file,
+    );
+    assert!(editor.receive_dialog(&mut patch).is_empty());
+    assert!(
+        editor
+            .status
+            .as_deref()
+            .unwrap()
+            .starts_with("Groupe exporté")
+    );
+
+    // Importé dans un groupe ouvert : les groupes s'imbriquent.
+    editor.open_subpatch(group, &patch);
+    chosen(
+        &mut editor,
+        DialogPurpose::ImportGroup { path: vec![group] },
+        &file,
+    );
+    assert_eq!(editor.receive_dialog(&mut patch), [Change::Structure]);
+    let level = patch.subpatch(&[group]).unwrap();
+    let nested = level.nodes().last().unwrap();
+    assert_eq!(nested.label.as_deref(), Some("Voix"));
+    assert_eq!(nested.inner(), Some(&inner));
+    assert_eq!(editor.snarl.node_ids().count(), level.nodes().len());
+
+    // Tab sans sélection remonte ; Tab sur le groupe sélectionné y entre.
+    editor.toggle_group(&[], &patch);
+    assert_eq!(editor.path(), []);
+    editor.toggle_group(&[group], &patch);
+    assert_eq!(editor.path(), [group]);
+    editor.toggle_group(&[], &patch);
+
+    // Dégrouper remet les modules à plat ; c'est annulable. L'image
+    // dessinée avant fait de l'état courant une étape de l'historique.
+    frame(&egui::Context::default(), &mut editor, &mut patch);
+    let before = patch.clone();
+    assert_eq!(editor.ungroup(group, &mut patch), [Change::Structure]);
+    assert!(patch.node(group).is_none());
+    assert_eq!(editor.snarl.node_ids().count(), patch.nodes().len());
+    editor.undo(&mut patch);
+    assert_eq!(patch, before);
+
+    // Un fichier qui n'est pas un patch est refusé, le patch reste intact.
+    let broken = dir.join("casse.json");
+    std::fs::write(&broken, "{").unwrap();
+    chosen(
+        &mut editor,
+        DialogPurpose::ImportGroup { path: Vec::new() },
+        &broken,
+    );
+    assert!(editor.receive_dialog(&mut patch).is_empty());
+    assert_eq!(patch, before);
+    assert!(
+        editor
+            .status
+            .as_deref()
+            .unwrap()
+            .starts_with("Import impossible")
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_patch_can_be_saved_to_a_file_and_opened_again() {
+    let mut patch = Patch::default_synth();
+    patch.add_node(ModuleKind::Lfo, [0.0, 400.0]);
+    let saved = patch.clone();
+    let mut editor = editor(&patch);
+    let dir = std::env::temp_dir().join(format!("ear-ui-files-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("Mon patch.json");
+    chosen(&mut editor, DialogPurpose::SavePatch, &file);
+    editor.receive_dialog(&mut patch);
+
+    let mut other = Patch::new();
+    let mut editor = super::tests::editor(&other);
+    chosen(&mut editor, DialogPurpose::OpenPatch, &file);
+    assert_eq!(editor.receive_dialog(&mut other), [Change::Structure]);
+    assert_eq!(other, saved);
+    editor.undo(&mut other);
+    assert_eq!(other, Patch::new(), "ouvrir un patch s'annule");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn devices_are_chosen_in_the_output_and_keyboard_modules() {
+    let mut patch = Patch::default_synth();
+    let mut editor = editor(&patch);
+    let ctx = egui::Context::default();
+    // Sans liste (plugin), rien n'est proposé ; avec, les modules se dessinent.
+    frame(&ctx, &mut editor, &mut patch);
+    editor.set_devices(Devices {
+        audio_outputs: vec!["Haut-parleurs".into()],
+        midi_inputs: vec!["LPK25".into()],
+    });
+    frame(&ctx, &mut editor, &mut patch);
+    let out = patch.nodes()[3].id;
+    patch.set_device(out, Some("Casque".into())).unwrap();
+    frame(&ctx, &mut editor, &mut patch);
+    assert_eq!(patch.node(out).unwrap().device.as_deref(), Some("Casque"));
+    let read = Patch::from_json(&patch.to_json()).unwrap();
+    assert_eq!(read.node(out).unwrap().device.as_deref(), Some("Casque"));
+}
+
+#[test]
+fn recorder_buttons_become_requests_for_the_host() {
+    let mut patch = Patch::new();
+    let recorder = patch.add_node(ModuleKind::Recorder, [0.0, 0.0]);
+    let mut editor = editor(&patch);
+    let ctx = egui::Context::default();
+    // Sans hôte qui enregistre, le module le dit et ne demande rien.
+    frame(&ctx, &mut editor, &mut patch);
+    assert!(editor.take_recorder_requests().is_empty());
+
+    let key = (Vec::new(), recorder);
+    editor.set_recorders(HashMap::from([(
+        key.clone(),
+        RecorderStatus {
+            recording: true,
+            seconds: 75.0,
+            ..RecorderStatus::default()
+        },
+    )]));
+    frame(&ctx, &mut editor, &mut patch);
+    editor
+        .recorder_requests
+        .push(RecorderRequest::Stop(key.clone()));
+    assert_eq!(
+        editor.take_recorder_requests(),
+        [RecorderRequest::Stop(key)]
+    );
+    assert!(editor.take_recorder_requests().is_empty());
+
+    // Le dossier choisi dans la boîte de dialogue va dans le module.
+    let folder = std::env::temp_dir();
+    chosen(
+        &mut editor,
+        DialogPurpose::RecordFolder {
+            path: Vec::new(),
+            node: recorder,
+        },
+        &folder,
+    );
+    editor.receive_dialog(&mut patch);
+    assert_eq!(
+        patch.node(recorder).unwrap().folder.as_deref(),
+        Some(folder.to_string_lossy().as_ref())
     );
 }

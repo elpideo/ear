@@ -502,6 +502,14 @@ impl Scope {
     }
 }
 
+/// Enregistreur : envoie au fil d'écriture ce qu'il reçoit.
+#[derive(Clone, Debug)]
+pub(crate) struct Recorder {
+    /// Rang dans la banque de mesures ; `None` au-delà du nombre
+    /// d'enregistreurs servis.
+    slot: Option<usize>,
+}
+
 /// Traitement d'un nœud du graphe compilé.
 #[derive(Clone, Debug)]
 pub(crate) enum Processor {
@@ -509,6 +517,7 @@ pub(crate) enum Processor {
     Sequencer(Sequencer),
     PianoRoll(PianoRoll),
     Scope(Scope),
+    Recorder(Recorder),
     Oscillator(Oscillator),
     Filter(Filter),
     Envelope(Envelope),
@@ -564,6 +573,7 @@ impl Processor {
         voice: usize,
         sample: Option<std::sync::Arc<SampleData>>,
         notes: &[ClipNote],
+        // Rang de la trace d'un oscilloscope, ou du signal d'un enregistreur.
         scope: Option<usize>,
     ) -> Self {
         let params: Vec<f32> = params.collect();
@@ -628,6 +638,7 @@ impl Processor {
                 decimation: 4,
                 counter: 0,
             }),
+            ModuleKind::Recorder => Processor::Recorder(Recorder { slot: scope }),
             // Les sous-patchs et leurs frontières disparaissent à la mise à
             // plat : ces modules ne sont jamais exécutés. Un mixeur sans
             // entrée, donc muet, tient leur place.
@@ -729,6 +740,7 @@ impl Processor {
             | Processor::Sequencer(_)
             | Processor::PianoRoll(_)
             | Processor::Scope(_)
+            | Processor::Recorder(_)
             | Processor::Envelope(_) => {}
             Processor::Lfo(l) => f(&mut l.depth),
             Processor::Vca(s) | Processor::Output(s) | Processor::Pan(s) => f(s),
@@ -906,6 +918,15 @@ impl Processor {
                 // Pas de sortie : le tampon du module reste muet.
                 out.fill(0.0);
                 scope.process(ctx, &inputs[0][..len]);
+            }
+            Processor::Recorder(recorder) => {
+                out.fill(0.0);
+                // Sans câble à droite, la gauche est enregistrée des deux
+                // côtés, comme pour la sortie générale.
+                let right = if connected[1] { &inputs[1] } else { &inputs[0] };
+                if let (Some(slot), Some(meters)) = (recorder.slot, ctx.meters) {
+                    meters.push_record(slot, &inputs[0][..len], &right[..len]);
+                }
             }
             Processor::Oscillator(o) => o.process(ctx, &inputs[0], &inputs[1], out),
             Processor::Filter(f) => {

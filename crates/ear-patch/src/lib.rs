@@ -32,7 +32,9 @@ pub use script::{ScriptError, from_script, to_script};
 /// - 4 : piano roll, sous-patchs, oscilloscope.
 /// - 5 : stéréo, piano roll polyphonique, accords du séquenceur, macros dans
 ///   les sous-patchs.
-pub const FORMAT_VERSION: u32 = 5;
+/// - 6 : enregistreur, périphériques choisis dans les modules, modules
+///   repliés.
+pub const FORMAT_VERSION: u32 = 6;
 
 /// Identifiant stable d'un nœud : jamais réutilisé au sein d'un patch.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -61,6 +63,18 @@ pub struct Node {
     /// Contenu d'un sous-patch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     inner: Option<Box<Patch>>,
+    /// Périphérique choisi : sortie audio du module « Sortie », entrée MIDI
+    /// du clavier. Aucun : celui du système (tous les claviers MIDI). Seule
+    /// l'application autonome s'en sert ; un plugin passe par son hôte.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
+    /// Dossier où un enregistreur écrit ses fichiers (aucun : le dossier
+    /// par défaut).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    /// Réglages masqués dans l'éditeur : seuls le titre et les ports restent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub collapsed: bool,
 }
 
 /// Note d'un piano roll. Les temps sont en noires depuis le début de la
@@ -102,6 +116,9 @@ impl Node {
             notes: Vec::new(),
             label: None,
             inner: (kind == ModuleKind::SubPatch).then(|| Box::new(Patch::new())),
+            device: None,
+            folder: None,
+            collapsed: false,
         };
         node.fill_defaults();
         node
@@ -720,6 +737,24 @@ impl Patch {
     /// Nomme un sous-patch.
     pub fn set_label(&mut self, id: NodeId, label: Option<String>) -> Result<(), PatchError> {
         self.node_mut(id)?.label = label.filter(|l| !l.trim().is_empty());
+        Ok(())
+    }
+
+    /// Choisit le périphérique d'un module (`None` : celui du système).
+    pub fn set_device(&mut self, id: NodeId, device: Option<String>) -> Result<(), PatchError> {
+        self.node_mut(id)?.device = device.filter(|d| !d.trim().is_empty());
+        Ok(())
+    }
+
+    /// Choisit le dossier d'un enregistreur (`None` : le dossier par défaut).
+    pub fn set_folder(&mut self, id: NodeId, folder: Option<String>) -> Result<(), PatchError> {
+        self.node_mut(id)?.folder = folder.filter(|f| !f.trim().is_empty());
+        Ok(())
+    }
+
+    /// Masque (`true`) ou affiche les réglages d'un module dans l'éditeur.
+    pub fn set_collapsed(&mut self, id: NodeId, collapsed: bool) -> Result<(), PatchError> {
+        self.node_mut(id)?.collapsed = collapsed;
         Ok(())
     }
 

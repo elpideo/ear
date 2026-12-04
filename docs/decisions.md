@@ -43,6 +43,17 @@ comme un nœud du graphe.
 - On se concentre sur ce qui distingue Ear : l'environnement de patch.
 - On essaie un plugin ; on ne change pas de DAW.
 
+Révision au jalon 5 : **application autonome d'abord**. L'utilisateur
+travaille dans la version autonome, pas dans un DAW. Elle devient une
+application à part entière (`ear-app`, binaire `ear`) au lieu de l'enveloppe
+autonome de nih-plug, trop rigide : fréquence imposée, plantage quand la
+taille des blocs change, aucun choix de périphérique dans l'interface. Elle
+s'appuie sur `eframe` pour la fenêtre, `cpal` pour l'audio et `midir` pour le
+MIDI. Ce que le DAW apportait est repris par des nœuds : la sortie audio se
+choisit dans le module « Sortie », le clavier MIDI dans le module
+« Clavier », et l'enregistrement passe par le module « Enregistreur ». Le
+plugin reste, avec le même éditeur.
+
 ## Pile technique
 
 | Couche | Choix | Raison |

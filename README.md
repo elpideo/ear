@@ -1,7 +1,7 @@
 # Ear
 
-Environnement de création sonore et musicale à base de nœuds, écrit en Rust et
-distribué comme plugin CLAP / VST3 (avec une version autonome).
+Environnement de création sonore et musicale à base de nœuds, écrit en Rust :
+une application autonome, et un plugin CLAP / VST3 pour les DAW.
 
 - [Décisions de départ](docs/decisions.md)
 - [Plan de développement](docs/plan.md)
@@ -9,6 +9,13 @@ distribué comme plugin CLAP / VST3 (avec une version autonome).
 
 ## Utilisation
 
+Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
+« ? » de chaque module ouvre son aide (rôle, branchement, réglages).
+
+- Couleur des broches : orange pour l'audio, bleu pour le contrôle (hauteur,
+  gate, enveloppe, LFO). Une sortie orange peut alimenter une entrée bleue,
+  pas l'inverse.
+- « − » / « + » en haut d'un module masque ou affiche ses réglages.
 - Clic droit sur le fond : ajouter un module (oscillateur, filtre, enveloppe,
   LFO, VCA, sortie).
 - Glisser d'une sortie vers une entrée pour câbler ; clic droit sur une
@@ -44,12 +51,22 @@ distribué comme plugin CLAP / VST3 (avec une version autonome).
   oscillateur, et « Indice FM » dose l'effet.
 - Le bouton « Parcourir… » de l'échantillonneur ouvre le sélecteur de
   fichiers ; le chemin peut aussi être saisi à la main.
-- « Grouper la sélection » range les modules sélectionnés (Maj + glisser sur
-  le fond) dans un sous-patch. Son bouton « Ouvrir » montre son contenu ;
-  « Enregistrer » en fait un module réutilisable, proposé dans le menu
-  d'ajout.
+- Groupes, à la manière de Blender : « Grouper la sélection » (Ctrl+G) range
+  les modules sélectionnés (Maj + glisser sur le fond) dans un groupe. Tab
+  entre dans le groupe sélectionné et en ressort ; « Dégrouper » remet ses
+  modules à plat. « Exporter… » l'écrit dans un fichier, que « Importer un
+  groupe… » insère ailleurs ; « Ajouter à mes modules » le propose dans le
+  menu d'ajout. Un groupe peut en contenir d'autres.
+- Le menu « Fichier » ouvre un patch ou l'enregistre dans un fichier.
 - Les câbles s'éclairent selon le niveau du signal qu'ils portent, et le
   module « Oscilloscope » en montre la forme.
+- Application autonome : le module « Sortie » choisit la sortie audio, le
+  module « Clavier » le clavier MIDI écouté (tous, par défaut). Le bouton
+  « ▶ Lecture » (ou Espace) lance séquenceurs et piano rolls au tempo réglé.
+  Le patch est gardé d'un lancement à l'autre.
+- Le module « Enregistreur » écrit en WAV stéréo ce qui lui arrive :
+  « ● Enregistrer » en direct, « Rendre hors ligne » pour la durée réglée.
+  Les fichiers vont dans Musique/Ear, ou dans le dossier choisi.
 - Le menu « Presets » propose des presets fournis ; les vôtres sont des
   fichiers JSON rangés dans le dossier de données de l'utilisateur
   (`Ear/Presets`).
@@ -91,7 +108,9 @@ macro 1 = filtre.cutoff
 Les types de module sont ceux du format de fichier : `keyboard`,
 `sequencer`, `piano_roll`, `oscillator`, `wavetable`, `noise`, `sampler`,
 `filter`, `envelope`, `lfo`, `vca`, `mixer`, `pan`, `math`, `distortion`,
-`compressor`, `chorus`, `phaser`, `delay`, `reverb`, `scope`, `output`.
+`compressor`, `chorus`, `phaser`, `delay`, `reverb`, `scope`, `recorder`,
+`output`. Le périphérique d'une sortie ou d'un clavier s'écrit
+`device="Nom"`, le dossier d'un enregistreur `folder="/chemin"`.
 
 ## Développement
 
@@ -111,18 +130,14 @@ Pour assembler les plugins CLAP et VST3 dans `target/bundled/` :
 cargo xtask bundle ear-plugin --release
 ```
 
-Pour lancer la version autonome :
+Pour lancer l'application autonome :
 
 ```sh
-cargo run --release -p ear-plugin
+cargo run --release -p ear-app
 ```
 
-Pour y brancher un clavier MIDI, donner son nom (une valeur inconnue, par
-exemple `"?"`, affiche la liste des claviers disponibles) :
-
-```sh
-cargo run --release -p ear-plugin -- --midi-input "Nom du clavier"
-```
+La sortie audio et le clavier MIDI se choisissent dans les modules
+« Sortie » et « Clavier ».
 
 ## Licence
 

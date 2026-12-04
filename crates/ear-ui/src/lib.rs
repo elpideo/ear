@@ -4,6 +4,7 @@
 //! l'utilisateur au [`Patch`]. Il renvoie la liste des [`Change`] à
 //! répercuter sur le moteur audio.
 
+mod help;
 mod history;
 mod keys;
 mod knob;
@@ -17,7 +18,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
-use ear_patch::{MACRO_COUNT, NodeId, Patch};
+use ear_patch::{MACRO_COUNT, ModuleKind, NodeId, Patch};
 use egui::{Key, KeyboardShortcut, Modifiers, Ui};
 use egui_snarl::Snarl;
 use egui_snarl::ui::{PinPlacement, SnarlStyle};
@@ -50,6 +51,7 @@ pub enum Change {
 const UNDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Z);
 const REDO: KeyboardShortcut =
     KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::Z);
+const GROUP: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::G);
 
 /// État de l'éditeur de nœuds.
 pub struct PatchEditor {
@@ -77,20 +79,90 @@ pub struct PatchEditor {
     modules: PresetStore,
     /// Fenêtre du mode script, quand elle est ouverte.
     script: Option<ScriptWindow>,
-    /// Boîte de dialogue de choix d'un échantillon, quand elle est ouverte.
-    picking: Option<SamplePick>,
+    /// Boîte de dialogue de fichier, quand elle est ouverte.
+    dialog: Option<FileDialog>,
+    /// Fenêtre d'aide, quand elle est ouverte.
+    help: Option<HelpTopic>,
+    /// Périphériques à proposer dans les modules, dans l'application
+    /// autonome.
+    devices: Option<Devices>,
+    /// État des enregistreurs, quand l'hôte sait enregistrer.
+    recorders: Option<HashMap<RecorderKey, RecorderStatus>>,
+    /// Demandes faites depuis les enregistreurs, pour l'hôte.
+    recorder_requests: Vec<RecorderRequest>,
 }
 
-/// Choix d'un fichier en cours : la boîte de dialogue tourne dans son propre
-/// fil, pour ne pas figer l'éditeur ni l'hôte.
-struct SamplePick {
-    /// Sous-patchs traversés pour atteindre l'échantillonneur.
-    path: Vec<NodeId>,
-    node: NodeId,
+/// Périphériques que l'application autonome peut ouvrir. Un plugin n'en
+/// donne pas : son hôte s'en charge.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Devices {
+    /// Sorties audio, proposées dans le module « Sortie ».
+    pub audio_outputs: Vec<String>,
+    /// Entrées MIDI, proposées dans le module « Clavier ».
+    pub midi_inputs: Vec<String>,
+}
+
+/// Enregistreur désigné par les groupes à traverser pour l'atteindre et
+/// son identifiant dans le dernier.
+pub type RecorderKey = (Vec<NodeId>, NodeId);
+
+/// État d'un enregistreur, donné par l'hôte qui écrit les fichiers.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RecorderStatus {
+    pub recording: bool,
+    /// Durée enregistrée, en secondes.
+    pub seconds: f64,
+    /// Un rendu hors ligne est en cours.
+    pub rendering: bool,
+    /// Dernier fichier écrit, ou dernière erreur.
+    pub message: Option<String>,
+}
+
+/// Demande faite depuis un enregistreur.
+#[derive(Clone, Debug, PartialEq)]
+pub enum RecorderRequest {
+    Start(RecorderKey),
+    Stop(RecorderKey),
+    /// Rendre hors ligne la durée réglée dans le module.
+    Render(RecorderKey),
+}
+
+/// Sujet de la fenêtre d'aide.
+#[derive(Copy, Clone, Debug, PartialEq)]
+enum HelpTopic {
+    /// Gestes de l'éditeur et couleurs des broches.
+    General,
+    Module(ModuleKind),
+}
+
+/// Boîte de dialogue de fichier en cours : elle tourne dans son propre fil,
+/// pour ne pas figer l'éditeur ni l'hôte.
+struct FileDialog {
+    purpose: DialogPurpose,
     /// Rempli à la fermeture de la boîte de dialogue : le fichier choisi, ou
     /// `None` si le choix est abandonné.
     result: Arc<OnceLock<Option<PathBuf>>>,
 }
+
+/// Ce que devient le fichier choisi.
+#[derive(Clone, Debug, PartialEq)]
+enum DialogPurpose {
+    /// Fichier de l'échantillonneur `node`, atteint par `path`.
+    Sample { path: Vec<NodeId>, node: NodeId },
+    /// Groupe à insérer dans le niveau `path`.
+    ImportGroup { path: Vec<NodeId> },
+    /// Contenu d'un groupe à écrire dans le fichier.
+    ExportGroup(Box<Patch>),
+    /// Dossier de l'enregistreur `node`, atteint par `path`.
+    RecordFolder { path: Vec<NodeId>, node: NodeId },
+    /// Patch qui remplace le patch courant.
+    OpenPatch,
+    /// Fichier où écrire le patch courant.
+    SavePatch,
+}
+
+/// Extension des fichiers de patch et de groupe.
+pub const PATCH_EXTENSION: &str = "json";
 
 /// État de la fenêtre du mode script.
 struct ScriptWindow {
@@ -111,7 +183,11 @@ impl PatchEditor {
             levels: HashMap::new(),
             scopes: HashMap::new(),
             script: None,
-            picking: None,
+            dialog: None,
+            help: None,
+            devices: None,
+            recorders: None,
+            recorder_requests: Vec::new(),
             modules: PresetStore::new(presets_dir.with_file_name("Modules")),
             snarl: build_snarl(patch),
             mirror: patch.clone(),
@@ -125,53 +201,189 @@ impl PatchEditor {
         }
     }
 
+    /// Donne les périphériques à proposer dans les modules « Sortie » et
+    /// « Clavier » (application autonome).
+    pub fn set_devices(&mut self, devices: Devices) {
+        self.devices = Some(devices);
+    }
+
+    /// Donne l'état des enregistreurs : l'hôte sait écrire leurs fichiers.
+    pub fn set_recorders(&mut self, recorders: HashMap<RecorderKey, RecorderStatus>) {
+        self.recorders = Some(recorders);
+    }
+
+    /// Demandes faites depuis les enregistreurs depuis l'appel précédent.
+    pub fn take_recorder_requests(&mut self) -> Vec<RecorderRequest> {
+        std::mem::take(&mut self.recorder_requests)
+    }
+
     /// Donne les touches que le moteur tient (clavier MIDI compris), un bit
     /// par note MIDI : le clavier à l'écran les montre enfoncées.
     pub fn set_held_notes(&mut self, notes: u128) {
         self.held_notes = notes;
     }
 
-    /// Ouvre la boîte de dialogue de choix d'un fichier WAV pour
-    /// l'échantillonneur `node` du niveau affiché. Une seule à la fois.
-    fn browse_sample(&mut self, node: NodeId) {
-        if self.picking.is_some() {
+    /// Ouvre une boîte de dialogue de fichier. Une seule à la fois.
+    fn open_dialog(&mut self, purpose: DialogPurpose) {
+        if self.dialog.is_some() {
             return;
         }
         let result = Arc::new(OnceLock::new());
         let sender = result.clone();
+        let kind = purpose.clone();
         std::thread::spawn(move || {
-            let file = rfd::FileDialog::new()
-                .set_title("Choisir un échantillon")
-                .add_filter("Fichiers WAV", &["wav", "wave"])
-                .pick_file();
+            let patches = ("Patchs Ear", &[PATCH_EXTENSION][..]);
+            let file = match kind {
+                DialogPurpose::Sample { .. } => rfd::FileDialog::new()
+                    .set_title("Choisir un échantillon")
+                    .add_filter("Fichiers WAV", &["wav", "wave"])
+                    .pick_file(),
+                DialogPurpose::RecordFolder { .. } => rfd::FileDialog::new()
+                    .set_title("Dossier des enregistrements")
+                    .pick_folder(),
+                DialogPurpose::ImportGroup { .. } => rfd::FileDialog::new()
+                    .set_title("Importer un groupe")
+                    .add_filter(patches.0, patches.1)
+                    .pick_file(),
+                DialogPurpose::ExportGroup(_) => rfd::FileDialog::new()
+                    .set_title("Exporter le groupe")
+                    .add_filter(patches.0, patches.1)
+                    .set_file_name(format!("Groupe.{PATCH_EXTENSION}"))
+                    .save_file(),
+                DialogPurpose::OpenPatch => rfd::FileDialog::new()
+                    .set_title("Ouvrir un patch")
+                    .add_filter(patches.0, patches.1)
+                    .pick_file(),
+                DialogPurpose::SavePatch => rfd::FileDialog::new()
+                    .set_title("Enregistrer le patch")
+                    .add_filter(patches.0, patches.1)
+                    .set_file_name(format!("Patch.{PATCH_EXTENSION}"))
+                    .save_file(),
+            };
             let _ = sender.set(file);
         });
-        self.picking = Some(SamplePick {
-            path: self.path.clone(),
-            node,
-            result,
-        });
+        self.dialog = Some(FileDialog { purpose, result });
     }
 
-    /// Applique le fichier choisi dans la boîte de dialogue, s'il est arrivé.
-    fn receive_sample(&mut self, patch: &mut Patch) -> Vec<Change> {
+    /// Donne suite au fichier choisi dans la boîte de dialogue, s'il est
+    /// arrivé.
+    fn receive_dialog(&mut self, patch: &mut Patch) -> Vec<Change> {
         // Tant que la boîte de dialogue est ouverte, rien n'est arrivé.
-        let Some(pick) = self.picking.take_if(|pick| pick.result.get().is_some()) else {
+        let Some(dialog) = self.dialog.take_if(|d| d.result.get().is_some()) else {
             return Vec::new();
         };
-        let Some(Some(file)) = pick.result.get().cloned() else {
+        let Some(Some(file)) = dialog.result.get().cloned() else {
             return Vec::new();
         };
-        // Le patch a pu changer pendant le choix : le module peut avoir
-        // disparu, et le fichier est alors ignoré.
-        let file = file.to_string_lossy().into_owned();
-        let set = patch
-            .subpatch_mut(&pick.path)
-            .is_some_and(|level| level.set_sample(pick.node, Some(file)).is_ok());
-        if set {
-            vec![Change::Structure]
-        } else {
-            Vec::new()
+        self.use_file(dialog.purpose, file, patch)
+    }
+
+    /// Applique le fichier choisi pour `purpose`.
+    fn use_file(
+        &mut self,
+        purpose: DialogPurpose,
+        file: PathBuf,
+        patch: &mut Patch,
+    ) -> Vec<Change> {
+        let name = file
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned());
+        let read = |file: &PathBuf| -> Result<Patch, String> {
+            let json = std::fs::read_to_string(file).map_err(|e| e.to_string())?;
+            Patch::from_json(&json).map_err(|e| e.to_string())
+        };
+        match purpose {
+            DialogPurpose::Sample { path, node } => {
+                // Le patch a pu changer pendant le choix : le module peut
+                // avoir disparu, et le fichier est alors ignoré.
+                let file = file.to_string_lossy().into_owned();
+                let set = patch
+                    .subpatch_mut(&path)
+                    .is_some_and(|level| level.set_sample(node, Some(file)).is_ok());
+                if set {
+                    return vec![Change::Structure];
+                }
+            }
+            DialogPurpose::RecordFolder { path, node } => {
+                let folder = file.to_string_lossy().into_owned();
+                if let Some(level) = patch.subpatch_mut(&path) {
+                    let _ = level.set_folder(node, Some(folder));
+                }
+            }
+            DialogPurpose::ImportGroup { path } => match read(&file) {
+                Ok(inner) => {
+                    let Some(level) = patch.subpatch_mut(&path) else {
+                        return Vec::new();
+                    };
+                    // À droite des modules existants, pour être visible.
+                    let right = level
+                        .nodes()
+                        .iter()
+                        .map(|n| n.position[0])
+                        .fold(0.0, f32::max);
+                    level.add_subpatch(inner, name.clone(), [right + 280.0, 40.0]);
+                    self.status = Some(format!("Groupe « {} » importé.", name.unwrap_or_default()));
+                    self.rebuild(patch);
+                    return vec![Change::Structure];
+                }
+                Err(error) => self.status = Some(format!("Import impossible : {error}.")),
+            },
+            DialogPurpose::ExportGroup(inner) => {
+                self.status = Some(match std::fs::write(&file, inner.to_json()) {
+                    Ok(()) => format!("Groupe exporté dans {}.", file.display()),
+                    Err(error) => format!("Export impossible : {error}."),
+                });
+            }
+            DialogPurpose::OpenPatch => match read(&file) {
+                Ok(new) => {
+                    self.status = Some(format!("Patch « {} » ouvert.", name.unwrap_or_default()));
+                    return self.load_patch(new, patch);
+                }
+                Err(error) => self.status = Some(format!("Ouverture impossible : {error}.")),
+            },
+            DialogPurpose::SavePatch => {
+                self.status = Some(match std::fs::write(&file, patch.to_json()) {
+                    Ok(()) => format!("Patch enregistré dans {}.", file.display()),
+                    Err(error) => format!("Enregistrement impossible : {error}."),
+                });
+            }
+        }
+        Vec::new()
+    }
+
+    /// Remet à plat le groupe `id` du niveau affiché.
+    pub fn ungroup(&mut self, id: NodeId, patch: &mut Patch) -> Vec<Change> {
+        let Some(current) = patch.subpatch_mut(&self.path) else {
+            return Vec::new();
+        };
+        match current.ungroup(id) {
+            Ok(_) => {
+                self.status = Some("Groupe remis à plat.".to_owned());
+                self.rebuild(patch);
+                vec![Change::Structure]
+            }
+            Err(error) => {
+                self.status = Some(format!("Dégroupement impossible : {error}."));
+                Vec::new()
+            }
+        }
+    }
+
+    /// Tab : entre dans le groupe sélectionné ; sans groupe sélectionné,
+    /// remonte d'un niveau.
+    fn toggle_group(&mut self, selected: &[NodeId], patch: &Patch) {
+        let level = patch.subpatch(&self.path);
+        let group = match selected {
+            [id] => level
+                .and_then(|level| level.node(*id))
+                .filter(|node| node.kind == ModuleKind::SubPatch)
+                .map(|node| node.id),
+            _ => None,
+        };
+        match group {
+            Some(id) => self.open_subpatch(id, patch),
+            None if !self.path.is_empty() => self.close_to(self.path.len() - 1, patch),
+            None => {}
         }
     }
 
@@ -380,6 +592,32 @@ impl PatchEditor {
         changes
     }
 
+    /// Fenêtre d'aide : générale, ou celle d'un module.
+    fn help_window(&mut self, ui: &mut Ui) {
+        let Some(topic) = self.help else {
+            return;
+        };
+        let title = match topic {
+            HelpTopic::General => "Aide".to_owned(),
+            HelpTopic::Module(kind) => format!("Aide : {}", kind.label()),
+        };
+        let mut open = true;
+        egui::Window::new(title)
+            .id(egui::Id::new("ear-help"))
+            .open(&mut open)
+            .default_size([420.0, 480.0])
+            .resizable(true)
+            .show(ui.ctx(), |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| match topic {
+                    HelpTopic::General => help::show_general_help(ui),
+                    HelpTopic::Module(kind) => help::show_module_help(ui, kind),
+                });
+            });
+        if !open {
+            self.help = None;
+        }
+    }
+
     /// Fil d'Ariane des sous-patchs ouverts, et regroupement de la sélection.
     fn navigation(
         &mut self,
@@ -401,7 +639,7 @@ impl PatchEditor {
                     .subpatch(&self.path[..depth - 1])
                     .and_then(|level| level.node(self.path[depth - 1]))
                     .and_then(|node| node.label.clone())
-                    .unwrap_or_else(|| "Sous-patch".to_owned());
+                    .unwrap_or_else(|| "Groupe".to_owned());
                 ui.label("›");
                 if ui
                     .add_enabled(depth < self.path.len(), egui::Button::new(name))
@@ -420,12 +658,22 @@ impl PatchEditor {
                     egui::Button::new("Grouper la sélection"),
                 )
                 .on_hover_text(
-                    "Regroupe les modules sélectionnés dans un sous-patch.\n\
+                    "Regroupe les modules sélectionnés dans un groupe (Ctrl+G).\n\
                      Maj + glisser sur le fond pour sélectionner plusieurs modules.",
                 );
             if group.clicked() {
                 changes.extend(self.group(selected, patch));
             }
+            if ui
+                .button("Importer un groupe…")
+                .on_hover_text("Insère ici un groupe exporté dans un fichier.")
+                .clicked()
+            {
+                self.open_dialog(DialogPurpose::ImportGroup {
+                    path: self.path.clone(),
+                });
+            }
+            ui.weak("Tab : entrer dans le groupe sélectionné, ou en sortir.");
         });
     }
 
@@ -447,6 +695,16 @@ impl PatchEditor {
             }
             ui.separator();
 
+            ui.menu_button("Fichier", |ui| {
+                if ui.button("Ouvrir un patch…").clicked() {
+                    self.open_dialog(DialogPurpose::OpenPatch);
+                    ui.close_menu();
+                }
+                if ui.button("Enregistrer le patch sous…").clicked() {
+                    self.open_dialog(DialogPurpose::SavePatch);
+                    ui.close_menu();
+                }
+            });
             ui.menu_button("Presets", |ui| {
                 ui.label("Presets fournis");
                 for (name, preset) in ear_patch::factory_presets() {
@@ -505,6 +763,16 @@ impl PatchEditor {
                     }),
                 };
             }
+            if ui
+                .selectable_label(self.help == Some(HelpTopic::General), "Aide")
+                .on_hover_text("Gestes de l'éditeur et couleurs des broches.")
+                .clicked()
+            {
+                self.help = match self.help {
+                    Some(HelpTopic::General) => None,
+                    _ => Some(HelpTopic::General),
+                };
+            }
             ui.separator();
             match &self.status {
                 Some(status) => ui.label(status),
@@ -532,9 +800,15 @@ impl PatchEditor {
             .into_iter()
             .filter_map(|id| self.snarl.get_node(id).copied())
             .collect();
+        if !typing && ui.input_mut(|i| i.consume_shortcut(&GROUP)) && !selected.is_empty() {
+            changes.extend(self.group(&selected, patch));
+        } else if !typing && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab)) {
+            self.toggle_group(&selected, patch);
+        }
         self.toolbar(ui, patch, &mut changes);
         self.navigation(ui, patch, &selected, &mut changes);
         self.script_window(ui, patch, &mut changes);
+        self.help_window(ui);
         ui.separator();
 
         let pointer_down = ui.input(|i| i.pointer.any_down());
@@ -544,6 +818,9 @@ impl PatchEditor {
         let macros = patch.macros().to_vec();
         let mut macro_edit = None;
         let mut browse = None;
+        let mut help = None;
+        let mut group_action = None;
+        let mut pick_folder = None;
         if let Some(current) = patch.subpatch_mut(&self.path) {
             let mut removal = None;
             let mut viewer = Viewer {
@@ -563,6 +840,12 @@ impl PatchEditor {
                 modules: &self.modules,
                 levels: &self.levels,
                 scopes: &self.scopes,
+                help: &mut help,
+                group_action: &mut group_action,
+                devices: self.devices.as_ref(),
+                recorders: self.recorders.as_ref(),
+                recorder_requests: &mut self.recorder_requests,
+                pick_folder: &mut pick_folder,
             };
             let style = SnarlStyle {
                 collapsible: Some(false),
@@ -590,9 +873,31 @@ impl PatchEditor {
         }
         changes.extend(self.edit_macros(patch, macro_edit));
         if let Some(node) = browse {
-            self.browse_sample(node);
+            self.open_dialog(DialogPurpose::Sample {
+                path: self.path.clone(),
+                node,
+            });
         }
-        changes.extend(self.receive_sample(patch));
+        if let Some(node) = pick_folder {
+            self.open_dialog(DialogPurpose::RecordFolder {
+                path: self.path.clone(),
+                node,
+            });
+        }
+        match group_action {
+            Some(viewer::GroupAction::Ungroup(id)) => changes.extend(self.ungroup(id, patch)),
+            Some(viewer::GroupAction::Export(id)) => {
+                let inner = patch
+                    .subpatch(&self.path)
+                    .and_then(|level| level.node(id))
+                    .and_then(|node| node.inner().cloned());
+                if let Some(inner) = inner {
+                    self.open_dialog(DialogPurpose::ExportGroup(Box::new(inner)));
+                }
+            }
+            None => {}
+        }
+        changes.extend(self.receive_dialog(patch));
         // Un module supprimé ou regroupé dans un sous-patch emporte ses
         // macros : le patch principal, qui les porte, ne l'a pas vu passer.
         if changes.contains(&Change::Structure) {
@@ -600,6 +905,9 @@ impl PatchEditor {
         }
         if let Some(id) = open {
             self.open_subpatch(id, patch);
+        }
+        if let Some(kind) = help {
+            self.help = Some(HelpTopic::Module(kind));
         }
 
         // Un geste (glisser un potentiomètre, déplacer un module) ne devient

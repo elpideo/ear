@@ -373,6 +373,18 @@ impl Parser {
                 let _ = patch.set_sample(id, Some(path));
                 return Ok(());
             }
+            (ModuleKind::Output | ModuleKind::Keyboard, "device")
+            | (ModuleKind::Recorder, "folder") => {
+                let Some(Token::Text(text)) = self.next() else {
+                    return error(line, format!("« {name} » s'écrit entre guillemets"));
+                };
+                let _ = if name == "device" {
+                    patch.set_device(id, Some(text))
+                } else {
+                    patch.set_folder(id, Some(text))
+                };
+                return Ok(());
+            }
             (ModuleKind::PianoRoll, "notes") => {
                 let notes = self.notes()?;
                 return patch
@@ -633,6 +645,12 @@ fn write_level(patch: &Patch, indent: usize, out: &mut String) {
                 .collect();
             if let Some(sample) = &node.sample {
                 settings.push(format!("sample={}", quote(sample)));
+            }
+            if let Some(device) = &node.device {
+                settings.push(format!("device={}", quote(device)));
+            }
+            if let Some(folder) = &node.folder {
+                settings.push(format!("folder={}", quote(folder)));
             }
             if !node.notes().is_empty() {
                 let notes: Vec<String> = node
