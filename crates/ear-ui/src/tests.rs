@@ -76,6 +76,7 @@ fn act(
         recorders: editor.recorders.as_ref(),
         recorder_requests: &mut editor.recorder_requests,
         pick_folder: &mut None,
+        jacks: &mut editor.jacks,
     };
     gesture(&mut viewer, &mut editor.snarl);
     viewer.apply_removal(&mut editor.snarl);
@@ -580,7 +581,8 @@ fn a_collapsed_module_hides_its_settings_but_keeps_its_pins() {
     patch.set_collapsed(filter, true).unwrap();
     act(&mut editor, &mut patch, |viewer, _| {
         assert!(!viewer.has_body(&filter), "réglages masqués");
-        assert_eq!(viewer.inputs(&filter), 2, "les broches restent");
+        // Deux ports, et une prise par réglage.
+        assert_eq!(viewer.inputs(&filter), 5, "les broches restent");
     });
     // L'état replié est enregistré avec le patch, et se dessine.
     let read = Patch::from_json(&patch.to_json()).unwrap();
@@ -800,4 +802,198 @@ fn modules_keep_their_size_from_one_frame_to_the_next() {
         (later - settled).abs() < 1.0,
         "les modules grandissent : {settled} puis {later}"
     );
+}
+
+#[test]
+fn cables_unhooked_by_the_view_leave_the_patch_and_can_be_plugged_again() {
+    let mut patch = Patch::new();
+    let osc = patch.add_node(ModuleKind::Oscillator, [0.0, 0.0]);
+    let out = patch.add_node(ModuleKind::Output, [300.0, 0.0]);
+    patch
+        .connect(PortRef::new(osc, "out"), PortRef::new(out, "in"))
+        .unwrap();
+    let mut editor = editor(&patch);
+    let ctx = egui::Context::default();
+    frame(&ctx, &mut editor, &mut patch);
+
+    // ⌘ + glisser depuis l'entrée : egui-snarl décroche le câble lui-même,
+    // sans passer par l'éditeur.
+    let input = in_pin(&editor, out, 0).id;
+    editor.snarl.drop_inputs(input);
+    let changes = frame(&ctx, &mut editor, &mut patch);
+    assert!(patch.cables().is_empty(), "le patch suit la vue");
+    assert!(
+        changes.contains(&Change::Structure),
+        "le moteur est prévenu"
+    );
+
+    // Rebrancher le même câble est accepté.
+    let (from, to) = (out_pin(&editor, osc, 0), in_pin(&editor, out, 0));
+    act(&mut editor, &mut patch, |v, s| v.connect(&from, &to, s));
+    assert_eq!(patch.cables().len(), 1);
+    assert_eq!(editor.status, None);
+}
+
+#[test]
+fn a_wire_dropped_in_the_void_offers_modules_it_can_plug_into() {
+    use crate::viewer::DroppedWire;
+    use ear_patch::SignalKind;
+
+    // Un son se branche sur la première entrée de n'importe quel module.
+    let audio = DroppedWire::FromOutput(SignalKind::Audio);
+    assert_eq!(audio.port_on(ModuleKind::Filter), Some(0));
+    assert_eq!(audio.port_on(ModuleKind::Output), Some(0));
+    // Un module sans entrée n'est pas proposé.
+    assert_eq!(audio.port_on(ModuleKind::Keyboard), None);
+
+    // Un signal de contrôle ne va que sur une entrée de contrôle : la
+    // coupure du filtre, pas son entrée audio.
+    let control = DroppedWire::FromOutput(SignalKind::Control);
+    let cutoff = ModuleKind::Filter
+        .inputs()
+        .iter()
+        .position(|port| port.kind == SignalKind::Control);
+    assert_eq!(control.port_on(ModuleKind::Filter), cutoff);
+
+    // Tiré depuis une entrée de contrôle : tout module qui sort un signal.
+    let level = DroppedWire::FromInput(SignalKind::Control);
+    assert_eq!(level.port_on(ModuleKind::Envelope), Some(0));
+    assert_eq!(level.port_on(ModuleKind::Oscillator), Some(0));
+    // Une entrée audio n'accepte pas une sortie de contrôle.
+    let audio_in = DroppedWire::FromInput(SignalKind::Audio);
+    assert_eq!(audio_in.port_on(ModuleKind::Envelope), None);
+    assert_eq!(audio_in.port_on(ModuleKind::Recorder), None);
+}
+
+#[test]
+fn the_project_remembers_its_file_and_saves_there_again() {
+    let mut patch = Patch::default_synth();
+    let mut editor = editor(&patch);
+    assert_eq!(editor.project_name(), "Sans titre");
+    assert!(editor.is_modified(&patch), "jamais enregistré");
+
+    // Sans fichier, « Enregistrer » demande où écrire.
+    editor.save(&patch);
+    assert!(matches!(
+        editor.dialog.as_ref().map(|d| &d.purpose),
+        Some(DialogPurpose::SavePatch)
+    ));
+    editor.dialog = None;
+
+    // Un nom sans extension reçoit « .json ».
+    let dir = std::env::temp_dir().join(format!("ear-ui-project-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    chosen(&mut editor, DialogPurpose::SavePatch, &dir.join("Ma pièce"));
+    editor.receive_dialog(&mut patch);
+    let file = dir.join("Ma pièce.json");
+    assert_eq!(editor.project_file(), Some(file.as_path()));
+    assert_eq!(editor.project_name(), "Ma pièce");
+    assert!(!editor.is_modified(&patch));
+
+    // Une modification, puis ⌘S : le même fichier est réécrit, sans
+    // boîte de dialogue.
+    patch.add_node(ModuleKind::Lfo, [0.0, 400.0]);
+    assert!(editor.is_modified(&patch));
+    let ctx = egui::Context::default();
+    let mut input = egui::RawInput::default();
+    input.events.push(egui::Event::Key {
+        key: egui::Key::S,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::COMMAND,
+    });
+    let _ = ctx.run(input, |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            editor.show(ui, &mut patch);
+        });
+    });
+    assert!(editor.dialog.is_none());
+    assert!(!editor.is_modified(&patch));
+    let written = Patch::from_json(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(written, patch);
+
+    // Un nouveau projet n'a plus de fichier : ⌘S n'écrase pas l'ancien.
+    editor.new_project(&mut patch);
+    assert_eq!(editor.project_file(), None);
+    assert_eq!(editor.project_name(), "Sans titre");
+
+    // Rouvrir le fichier le rattache de nouveau.
+    chosen(&mut editor, DialogPurpose::OpenPatch, &file);
+    editor.receive_dialog(&mut patch);
+    assert_eq!(editor.project_file(), Some(file.as_path()));
+    assert!(!editor.is_modified(&patch));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn each_setting_has_a_jack_under_it_or_in_a_terminal_strip() {
+    let mut patch = Patch::new();
+    let filter = patch.add_node(ModuleKind::Filter, [0.0, 0.0]);
+    let compressor = patch.add_node(ModuleKind::Compressor, [400.0, 0.0]);
+    let keyboard = patch.add_node(ModuleKind::Keyboard, [0.0, 400.0]);
+    let mut editor = editor(&patch);
+    let ctx = egui::Context::default();
+    for _ in 0..3 {
+        frame(&ctx, &mut editor, &mut patch);
+    }
+
+    // Filtre : trois réglages sur une ligne, une prise sous chacun, sur
+    // une même ligne, de gauche à droite, sous les réglages.
+    let spots: Vec<_> = (0..3)
+        .map(|param| editor.jacks.spot(filter, param).expect("prise placée"))
+        .collect();
+    assert!(
+        spots
+            .windows(2)
+            .all(|w| w[0].x < w[1].x && w[0].y == w[1].y)
+    );
+    assert!(spots[0].y > 60.0, "sous les réglages : {spots:?}");
+
+    // Compresseur : cinq réglages sur deux lignes ; le bornier les reprend
+    // tous, sous les réglages.
+    let strip: Vec<_> = (0..5)
+        .map(|param| editor.jacks.spot(compressor, param).expect("bornier"))
+        .collect();
+    assert!(strip.iter().all(|spot| spot.y > strip[0].y - 1.0));
+    assert!(strip[0].y > 120.0, "sous les deux lignes : {strip:?}");
+
+    // Clavier : seul l'octave se module ; les voix et le legato changent
+    // la forme du graphe.
+    assert!(editor.jacks.spot(keyboard, 0).is_some());
+    assert!(editor.jacks.spot(keyboard, 1).is_none());
+    assert!(editor.jacks.spot(keyboard, 2).is_none());
+
+    // La place reste la même d'une image à l'autre.
+    let before = editor.jacks.spot(filter, 2);
+    frame(&ctx, &mut editor, &mut patch);
+    assert_eq!(editor.jacks.spot(filter, 2), before);
+}
+
+#[test]
+fn a_cable_plugged_into_a_jack_modulates_the_setting() {
+    let mut patch = Patch::new();
+    let lfo = patch.add_node(ModuleKind::Lfo, [0.0, 0.0]);
+    let filter = patch.add_node(ModuleKind::Filter, [300.0, 0.0]);
+    let mut editor = editor(&patch);
+    let jack = ModuleKind::Filter.input_of_param(1).unwrap();
+    let changes = act(&mut editor, &mut patch, |viewer, snarl| {
+        let from = snarl.out_pin(OutPinId {
+            node: snarl.node_ids().find(|(_, n)| **n == lfo).unwrap().0,
+            output: 0,
+        });
+        let to = snarl.in_pin(InPinId {
+            node: snarl.node_ids().find(|(_, n)| **n == filter).unwrap().0,
+            input: jack,
+        });
+        viewer.connect(&from, &to, snarl);
+    });
+    assert_eq!(changes, [Change::Structure]);
+    assert_eq!(patch.cables().len(), 1);
+    assert_eq!(
+        patch.cables()[0].to,
+        PortRef::new(filter, "param:resonance")
+    );
+    // La vue rebâtie depuis le patch retrouve le câble sur la prise.
+    assert_eq!(build_snarl(&patch).wires().count(), 1);
 }

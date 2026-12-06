@@ -643,3 +643,30 @@ fn a_recorder_inside_a_group_is_reached_by_its_path() {
     engine.process(&mut [0.0; 480]);
     assert_eq!(handle.meters().record_head(0), 480);
 }
+
+#[test]
+fn a_cable_on_a_param_jack_moves_the_setting() {
+    // Oscillateur vers la sortie, volume à zéro : silence.
+    let mut patch = Patch::new();
+    let osc = patch.add_node(ModuleKind::Oscillator, [0.0, 0.0]);
+    let out = patch.add_node(ModuleKind::Output, [0.0, 0.0]);
+    patch
+        .connect(PortRef::new(osc, "out"), PortRef::new(out, "in"))
+        .unwrap();
+    patch.set_param(out, "volume", 0.0).unwrap();
+    let silent = render(&patch, SR, 0.1, &[NoteEvent::on(0.0, 60)]).unwrap();
+    assert_eq!(peak(&silent), 0.0);
+
+    // Un signal constant de 1 (module « Maths » sans entrée, décalage à 1)
+    // sur la prise du volume le pousse au maximum.
+    let constant = patch.add_node(ModuleKind::Math, [0.0, 0.0]);
+    patch.set_param(constant, "offset", 1.0).unwrap();
+    patch
+        .connect(
+            PortRef::new(constant, "out"),
+            PortRef::new(out, "param:volume"),
+        )
+        .unwrap();
+    let modulated = render(&patch, SR, 0.1, &[NoteEvent::on(0.0, 60)]).unwrap();
+    assert!(peak(&modulated[2_400..]) > 0.5, "{}", peak(&modulated));
+}

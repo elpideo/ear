@@ -15,7 +15,7 @@ mod theme;
 mod viewer;
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use ear_patch::{MACRO_COUNT, ModuleKind, NodeId, Patch};
@@ -52,6 +52,10 @@ const UNDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Z)
 const REDO: KeyboardShortcut =
     KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::Z);
 const GROUP: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::G);
+const SAVE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::S);
+const SAVE_AS: KeyboardShortcut =
+    KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::S);
+const OPEN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
 
 /// État de l'éditeur de nœuds.
 pub struct PatchEditor {
@@ -65,6 +69,8 @@ pub struct PatchEditor {
     status: Option<String>,
     /// Touche du clavier à l'écran actuellement enfoncée, et son module.
     pressed: Option<(NodeId, u8)>,
+    /// Place des prises de réglage dans les modules.
+    jacks: viewer::Jacks,
     /// Touches que le moteur tient, un bit par note MIDI.
     held_notes: u128,
     /// Position de chaque macro chez l'hôte, si elle est connue.
@@ -90,6 +96,15 @@ pub struct PatchEditor {
     recorders: Option<HashMap<RecorderKey, RecorderStatus>>,
     /// Demandes faites depuis les enregistreurs, pour l'hôte.
     recorder_requests: Vec<RecorderRequest>,
+    /// Fichier du projet, une fois ouvert ou enregistré, et le patch tel
+    /// qu'il y est écrit.
+    project: Option<Project>,
+}
+
+/// Fichier où le patch est enregistré.
+struct Project {
+    file: PathBuf,
+    saved: Patch,
 }
 
 /// Périphériques que l'application autonome peut ouvrir. Un plugin n'en
@@ -188,6 +203,7 @@ impl PatchEditor {
             devices: None,
             recorders: None,
             recorder_requests: Vec::new(),
+            project: None,
             modules: PresetStore::new(presets_dir.with_file_name("Modules")),
             snarl: build_snarl(patch),
             mirror: patch.clone(),
@@ -196,6 +212,7 @@ impl PatchEditor {
             preset_name: String::new(),
             status: None,
             pressed: None,
+            jacks: viewer::Jacks::default(),
             held_notes: 0,
             macro_values: None,
         }
@@ -221,6 +238,68 @@ impl PatchEditor {
     /// par note MIDI : le clavier à l'écran les montre enfoncées.
     pub fn set_held_notes(&mut self, notes: u128) {
         self.held_notes = notes;
+    }
+
+    /// Fichier du projet, s'il a été ouvert ou enregistré.
+    pub fn project_file(&self) -> Option<&Path> {
+        self.project.as_ref().map(|project| project.file.as_path())
+    }
+
+    /// Rattache l'éditeur au fichier `file`, où le patch est écrit tel que
+    /// `saved` (session reprise au lancement, par exemple).
+    pub fn set_project(&mut self, file: PathBuf, saved: Patch) {
+        self.project = Some(Project { file, saved });
+    }
+
+    /// Nom du projet : celui de son fichier, ou « Sans titre ».
+    pub fn project_name(&self) -> String {
+        self.project
+            .as_ref()
+            .and_then(|project| project.file.file_stem())
+            .map_or_else(
+                || "Sans titre".to_owned(),
+                |stem| stem.to_string_lossy().into_owned(),
+            )
+    }
+
+    /// Le patch diffère de ce qui est écrit dans le fichier du projet (ou
+    /// n'a jamais été enregistré).
+    pub fn is_modified(&self, patch: &Patch) -> bool {
+        self.project
+            .as_ref()
+            .is_none_or(|project| project.saved != *patch)
+    }
+
+    /// Enregistre le patch dans le fichier du projet ; sans fichier, demande
+    /// où l'écrire.
+    pub fn save(&mut self, patch: &Patch) {
+        match self.project.as_ref().map(|project| project.file.clone()) {
+            Some(file) => self.write_project(file, patch),
+            None => self.open_dialog(DialogPurpose::SavePatch),
+        }
+    }
+
+    /// Écrit le patch dans `file`, qui devient le fichier du projet.
+    fn write_project(&mut self, mut file: PathBuf, patch: &Patch) {
+        if file.extension().is_none() {
+            file.set_extension(PATCH_EXTENSION);
+        }
+        self.status = Some(match std::fs::write(&file, patch.to_json()) {
+            Ok(()) => {
+                let message = format!("Projet enregistré dans {}.", file.display());
+                self.set_project(file, patch.clone());
+                message
+            }
+            Err(error) => format!("Enregistrement impossible : {error}."),
+        });
+    }
+
+    /// Commence un nouveau projet, sans fichier ; l'opération est
+    /// annulable.
+    pub fn new_project(&mut self, patch: &mut Patch) -> Vec<Change> {
+        self.project = None;
+        self.status = Some("Nouveau projet.".to_owned());
+        self.load_patch(Patch::default_synth(), patch)
     }
 
     /// Ouvre une boîte de dialogue de fichier. Une seule à la fois.
@@ -251,13 +330,13 @@ impl PatchEditor {
                     .set_file_name(format!("Groupe.{PATCH_EXTENSION}"))
                     .save_file(),
                 DialogPurpose::OpenPatch => rfd::FileDialog::new()
-                    .set_title("Ouvrir un patch")
+                    .set_title("Ouvrir un projet")
                     .add_filter(patches.0, patches.1)
                     .pick_file(),
                 DialogPurpose::SavePatch => rfd::FileDialog::new()
-                    .set_title("Enregistrer le patch")
+                    .set_title("Enregistrer le projet")
                     .add_filter(patches.0, patches.1)
-                    .set_file_name(format!("Patch.{PATCH_EXTENSION}"))
+                    .set_file_name(format!("Projet.{PATCH_EXTENSION}"))
                     .save_file(),
             };
             let _ = sender.set(file);
@@ -336,17 +415,13 @@ impl PatchEditor {
             }
             DialogPurpose::OpenPatch => match read(&file) {
                 Ok(new) => {
-                    self.status = Some(format!("Patch « {} » ouvert.", name.unwrap_or_default()));
+                    self.status = Some(format!("Projet « {} » ouvert.", name.unwrap_or_default()));
+                    self.set_project(file, new.clone());
                     return self.load_patch(new, patch);
                 }
                 Err(error) => self.status = Some(format!("Ouverture impossible : {error}.")),
             },
-            DialogPurpose::SavePatch => {
-                self.status = Some(match std::fs::write(&file, patch.to_json()) {
-                    Ok(()) => format!("Patch enregistré dans {}.", file.display()),
-                    Err(error) => format!("Enregistrement impossible : {error}."),
-                });
-            }
+            DialogPurpose::SavePatch => self.write_project(file, patch),
         }
         Vec::new()
     }
@@ -696,14 +771,35 @@ impl PatchEditor {
             ui.separator();
 
             ui.menu_button("Fichier", |ui| {
-                if ui.button("Ouvrir un patch…").clicked() {
+                let item = |ui: &mut Ui, label: &str, shortcut: Option<&KeyboardShortcut>| {
+                    let mut button = egui::Button::new(label);
+                    if let Some(shortcut) = shortcut {
+                        button = button.shortcut_text(ui.ctx().format_shortcut(shortcut));
+                    }
+                    ui.add(button).clicked()
+                };
+                if item(ui, "Nouveau projet", None) {
+                    changes.extend(self.new_project(patch));
+                    ui.close_menu();
+                }
+                if item(ui, "Ouvrir…", Some(&OPEN)) {
                     self.open_dialog(DialogPurpose::OpenPatch);
                     ui.close_menu();
                 }
-                if ui.button("Enregistrer le patch sous…").clicked() {
+                ui.separator();
+                if item(ui, "Enregistrer", Some(&SAVE)) {
+                    self.save(patch);
+                    ui.close_menu();
+                }
+                if item(ui, "Enregistrer sous…", Some(&SAVE_AS)) {
                     self.open_dialog(DialogPurpose::SavePatch);
                     ui.close_menu();
                 }
+            })
+            .response
+            .on_hover_text(match self.project_file() {
+                Some(file) => format!("Projet : {}", file.display()),
+                None => "Projet pas encore enregistré".to_owned(),
             });
             ui.menu_button("Presets", |ui| {
                 ui.label("Presets fournis");
@@ -743,7 +839,7 @@ impl PatchEditor {
                     .hint_text("Nom du preset")
                     .desired_width(160.0),
             );
-            if ui.button("Enregistrer").clicked() {
+            if ui.button("Enregistrer le preset").clicked() {
                 let name = self.preset_name.trim().to_owned();
                 self.status = Some(match self.save_preset(&name, patch) {
                     Ok(()) => format!("Preset « {name} » enregistré."),
@@ -796,6 +892,14 @@ impl PatchEditor {
         } else if !typing && ui.input_mut(|i| i.consume_shortcut(&UNDO)) {
             changes.extend(self.undo(patch));
         }
+        // ⇧⌘S avant ⌘S : sinon ⌘S l'emporterait.
+        if ui.input_mut(|i| i.consume_shortcut(&SAVE_AS)) {
+            self.open_dialog(DialogPurpose::SavePatch);
+        } else if ui.input_mut(|i| i.consume_shortcut(&SAVE)) {
+            self.save(patch);
+        } else if ui.input_mut(|i| i.consume_shortcut(&OPEN)) {
+            self.open_dialog(DialogPurpose::OpenPatch);
+        }
         let selected: Vec<NodeId> = Snarl::<NodeId>::get_selected_nodes(SNARL_ID, ui)
             .into_iter()
             .filter_map(|id| self.snarl.get_node(id).copied())
@@ -846,14 +950,19 @@ impl PatchEditor {
                 recorders: self.recorders.as_ref(),
                 recorder_requests: &mut self.recorder_requests,
                 pick_folder: &mut pick_folder,
+                jacks: &mut self.jacks,
             };
             let style = SnarlStyle {
                 collapsible: Some(false),
                 pin_placement: Some(PinPlacement::Edge),
+                // Des broches un peu plus grosses que par défaut : un câble
+                // s'y accroche plus facilement.
+                pin_size: Some(14.0),
                 ..SnarlStyle::new()
             };
             self.snarl.show(&mut viewer, &style, SNARL_ID, ui);
             viewer.apply_removal(&mut self.snarl);
+            viewer.drop_hidden_cables(&self.snarl);
 
             // Les déplacements de modules font partie du patch.
             for (position, &node) in self.snarl.nodes_pos() {

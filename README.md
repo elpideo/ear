@@ -18,8 +18,17 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
 - « − » / « + » en haut d'un module masque ou affiche ses réglages.
 - Clic droit sur le fond : ajouter un module (oscillateur, filtre, enveloppe,
   LFO, VCA, sortie).
-- Glisser d'une sortie vers une entrée pour câbler ; clic droit sur une
-  broche pour la débrancher. Les connexions invalides sont refusées.
+- Glisser d'une sortie vers une entrée pour câbler ; clic droit sur un câble
+  pour le supprimer, sur une broche pour la débrancher. Un câble lâché dans
+  le vide propose d'ajouter un module déjà branché. Les connexions invalides
+  sont refusées.
+- Chaque réglage a sa prise, juste en dessous : un câble qui y arrive le
+  module autour de la valeur du potentiomètre (un signal de 1 parcourt toute
+  la plage). Quand les réglages d'un module tiennent sur plusieurs lignes
+  (compresseur, séquenceur), leurs prises sont réunies dans un bornier sous
+  les réglages. Le nombre de voix, le legato et l'accord du séquenceur, qui
+  changent la forme du graphe, n'en ont pas. Un module replié garde à gauche
+  ses prises câblées.
 - Glisser un potentiomètre pour le régler (Maj : réglage fin, double-clic :
   valeur par défaut).
 - Le bouton × d'un module le supprime. « Annuler » et « Rétablir » couvrent
@@ -57,13 +66,17 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   modules à plat. « Exporter… » l'écrit dans un fichier, que « Importer un
   groupe… » insère ailleurs ; « Ajouter à mes modules » le propose dans le
   menu d'ajout. Un groupe peut en contenir d'autres.
-- Le menu « Fichier » ouvre un patch ou l'enregistre dans un fichier.
+- Le menu « Fichier » gère le projet, c'est-à-dire le patch écrit dans un
+  fichier : « Nouveau projet », « Ouvrir… » (⌘O), « Enregistrer » (⌘S, qui
+  réécrit le fichier du projet) et « Enregistrer sous… » (⇧⌘S). Le nom du
+  projet s'affiche dans la barre du haut et le titre de la fenêtre, suivi
+  de « • » tant qu'il reste des modifications à enregistrer.
 - Les câbles s'éclairent selon le niveau du signal qu'ils portent, et le
   module « Oscilloscope » en montre la forme.
 - Application autonome : le module « Sortie » choisit la sortie audio, le
   module « Clavier » le clavier MIDI écouté (tous, par défaut). Le bouton
   « ▶ Lecture » (ou Espace) lance séquenceurs et piano rolls au tempo réglé.
-  Le patch est gardé d'un lancement à l'autre.
+  Le patch est gardé d'un lancement à l'autre, avec le projet ouvert.
 - Le module « Enregistreur » écrit en WAV stéréo ce qui lui arrive :
   « ● Enregistrer » en direct, « Rendre hors ligne » pour la durée réglée.
   Les fichiers vont dans Musique/Ear, ou dans le dossier choisi.
@@ -97,7 +110,8 @@ macro 1 = filtre.cutoff
   gardent leur valeur par défaut ; une position `@ x, y` est facultative.
 - Un câble s'écrit `source.sortie -> cible.entrée`. Le port peut être omis
   quand le module n'en a qu'un, ou une paire gauche / droite (c'est alors la
-  gauche).
+  gauche). La prise d'un réglage s'écrit `cible.param.réglage`, par exemple
+  `lfo -> filtre.param.resonance`.
 - Un sous-patch s'écrit `nom = sub_patch "Titre" { … }`, avec `sub_input()`
   et `sub_output()` pour ses frontières.
 - Une macro s'écrit `macro 1 = module.réglage`, toujours au niveau principal ;

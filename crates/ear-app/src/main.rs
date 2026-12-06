@@ -55,6 +55,27 @@ fn session_file() -> PathBuf {
     data_dir().join("Session.json")
 }
 
+/// Fichier qui retient le chemin du projet ouvert, d'un lancement à
+/// l'autre.
+fn project_note() -> PathBuf {
+    data_dir().join("Projet.txt")
+}
+
+/// Projet ouvert lors du dernier lancement : son fichier et le patch qui y
+/// est écrit, s'il se lit encore.
+fn last_project() -> Option<(PathBuf, Patch)> {
+    let file = PathBuf::from(std::fs::read_to_string(project_note()).ok()?.trim());
+    let saved = Patch::from_json(&std::fs::read_to_string(&file).ok()?).ok()?;
+    Some((file, saved))
+}
+
+/// Titre de la fenêtre : le nom du projet, marqué s'il reste des
+/// modifications à enregistrer.
+fn window_title(name: &str, modified: bool) -> String {
+    let mark = if modified { " •" } else { "" };
+    format!("{name}{mark} — Ear")
+}
+
 /// Tous les modules du patch, groupes compris.
 fn all_nodes(patch: &Patch) -> Vec<&Node> {
     let mut nodes = Vec::new();
@@ -112,6 +133,9 @@ struct EarApp {
     changed_at: Option<Instant>,
     /// Écriture des enregistrements.
     recorders: Recorders,
+    /// Titre donné à la fenêtre, et fichier du projet retenu.
+    title: String,
+    noted_project: Option<PathBuf>,
 }
 
 impl EarApp {
@@ -120,10 +144,17 @@ impl EarApp {
             .ok()
             .and_then(|json| Patch::from_json(&json).ok())
             .unwrap_or_else(Patch::default_synth);
+        let mut editor = PatchEditor::new(&patch, data_dir().join("Presets"));
+        let noted_project = last_project().map(|(file, saved)| {
+            editor.set_project(file.clone(), saved);
+            file
+        });
         // Moteur muet tant qu'aucune sortie n'est ouverte.
         let (handle, _) = engine(48_000.0);
         Self {
-            editor: PatchEditor::new(&patch, data_dir().join("Presets")),
+            editor,
+            title: String::new(),
+            noted_project,
             saved: patch.clone(),
             patch,
             handle: Arc::new(Mutex::new(handle)),
@@ -215,9 +246,42 @@ impl EarApp {
         }
     }
 
-    /// Barre du haut : lecture, tempo, état des périphériques.
+    /// Donne à la fenêtre le nom du projet, et retient son fichier pour le
+    /// prochain lancement.
+    fn update_project(&mut self, ctx: &egui::Context) {
+        let title = window_title(
+            &self.editor.project_name(),
+            self.editor.is_modified(&self.patch),
+        );
+        if title != self.title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.title = title;
+        }
+        let file = self.editor.project_file().map(PathBuf::from);
+        if file != self.noted_project {
+            let _ = std::fs::create_dir_all(data_dir());
+            let _ = match &file {
+                Some(file) => std::fs::write(project_note(), file.to_string_lossy().as_bytes()),
+                None => std::fs::remove_file(project_note()),
+            };
+            self.noted_project = file;
+        }
+    }
+
+    /// Barre du haut : projet, lecture, tempo, état des périphériques.
     fn transport(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
+            let name = self.editor.project_name();
+            let project = if self.editor.is_modified(&self.patch) {
+                ui.label(egui::RichText::new(format!("{name} •")).strong())
+                    .on_hover_text("Modifications non enregistrées (⌘S pour enregistrer).")
+            } else {
+                ui.label(egui::RichText::new(name).strong())
+            };
+            if let Some(file) = self.editor.project_file() {
+                project.on_hover_text(file.display().to_string());
+            }
+            ui.separator();
             let typing = ui.ctx().wants_keyboard_input();
             let space =
                 !typing && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Space));
@@ -285,6 +349,7 @@ impl eframe::App for EarApp {
             self.recorders.handle(request, &self.patch, self.tempo);
         }
         self.recorders.sync(&self.patch);
+        self.update_project(ctx);
         self.autosave(false);
         // Les niveaux bougent sans que rien ne soit touché : la fenêtre se
         // redessine en continu.
@@ -301,6 +366,12 @@ impl Drop for EarApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_window_title_names_the_project_and_marks_unsaved_changes() {
+        assert_eq!(window_title("Sans titre", true), "Sans titre • — Ear");
+        assert_eq!(window_title("Ma pièce", false), "Ma pièce — Ear");
+    }
 
     #[test]
     fn the_patch_chooses_the_audio_output_and_the_midi_keyboards() {

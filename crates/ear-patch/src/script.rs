@@ -14,7 +14,7 @@
 
 use std::fmt;
 
-use crate::{ClipNote, MACRO_COUNT, ModuleKind, NodeId, Param, Patch, PortRef};
+use crate::{ClipNote, MACRO_COUNT, ModuleKind, NodeId, PARAM_PORT_PREFIX, Param, Patch, PortRef};
 
 /// Erreur de lecture d'un script, avec la ligne fautive.
 #[derive(Clone, Debug, PartialEq)]
@@ -494,11 +494,16 @@ impl Parser {
         let line = self.line();
         let name = self.word("un nom de module")?;
         let id = self.lookup(names, &name, line)?;
-        let port = if self.accept('.') {
-            Some(self.word("un nom de port")?)
-        } else {
-            None
-        };
+        let mut port = None;
+        if self.accept('.') {
+            let word = self.word("un nom de port")?;
+            // `module.param.réglage` : la prise du réglage.
+            port = Some(if word == "param" && self.accept('.') {
+                format!("{PARAM_PORT_PREFIX}{}", self.word("un nom de réglage")?)
+            } else {
+                word
+            });
+        }
         Ok((id, port, line))
     }
 
@@ -590,6 +595,15 @@ pub fn from_script(source: &str) -> Result<Patch> {
     Ok(patch)
 }
 
+/// Port d'arrivée d'un câble, écrit comme dans un script : une prise de
+/// réglage devient `param.réglage`.
+fn script_port(port: &str) -> String {
+    match port.strip_prefix(PARAM_PORT_PREFIX) {
+        Some(param) => format!("param.{param}"),
+        None => port.to_owned(),
+    }
+}
+
 fn quote(text: &str) -> String {
     format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
 }
@@ -673,7 +687,7 @@ fn write_level(patch: &Patch, indent: usize, out: &mut String) {
             name(cable.from.node),
             cable.from.port,
             name(cable.to.node),
-            cable.to.port
+            script_port(&cable.to.port)
         ));
     }
     let macros: Vec<String> = patch

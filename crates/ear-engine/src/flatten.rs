@@ -5,8 +5,6 @@ use std::collections::HashMap;
 
 use ear_patch::{ModuleKind, Node, NodeId, Patch, PatchError, PortRef};
 
-use crate::dsp::MAX_INPUTS;
-
 /// Identifiant d'un module dans le graphe mis à plat. Pour un module du
 /// patch principal, c'est son identifiant ; pour un module de sous-patch,
 /// il dépend du chemin des sous-patchs qui le contiennent.
@@ -41,9 +39,9 @@ pub fn flat_id_at(path: &[NodeId], id: NodeId) -> FlatId {
 pub(crate) struct FlatNode<'a> {
     pub id: FlatId,
     pub node: &'a Node,
-    /// Pour chaque entrée : les sorties (rang du module, rang de la sortie)
-    /// qui l'alimentent.
-    pub sources: [Vec<(usize, usize)>; MAX_INPUTS],
+    /// Pour chaque entrée, prises de réglage comprises : les sorties (rang
+    /// du module, rang de la sortie) qui l'alimentent.
+    pub sources: Vec<Vec<(usize, usize)>>,
 }
 
 /// Un niveau d'imbrication : un patch, et le sous-patch qui le contient.
@@ -78,7 +76,7 @@ impl<'a> Flattener<'a> {
                     self.nodes.push(FlatNode {
                         id: flat_id(id, node.id),
                         node,
-                        sources: Default::default(),
+                        sources: vec![Vec::new(); node.kind.input_count()],
                     });
                 }
             }

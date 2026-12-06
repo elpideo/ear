@@ -159,6 +159,10 @@ impl Param {
     }
 }
 
+/// Début de l'identifiant d'une prise de paramètre, suivi de celui du
+/// paramètre : `param:cutoff`. Un câble qui y arrive module le réglage.
+pub const PARAM_PORT_PREFIX: &str = "param:";
+
 /// Formes d'onde communes à l'oscillateur et au LFO, dans l'ordre des
 /// valeurs du paramètre `waveform`.
 pub const WAVEFORMS: &[&str] = &["Sinus", "Scie", "Carré", "Triangle"];
@@ -696,8 +700,63 @@ impl ModuleKind {
         false
     }
 
+    /// Rangs, dans [`ModuleKind::params`], des paramètres qu'un câble peut
+    /// moduler : tous, sauf ceux qui changent la forme du graphe.
+    pub fn modulable_params(self) -> impl Iterator<Item = usize> {
+        self.params()
+            .iter()
+            .enumerate()
+            .filter(|(_, param)| !param.structural)
+            .map(|(index, _)| index)
+    }
+
+    /// Nombre total d'entrées : les ports, puis une prise par paramètre
+    /// modulable.
+    pub fn input_count(self) -> usize {
+        self.inputs().len() + self.modulable_params().count()
+    }
+
+    /// Paramètre (rang dans [`ModuleKind::params`]) que module l'entrée
+    /// `input`, si c'est une prise de paramètre.
+    pub fn param_of_input(self, input: usize) -> Option<usize> {
+        let rank = input.checked_sub(self.inputs().len())?;
+        self.modulable_params().nth(rank)
+    }
+
+    /// Entrée qui module le paramètre `param`, s'il est modulable.
+    pub fn input_of_param(self, param: usize) -> Option<usize> {
+        let rank = self.modulable_params().position(|index| index == param)?;
+        Some(self.inputs().len() + rank)
+    }
+
+    /// Description de l'entrée `input`, prises de paramètre comprises. Une
+    /// prise de paramètre est une entrée de contrôle, qui accepte aussi
+    /// l'audio.
+    pub fn input_port(self, input: usize) -> Option<Port> {
+        if let Some(port) = self.inputs().get(input) {
+            return Some(*port);
+        }
+        let param = &self.params()[self.param_of_input(input)?];
+        Some(port(param.id, param.label, Control))
+    }
+
+    /// Identifiant de l'entrée `input` dans le format de fichier : celui du
+    /// port, ou `param:` suivi de celui du paramètre.
+    pub fn input_id(self, input: usize) -> Option<String> {
+        if let Some(port) = self.inputs().get(input) {
+            return Some(port.id.to_owned());
+        }
+        let param = &self.params()[self.param_of_input(input)?];
+        Some(format!("{PARAM_PORT_PREFIX}{}", param.id))
+    }
+
+    /// Rang de l'entrée désignée par `id`, prises de paramètre comprises.
     pub fn input_index(self, id: &str) -> Option<usize> {
-        self.inputs().iter().position(|p| p.id == id)
+        if let Some(index) = self.inputs().iter().position(|p| p.id == id) {
+            return Some(index);
+        }
+        let param = id.strip_prefix(PARAM_PORT_PREFIX)?;
+        self.input_of_param(self.param_index(param)?)
     }
 
     pub fn output_index(self, id: &str) -> Option<usize> {

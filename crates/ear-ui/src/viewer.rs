@@ -2,11 +2,11 @@
 //! appliqué au patch, qui peut le refuser.
 
 use ear_patch::{
-    MACRO_COUNT, MacroTarget, ModuleKind, NodeId, PIANO_ROLL_BARS, Param, Patch, PortRef,
+    Cable, MACRO_COUNT, MacroTarget, ModuleKind, NodeId, PIANO_ROLL_BARS, Param, Patch, PortRef,
     SEQUENCER_FIRST_STEP_PARAM, SEQUENCER_STEPS, SignalKind,
 };
-use egui::{Align, Color32, Layout, Pos2, Ui};
-use egui_snarl::ui::{PinInfo, SnarlViewer};
+use egui::{Align, Color32, Layout, Painter, Pos2, Rect, Style, Ui, Vec2, pos2, vec2};
+use egui_snarl::ui::{AnyPins, PinInfo, PinWireInfo, SnarlPin, SnarlStyle, SnarlViewer};
 use egui_snarl::{InPin, InPinId, NodeId as SnarlId, OutPin, OutPinId, Snarl};
 
 use std::collections::HashMap;
@@ -25,6 +25,11 @@ const COLUMNS_PER_ROW: usize = 4;
 const SAMPLE_FIELD_WIDTH: f32 = 200.0;
 /// Largeur de la colonne d'un pas de séquenceur, avant mise à l'échelle.
 const STEP_WIDTH: f32 = 40.0;
+
+/// Hauteur de la place d'une prise de réglage, avant mise à l'échelle.
+const JACK_SPOT: f32 = 18.0;
+/// Largeur d'une case du bornier, avant mise à l'échelle.
+const TERMINAL_WIDTH: f32 = 52.0;
 
 pub(crate) const AUDIO_COLOR: Color32 = Color32::from_rgb(0xE8, 0x9A, 0x3C);
 pub(crate) const CONTROL_COLOR: Color32 = Color32::from_rgb(0x4F, 0xB3, 0xD9);
@@ -55,6 +60,82 @@ pub(crate) fn wire_color(color: Color32, level: f32) -> Color32 {
 /// Indique si un module a des réglages à afficher sous ses ports.
 pub(crate) fn has_controls(kind: ModuleKind) -> bool {
     !kind.params().is_empty() || kind == ModuleKind::SubPatch
+}
+
+/// Place des prises de réglage, mesurée à chaque image.
+///
+/// egui-snarl range les entrées en colonne à gauche. Une prise de réglage
+/// est une entrée comme les autres, mais sa broche est dessinée dans le
+/// corps du module, sous son réglage : le corps note où, et la broche s'y
+/// met. Le corps est dessiné après les broches : la place vient de l'image
+/// précédente, mesurée depuis un coin qui suit le module dans l'image en
+/// cours.
+#[derive(Default)]
+pub(crate) struct Jacks {
+    /// Coin du bloc des entrées de chaque module, dans l'image en cours.
+    anchors: HashMap<NodeId, Pos2>,
+    /// Centre de chaque prise (module, rang du paramètre), par rapport à ce
+    /// coin, avant mise à l'échelle.
+    spots: HashMap<(NodeId, usize), Vec2>,
+}
+
+impl Jacks {
+    /// Centre de la prise du réglage `param`, par rapport au coin du bloc
+    /// des entrées, s'il a été mesuré.
+    #[cfg(test)]
+    pub fn spot(&self, node: NodeId, param: usize) -> Option<Vec2> {
+        self.spots.get(&(node, param)).copied()
+    }
+}
+
+/// Broche d'une entrée : un port, à gauche, ou une prise de réglage.
+pub(crate) struct Jack {
+    info: PinInfo,
+    /// Centre imposé : celui de la prise, dans le corps du module.
+    center: Option<Pos2>,
+    /// Prise invisible et insaisissable : le module est replié, ou sa place
+    /// n'est pas encore connue.
+    hidden: bool,
+}
+
+impl Jack {
+    fn port(info: PinInfo) -> Self {
+        Self {
+            info,
+            center: None,
+            hidden: false,
+        }
+    }
+}
+
+impl SnarlPin for Jack {
+    fn pin_rect(&self, x: f32, y0: f32, y1: f32, size: f32) -> Rect {
+        let size = if self.hidden { 0.0 } else { size };
+        let center = self.center.unwrap_or(pos2(x, (y0 + y1) * 0.5));
+        Rect::from_center_size(center, vec2(size, size))
+    }
+
+    fn draw(
+        self,
+        scale: f32,
+        snarl_style: &SnarlStyle,
+        style: &Style,
+        rect: Rect,
+        painter: &Painter,
+    ) -> PinWireInfo {
+        let painter = if self.hidden {
+            painter.with_clip_rect(Rect::NOTHING)
+        } else {
+            painter.clone()
+        };
+        self.info.draw(scale, snarl_style, style, rect, &painter)
+    }
+}
+
+/// Les prises de réglage d'un module se rangent sous chaque réglage quand
+/// ils tiennent sur une ligne ; sinon, dans un bornier sous les réglages.
+fn jacks_under_params(kind: ModuleKind) -> bool {
+    kind != ModuleKind::Sequencer && kind.params().len() <= COLUMNS_PER_ROW
 }
 
 /// Reconstruit la vue à partir du patch.
@@ -90,6 +171,31 @@ pub(crate) fn build_snarl(patch: &Patch) -> Snarl<NodeId> {
         }
     }
     snarl
+}
+
+/// Câble lâché dans le vide, d'après la broche d'où il part.
+#[derive(Copy, Clone)]
+pub(crate) enum DroppedWire {
+    /// Parti d'une sortie qui transporte ce signal.
+    FromOutput(SignalKind),
+    /// Parti d'une entrée qui attend ce signal.
+    FromInput(SignalKind),
+}
+
+impl DroppedWire {
+    /// Première broche d'un module `kind` où brancher ce câble.
+    pub(crate) fn port_on(self, kind: ModuleKind) -> Option<usize> {
+        match self {
+            Self::FromOutput(signal) => kind
+                .inputs()
+                .iter()
+                .position(|port| signal.can_feed(port.kind)),
+            Self::FromInput(signal) => kind
+                .outputs()
+                .iter()
+                .position(|port| port.kind.can_feed(signal)),
+        }
+    }
 }
 
 pub(crate) struct Viewer<'a> {
@@ -138,6 +244,8 @@ pub(crate) struct Viewer<'a> {
     /// Enregistreur dont le dossier est à choisir, une fois le dessin
     /// terminé.
     pub pick_folder: &'a mut Option<NodeId>,
+    /// Place des prises de réglage.
+    pub jacks: &'a mut Jacks,
 }
 
 /// Action demandée sur un groupe depuis son corps.
@@ -182,10 +290,92 @@ impl Viewer<'_> {
         Some(PortRef::new(node, port.id))
     }
 
+    fn output_kind(&self, snarl: &Snarl<NodeId>, pin: OutPinId) -> Option<SignalKind> {
+        let node = *snarl.get_node(pin.node)?;
+        Some(self.kind(node)?.outputs().get(pin.output)?.kind)
+    }
+
+    fn input_kind(&self, snarl: &Snarl<NodeId>, pin: InPinId) -> Option<SignalKind> {
+        let node = *snarl.get_node(pin.node)?;
+        Some(self.kind(node)?.input_port(pin.input)?.kind)
+    }
+
     fn input_ref(&self, snarl: &Snarl<NodeId>, pin: InPinId) -> Option<PortRef> {
         let node = *snarl.get_node(pin.node)?;
-        let port = self.kind(node)?.inputs().get(pin.input)?;
-        Some(PortRef::new(node, port.id))
+        let port = self.kind(node)?.input_id(pin.input)?;
+        Some(PortRef::new(node, &port))
+    }
+
+    /// Réserve, à la suite de `ui`, la place de la prise du réglage `param`
+    /// et la retient pour la broche.
+    fn jack_spot(&mut self, id: NodeId, param: Option<usize>, width: f32, ui: &mut Ui, scale: f32) {
+        let size = vec2(width, JACK_SPOT * scale);
+        let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+        let (Some(param), Some(anchor)) = (param, self.jacks.anchors.get(&id)) else {
+            return;
+        };
+        self.jacks
+            .spots
+            .insert((id, param), (rect.center() - *anchor) / scale);
+        // Une bague autour de la broche : la prise se voit même sans câble.
+        let ring = egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.fg_stroke.color);
+        ui.painter().circle_stroke(rect.center(), 8.5 * scale, ring);
+    }
+
+    /// Bornier : une case par réglage modulable, son nom au-dessus de sa
+    /// prise, sur autant de lignes qu'il faut pour garder la largeur du
+    /// module.
+    fn show_terminal(&mut self, id: NodeId, kind: ModuleKind, ui: &mut Ui, scale: f32) {
+        let params: Vec<usize> = kind.modulable_params().collect();
+        if params.is_empty() {
+            return;
+        }
+        let width = ui.min_rect().width();
+        let cell = TERMINAL_WIDTH * scale;
+        let per_row = ((width + ui.spacing().item_spacing.x) / (cell + ui.spacing().item_spacing.x))
+            .floor()
+            .max(1.0) as usize;
+        ui.add_space(4.0 * scale);
+        ui.weak("Prises de modulation");
+        for row in params.chunks(per_row) {
+            ui.horizontal_top(|ui| {
+                for &param in row {
+                    let column = Layout::top_down(Align::Center);
+                    ui.allocate_ui_with_layout(vec2(cell, 0.0), column, |ui| {
+                        ui.set_width(cell);
+                        let label = kind.params()[param].label;
+                        ui.add(egui::Label::new(egui::RichText::new(label).small()).truncate())
+                            .on_hover_text(label);
+                        self.jack_spot(id, Some(param), cell, ui, scale);
+                    });
+                }
+            });
+        }
+    }
+
+    /// Retire du patch les câbles que la vue n'affiche plus. egui-snarl en
+    /// décroche certains sans prévenir l'éditeur (⌘ + glisser depuis une
+    /// broche) : sans ce recalage, le patch les garderait, et rebrancher le
+    /// même câble serait refusé.
+    pub fn drop_hidden_cables(&mut self, snarl: &Snarl<NodeId>) {
+        let shown: Vec<(PortRef, PortRef)> = snarl
+            .wires()
+            .filter_map(|(from, to)| {
+                Some((self.output_ref(snarl, from)?, self.input_ref(snarl, to)?))
+            })
+            .collect();
+        let hidden: Vec<Cable> = self
+            .patch
+            .cables()
+            .iter()
+            .filter(|cable| !shown.contains(&(cable.from.clone(), cable.to.clone())))
+            .cloned()
+            .collect();
+        for cable in hidden {
+            if self.patch.disconnect(&cable.from, &cable.to) {
+                self.changes.push(Change::Structure);
+            }
+        }
     }
 
     fn unplug(&mut self, snarl: &Snarl<NodeId>, from: OutPinId, to: InPinId) {
@@ -457,12 +647,23 @@ impl Viewer<'_> {
             .enumerate()
             .filter(|(index, _)| range.contains(index))
             .collect();
+        let jacks = jacks_under_params(kind);
         for row in params.chunks(COLUMNS_PER_ROW) {
             ui.horizontal_top(|ui| {
                 for &(index, (param, value)) in row {
                     self.show_param(id, index, param, value, ui, scale);
                 }
             });
+            if jacks {
+                // Sous chaque réglage, sa prise ; rien sous un réglage qui
+                // ne se module pas.
+                ui.horizontal_top(|ui| {
+                    for &(index, _) in row {
+                        let param = kind.input_of_param(index).map(|_| index);
+                        self.jack_spot(id, param, COLUMN_WIDTH * scale, ui, scale);
+                    }
+                });
+            }
         }
     }
 
@@ -673,7 +874,7 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
     }
 
     fn inputs(&mut self, node: &NodeId) -> usize {
-        self.kind(*node).map_or(0, |kind| kind.inputs().len())
+        self.kind(*node).map_or(0, ModuleKind::input_count)
     }
 
     fn outputs(&mut self, node: &NodeId) -> usize {
@@ -685,12 +886,22 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
         &mut self,
         pin_ref: &InPin,
         ui: &mut Ui,
-        _scale: f32,
+        scale: f32,
         snarl: &mut Snarl<NodeId>,
-    ) -> PinInfo {
-        let port = self
-            .kind(snarl[pin_ref.id.node])
-            .and_then(|kind| kind.inputs().get(pin_ref.id.input));
+    ) -> Jack {
+        let id = snarl[pin_ref.id.node];
+        let input = pin_ref.id.input;
+        if input == 0 {
+            // La première entrée ouvre le bloc des entrées : son coin suit
+            // le module, dans l'image en cours.
+            self.jacks.anchors.insert(id, ui.max_rect().min);
+        }
+        let Some(kind) = self.kind(id) else {
+            return Jack::port(PinInfo::circle());
+        };
+        let Some(port) = kind.input_port(input) else {
+            return Jack::port(PinInfo::circle());
+        };
         // Le câble prend le niveau de la sortie qui l'alimente.
         let level = pin_ref
             .remotes
@@ -700,12 +911,32 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
                 self.levels.get(&(source, remote.output)).copied()
             })
             .reduce(f32::max);
-        match port {
-            Some(port) => {
-                ui.label(port.label);
-                pin(port.kind, level)
+        let info = pin(port.kind, level);
+        let Some(param) = kind.param_of_input(input) else {
+            ui.label(port.label);
+            return Jack::port(info);
+        };
+        let open = self.patch.node(id).is_some_and(|node| !node.collapsed);
+        if open {
+            // Dans le corps, sous le réglage.
+            let anchor = self.jacks.anchors.get(&id).copied();
+            let spot = self.jacks.spots.get(&(id, param)).copied();
+            let center = anchor.zip(spot).map(|(anchor, spot)| anchor + spot * scale);
+            Jack {
+                info,
+                center: center.or(anchor),
+                hidden: center.is_none(),
             }
-            None => PinInfo::circle(),
+        } else if pin_ref.remotes.is_empty() {
+            // Module replié : seules les prises câblées restent, à gauche.
+            Jack {
+                info,
+                center: None,
+                hidden: true,
+            }
+        } else {
+            ui.label(format!("{} ∿", port.label));
+            Jack::port(info)
         }
     }
 
@@ -776,6 +1007,9 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
             } else {
                 self.show_params(id, kind, 0..kind.params().len(), ui, scale);
             }
+            if !jacks_under_params(kind) {
+                self.show_terminal(id, kind, ui, scale);
+            }
         });
     }
 
@@ -814,6 +1048,69 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
                         self.changes.push(Change::Structure);
                     }
                     Err(error) => *self.status = Some(format!("Module illisible : {error}.")),
+                }
+                ui.close_menu();
+            }
+        }
+    }
+
+    fn has_dropped_wire_menu(&mut self, _src_pins: AnyPins, _snarl: &mut Snarl<NodeId>) -> bool {
+        // Sans ce menu, un câble lâché à côté d'une broche resterait collé
+        // au pointeur jusqu'à un clic droit.
+        true
+    }
+
+    fn show_dropped_wire_menu(
+        &mut self,
+        pos: Pos2,
+        ui: &mut Ui,
+        _scale: f32,
+        src_pins: AnyPins,
+        snarl: &mut Snarl<NodeId>,
+    ) {
+        ui.label("Brancher sur un nouveau module");
+        ui.weak("Clic ailleurs : annuler le câble.");
+        ui.separator();
+        // Ce que le câble transporte, ou ce que l'entrée attend.
+        let wanted = match src_pins {
+            AnyPins::Out(pins) => pins
+                .first()
+                .and_then(|&pin| self.output_kind(snarl, pin))
+                .map(DroppedWire::FromOutput),
+            AnyPins::In(pins) => pins
+                .first()
+                .and_then(|&pin| self.input_kind(snarl, pin))
+                .map(DroppedWire::FromInput),
+        };
+        let Some(wanted) = wanted else {
+            return;
+        };
+        let inside = self.inside;
+        let boundaries = [ModuleKind::SubInput, ModuleKind::SubOutput];
+        let kinds = ModuleKind::ALL
+            .into_iter()
+            .chain([ModuleKind::SubPatch])
+            .chain(boundaries.into_iter().filter(|_| inside))
+            .filter(|kind| wanted.port_on(*kind).is_some());
+        for kind in kinds {
+            if ui.button(kind.label()).clicked() {
+                let id = self.patch.add_node(kind, [pos.x, pos.y]);
+                let node = snarl.insert_node(pos, id);
+                self.changes.push(Change::Structure);
+                let port = wanted.port_on(kind).unwrap_or(0);
+                match src_pins {
+                    AnyPins::Out(pins) => {
+                        for &from in pins {
+                            let to = InPinId { node, input: port };
+                            self.connect(&snarl.out_pin(from), &snarl.in_pin(to), snarl);
+                        }
+                    }
+                    AnyPins::In(pins) => {
+                        for &to in pins {
+                            let from = OutPinId { node, output: port };
+                            self.connect(&snarl.out_pin(from), &snarl.in_pin(to), snarl);
+                        }
+                    }
                 }
                 ui.close_menu();
             }

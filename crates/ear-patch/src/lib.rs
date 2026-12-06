@@ -17,9 +17,9 @@ pub use error::PatchError;
 pub use factory::factory_presets;
 pub use module::{
     BOUNDARY_PORTS, KEYBOARD_OCTAVE_CENTER, KEYBOARD_OCTAVES, KEYBOARD_VOICES, MATH_OPERATIONS,
-    MAX_VOICES, ModuleKind, PIANO_ROLL_BARS, Param, Port, SCOPE_DECIMATIONS, SEQUENCER_CHORDS,
-    SEQUENCER_FIRST_STEP_PARAM, SEQUENCER_RATES, SEQUENCER_STEPS, Scale, SignalKind, WAVEFORMS,
-    WAVETABLES,
+    MAX_VOICES, ModuleKind, PARAM_PORT_PREFIX, PIANO_ROLL_BARS, Param, Port, SCOPE_DECIMATIONS,
+    SEQUENCER_CHORDS, SEQUENCER_FIRST_STEP_PARAM, SEQUENCER_RATES, SEQUENCER_STEPS, Scale,
+    SignalKind, WAVEFORMS, WAVETABLES,
 };
 pub use script::{ScriptError, from_script, to_script};
 
@@ -555,7 +555,7 @@ impl Patch {
         let input = to
             .kind
             .input_index(&cable.to.port)
-            .map(|i| to.kind.inputs()[i])
+            .and_then(|i| to.kind.input_port(i))
             .ok_or_else(|| PatchError::UnknownInput {
                 node: to.id,
                 port: cable.to.port.clone(),

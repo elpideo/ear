@@ -22,6 +22,27 @@ struct Source {
     voices: usize,
 }
 
+/// Réglage d'un nœud piloté par des câbles branchés sur sa prise.
+struct Modulation {
+    /// Rang du paramètre dans [`ModuleKind::params`].
+    param: usize,
+    description: &'static Param,
+    /// Valeur réglée au potentiomètre ou par une macro : le câble module
+    /// autour d'elle.
+    base: f32,
+    sources: Vec<Source>,
+}
+
+impl Modulation {
+    /// Valeur du réglage quand le câble apporte `signal` : le signal
+    /// s'ajoute à la course du potentiomètre, de 0 à 1 ; un signal de 1
+    /// parcourt donc toute la plage du réglage.
+    fn value(&self, signal: f32) -> f32 {
+        let description = self.description;
+        description.denormalize(description.normalize(self.base) + signal)
+    }
+}
+
 struct GraphNode {
     /// Identifiant à plat : celui du nœud pour le patch principal.
     id: FlatId,
@@ -29,6 +50,8 @@ struct GraphNode {
     processors: Vec<Processor>,
     /// Pour chaque entrée, les sorties qui y arrivent.
     inputs: [Vec<Source>; MAX_INPUTS],
+    /// Réglages modulés par un câble, appliqués au début de chaque bloc.
+    modulations: Vec<Modulation>,
     /// Rang du premier tampon du nœud.
     first_buffer: usize,
     /// Case de mesure de la première sortie du nœud.
@@ -158,18 +181,35 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
         assert!(node.kind.outputs().len() <= MAX_OUTPUTS);
 
         let mut inputs: [Vec<Source>; MAX_INPUTS] = Default::default();
-        for (port, sources) in flat_node.sources.iter().enumerate() {
-            for &(source, output) in sources {
+        let mut modulations = Vec::new();
+        let values: Vec<f32> = node.param_values().collect();
+        for (port, cables) in flat_node.sources.iter().enumerate() {
+            let mut sources = Vec::with_capacity(cables.len());
+            for &(source, output) in cables {
                 let source = nodes.get(source).ok_or(PatchError::Cycle)?;
-                inputs[port].push(Source {
+                sources.push(Source {
                     buffer: source.first_buffer + output,
                     stride: source.buffer_count,
                     voices: source.processors.len(),
                 });
             }
+            match node.kind.param_of_input(port) {
+                Some(param) if !sources.is_empty() => modulations.push(Modulation {
+                    param,
+                    description: &node.kind.params()[param],
+                    base: values.get(param).copied().unwrap_or_default(),
+                    sources,
+                }),
+                Some(_) => {}
+                None => inputs[port] = sources,
+            }
         }
 
-        let fed_by_voices = inputs.iter().flatten().any(|s| s.voices > 1);
+        let fed_by_voices = inputs
+            .iter()
+            .chain(modulations.iter().map(|m| &m.sources))
+            .flatten()
+            .any(|s| s.voices > 1);
         let polyphonic =
             voices > 1 && per_voice(node.kind) && (own_voices(node) > 1 || fed_by_voices);
         let node_voices = if polyphonic { voices } else { 1 };
@@ -208,6 +248,7 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
                 })
                 .collect(),
             inputs,
+            modulations,
             first_buffer: buffer_total,
             first_meter: meter_total,
             outputs: node.kind.outputs().len(),
@@ -244,6 +285,24 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
         macros,
         peaks: vec![0.0; meter_total.min(METER_SLOTS)],
     })
+}
+
+impl GraphNode {
+    /// Règle un paramètre de toutes les voix. Un réglage modulé retient la
+    /// valeur, autour de laquelle son câble le fait varier.
+    fn set_param(&mut self, param: usize, value: f32) {
+        let modulation = self.modulations.iter_mut().find(|m| m.param == param);
+        let value = match modulation {
+            Some(modulation) => {
+                modulation.base = value;
+                modulation.value(0.0)
+            }
+            None => value,
+        };
+        for processor in &mut self.processors {
+            processor.set_param(param, value);
+        }
+    }
 }
 
 impl CompiledGraph {
@@ -292,9 +351,7 @@ impl CompiledGraph {
 
     pub(crate) fn set_param(&mut self, node: NodeId, param: usize, value: f32) {
         if let Some(index) = self.index_of(node.0) {
-            for processor in &mut self.nodes[index].processors {
-                processor.set_param(param, value);
-            }
+            self.nodes[index].set_param(param, value);
         }
     }
 
@@ -302,10 +359,7 @@ impl CompiledGraph {
     /// position de la macro, de 0 à 1.
     pub(crate) fn set_macro(&mut self, index: usize, normalized: f32) {
         if let Some(Some((node, param, description))) = self.macros.get(index).copied() {
-            let value = description.denormalize(normalized);
-            for processor in &mut self.nodes[node].processors {
-                processor.set_param(param, value);
-            }
+            self.nodes[node].set_param(param, description.denormalize(normalized));
         }
     }
 
@@ -370,6 +424,23 @@ impl CompiledGraph {
                             }
                         }
                     }
+                }
+                for modulation in &node.modulations {
+                    let mut sum = 0.0;
+                    for source in &modulation.sources {
+                        let range = match (polyphonic, source.voices > 1) {
+                            (true, true) => voice..voice + 1,
+                            _ => 0..source.voices,
+                        };
+                        for source_voice in range {
+                            let buffer = &sources[source.buffer + source_voice * source.stride];
+                            sum += buffer[..len].iter().sum::<f32>();
+                        }
+                    }
+                    // Moyenne sur le bloc : le réglage change une fois par
+                    // bloc, et le lissage des modules fait le reste.
+                    let signal = sum / len.max(1) as f32;
+                    processor.set_param(modulation.param, modulation.value(signal));
                 }
                 let ctx = Context {
                     sample_rate,

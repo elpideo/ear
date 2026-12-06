@@ -170,6 +170,10 @@ autonome »).
 - [x] Exporter un groupe dans un fichier, l'importer dans n'importe quel
   niveau ; les groupes s'imbriquent
 - [x] Ouvrir et enregistrer un patch entier dans un fichier
+- [x] Projets : « Enregistrer » (⌘S) réécrit le fichier du projet, « Enregistrer
+  sous… » (⇧⌘S), « Ouvrir… » (⌘O), « Nouveau projet » ; le nom du projet et
+  ses modifications non enregistrées (•) s'affichent dans la barre et le titre
+  de la fenêtre, et le projet ouvert est repris au lancement suivant
 
 ### Éditeur
 

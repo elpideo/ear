@@ -617,3 +617,50 @@ fn scripts_name_macros_inside_subpatches_by_their_path() {
     assert_eq!(error.line, 2);
     assert!(error.message.contains("ailleurs"), "{error}");
 }
+
+#[test]
+fn every_setting_but_structural_ones_has_a_jack() {
+    for kind in ModuleKind::EVERY {
+        let params = kind.params();
+        let jacks: Vec<usize> = kind.modulable_params().collect();
+        assert_eq!(kind.input_count(), kind.inputs().len() + jacks.len());
+        for (index, param) in params.iter().enumerate() {
+            let input = kind.input_of_param(index);
+            assert_eq!(input.is_some(), !param.structural, "{kind:?}.{}", param.id);
+            let Some(input) = input else { continue };
+            assert_eq!(kind.param_of_input(input), Some(index));
+            let id = kind.input_id(input).unwrap();
+            assert_eq!(id, format!("param:{}", param.id));
+            assert_eq!(kind.input_index(&id), Some(input));
+            assert_eq!(kind.input_port(input).unwrap().kind, SignalKind::Control);
+        }
+        // Les ports ordinaires gardent leur rang.
+        for (index, port) in kind.inputs().iter().enumerate() {
+            assert_eq!(kind.input_index(port.id), Some(index));
+            assert_eq!(kind.param_of_input(index), None);
+        }
+    }
+    assert_eq!(ModuleKind::Filter.input_index("param:voices"), None);
+    assert_eq!(ModuleKind::Keyboard.input_index("param:voices"), None);
+}
+
+#[test]
+fn a_cable_on_a_param_jack_survives_the_file_and_the_script() {
+    let mut patch = Patch::new();
+    let lfo = patch.add_node(ModuleKind::Lfo, [0.0, 0.0]);
+    let filter = patch.add_node(ModuleKind::Filter, [100.0, 0.0]);
+    patch
+        .connect(
+            PortRef::new(lfo, "out"),
+            PortRef::new(filter, "param:resonance"),
+        )
+        .unwrap();
+    let json = patch.to_json();
+    assert_eq!(Patch::from_json(&json).unwrap(), patch);
+
+    let script = to_script(&patch);
+    assert!(script.contains(".param.resonance"), "{script}");
+    let back = from_script(&script).unwrap();
+    assert_eq!(back.cables().len(), 1);
+    assert_eq!(back.cables()[0].to.port, "param:resonance");
+}
