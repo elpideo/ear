@@ -46,6 +46,12 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
 - Le module « Séquenceur » joue huit pas, calés sur le tempo de l'hôte ; il
   ne joue que pendant la lecture. Son réglage « Accord » fait jouer un accord
   sur chaque pas.
+- Le module « Tempo » règle le tempo du patch : il remplace celui de la barre
+  du haut, qui le reprend et le modifie, et sa prise permet de le faire
+  varier. Ses sorties « Temps » et « Mesure » battent chaque temps et le
+  premier temps de chaque mesure de quatre, pendant la lecture. Seul le
+  premier module « Tempo » du patch principal règle le tempo ; dans un hôte,
+  la position de lecture reste celle de l'hôte.
 - Clic droit sur un potentiomètre : le confier à l'une des huit macros, que
   l'hôte peut automatiser. Cela vaut aussi à l'intérieur d'un sous-patch.
 - Le module « Piano roll » joue en boucle une mélodie dessinée sur sa

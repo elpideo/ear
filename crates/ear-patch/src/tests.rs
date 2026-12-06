@@ -664,3 +664,17 @@ fn a_cable_on_a_param_jack_survives_the_file_and_the_script() {
     assert_eq!(back.cables().len(), 1);
     assert_eq!(back.cables()[0].to.port, "param:resonance");
 }
+
+#[test]
+fn the_first_tempo_module_of_the_main_patch_sets_the_tempo() {
+    let mut patch = Patch::new();
+    assert_eq!(patch.tempo_module(), None);
+    patch.add_node(ModuleKind::Oscillator, [0.0, 0.0]);
+    let first = patch.add_node(ModuleKind::Tempo, [0.0, 0.0]);
+    patch.add_node(ModuleKind::Tempo, [0.0, 0.0]);
+    assert_eq!(patch.tempo_module(), Some(first));
+    assert_eq!(patch.node(first).unwrap().param("bpm"), Some(120.0));
+    assert!(patch.set_param(first, "bpm", 400.0).is_ok());
+    assert_eq!(patch.node(first).unwrap().param("bpm"), Some(300.0));
+    assert_eq!(ModuleKind::from_id("tempo"), Some(ModuleKind::Tempo));
+}

@@ -85,6 +85,8 @@ pub struct CompiledGraph {
     /// accord de séquenceur en demande davantage.
     voices: usize,
     legato: bool,
+    /// Rang du module « Tempo » qui règle le tempo du patch.
+    tempo: Option<usize>,
     /// Pour chaque macro : rang du nœud, rang du paramètre, description.
     macros: [Option<(usize, usize, &'static Param)>; MACRO_COUNT],
     /// Niveau crête récent de chaque sortie mesurée, qui retombe lentement.
@@ -100,6 +102,7 @@ fn per_voice(kind: ModuleKind) -> bool {
     !matches!(
         kind,
         ModuleKind::Output
+            | ModuleKind::Tempo
             | ModuleKind::Delay
             | ModuleKind::Reverb
             | ModuleKind::Chorus
@@ -275,7 +278,9 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
                 Some((rank(id)?, param, description))
             });
     }
+    let tempo = patch.tempo_module().and_then(|id| rank(id.0));
     Ok(CompiledGraph {
+        tempo,
         buffers: vec![[0.0; MAX_BLOCK]; buffer_total],
         nodes,
         lookup,
@@ -316,6 +321,17 @@ impl CompiledGraph {
     /// redéclenche pas les enveloppes.
     pub fn legato(&self) -> bool {
         self.legato
+    }
+
+    /// Tempo réglé par le module « Tempo » du patch, s'il y en a un :
+    /// il remplace celui de l'hôte. Une modulation prend effet au bloc
+    /// suivant.
+    pub(crate) fn tempo(&self) -> Option<f64> {
+        let node = &self.nodes[self.tempo?];
+        match node.processors.first()? {
+            Processor::Tempo(tempo) => Some(f64::from(tempo.bpm)),
+            _ => None,
+        }
     }
 
     fn index_of(&self, id: FlatId) -> Option<usize> {

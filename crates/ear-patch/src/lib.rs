@@ -19,7 +19,7 @@ pub use module::{
     BOUNDARY_PORTS, KEYBOARD_OCTAVE_CENTER, KEYBOARD_OCTAVES, KEYBOARD_VOICES, MATH_OPERATIONS,
     MAX_VOICES, ModuleKind, PARAM_PORT_PREFIX, PIANO_ROLL_BARS, Param, Port, SCOPE_DECIMATIONS,
     SEQUENCER_CHORDS, SEQUENCER_FIRST_STEP_PARAM, SEQUENCER_RATES, SEQUENCER_STEPS, Scale,
-    SignalKind, WAVEFORMS, WAVETABLES,
+    SignalKind, TEMPO_RANGE, WAVEFORMS, WAVETABLES,
 };
 pub use script::{ScriptError, from_script, to_script};
 
@@ -343,6 +343,15 @@ impl Patch {
 
     pub fn nodes(&self) -> &[Node] {
         &self.nodes
+    }
+
+    /// Module « Tempo » qui règle le tempo du patch : le premier du patch
+    /// principal. Les autres modules « Tempo » ne font que battre la mesure.
+    pub fn tempo_module(&self) -> Option<NodeId> {
+        self.nodes
+            .iter()
+            .find(|node| node.kind == ModuleKind::Tempo)
+            .map(|node| node.id)
     }
 
     pub fn cables(&self) -> &[Cable] {

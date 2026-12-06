@@ -501,7 +501,11 @@ impl Engine {
     fn process_chunk(&mut self, left: &mut [f32], right: &mut [f32]) {
         self.meters.set_notes(self.down);
         let fade_len = self.fade_len();
-        let transport = self.transport;
+        let mut transport = self.transport;
+        // Un module « Tempo » dans le patch remplace le tempo de l'hôte.
+        if let Some(tempo) = self.current.as_ref().and_then(|graph| graph.tempo()) {
+            transport.tempo = tempo;
+        }
         if transport.playing {
             let beats_per_sample = transport.tempo / 60.0 / f64::from(self.sample_rate);
             self.transport.beats += beats_per_sample * left.len() as f64;

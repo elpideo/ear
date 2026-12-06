@@ -670,3 +670,45 @@ fn a_cable_on_a_param_jack_moves_the_setting() {
     let modulated = render(&patch, SR, 0.1, &[NoteEvent::on(0.0, 60)]).unwrap();
     assert!(peak(&modulated[2_400..]) > 0.5, "{}", peak(&modulated));
 }
+
+/// Nombre de fronts montants d'un signal.
+fn rising_edges(samples: &[f32]) -> usize {
+    samples
+        .windows(2)
+        .filter(|w| w[0] < 0.5 && w[1] >= 0.5)
+        .count()
+}
+
+#[test]
+fn the_tempo_module_sets_the_pace_of_the_patch() {
+    // Les temps du module « Tempo », rendus audibles par un module « Maths ».
+    let mut patch = Patch::new();
+    let tempo = patch.add_node(ModuleKind::Tempo, [0.0, 0.0]);
+    let math = patch.add_node(ModuleKind::Math, [0.0, 0.0]);
+    let out = patch.add_node(ModuleKind::Output, [0.0, 0.0]);
+    patch.set_param(out, "volume", 1.0).unwrap();
+    patch
+        .connect(PortRef::new(tempo, "beat"), PortRef::new(math, "a"))
+        .unwrap();
+    patch
+        .connect(PortRef::new(math, "out"), PortRef::new(out, "in"))
+        .unwrap();
+    let playing = Transport {
+        playing: true,
+        tempo: 120.0,
+        beats: 0.0,
+    };
+
+    // Au tempo du module (120 par défaut), quatre temps en deux secondes.
+    let beats = render_with(&patch, SR, 2.0, &[], playing).unwrap();
+    assert_eq!(rising_edges(&beats) + 1, 4, "le premier temps part ouvert");
+
+    // À 240, le module double la cadence, quel que soit le tempo de l'hôte.
+    patch.set_param(tempo, "bpm", 240.0).unwrap();
+    let faster = render_with(&patch, SR, 2.0, &[], playing).unwrap();
+    assert_eq!(rising_edges(&faster) + 1, 8);
+
+    // Lecture arrêtée : pas de temps.
+    let stopped = render_with(&patch, SR, 1.0, &[], Transport::default()).unwrap();
+    assert_eq!(peak(&stopped), 0.0);
+}

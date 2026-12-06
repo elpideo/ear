@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use ear_engine::{EngineHandle, engine};
 use ear_host::{Recorders, forward_changes, read_meters};
-use ear_patch::{ModuleKind, Node, Patch};
+use ear_patch::{ModuleKind, Node, Patch, TEMPO_RANGE};
 use ear_ui::{Devices, PatchEditor};
 use eframe::egui;
 use parking_lot::Mutex;
@@ -299,14 +299,33 @@ impl EarApp {
                 changed = true;
             }
             ui.label("Tempo");
-            changed |= ui
+            // Un module « Tempo » règle le tempo du patch : le champ le
+            // reprend et le modifie.
+            let module = self.patch.tempo_module();
+            if let Some(bpm) = module.and_then(|id| self.patch.node(id)?.param("bpm")) {
+                self.tempo = f64::from(bpm);
+            }
+            let (min, max) = TEMPO_RANGE;
+            let field = ui
                 .add(
                     egui::DragValue::new(&mut self.tempo)
-                        .range(20.0..=300.0)
+                        .range(f64::from(min)..=f64::from(max))
                         .speed(0.5)
                         .suffix(" bpm"),
                 )
-                .changed();
+                .on_hover_text(if module.is_some() {
+                    "Réglé par le module « Tempo » du patch."
+                } else {
+                    "Tempo de lecture. Un module « Tempo » dans le patch le remplace."
+                });
+            if field.changed()
+                && let Some(id) = module
+                && let Ok(value) = self.patch.set_param(id, "bpm", self.tempo as f32)
+            {
+                // Seul réglage du module : rang 0.
+                self.resync |= self.handle.lock().set_param(id, 0, value).is_err();
+            }
+            changed |= field.changed();
             if changed {
                 let _ = self.handle.lock().set_playback(self.playing, self.tempo);
             }

@@ -155,6 +155,8 @@ autonome »).
 - [x] Application autonome `ear` à part entière, à la place de celle de
   nih-plug : fenêtre redimensionnable, lecture et tempo, session gardée
   d'un lancement à l'autre
+- [x] Module « Tempo » : tempo du patch, modulable, repris par la barre du
+  haut ; sorties « Temps » et « Mesure »
 - [x] Module « Sortie » : choix de la sortie audio, ouverte à sa fréquence
   propre ; retour à la sortie du système si elle disparaît
 - [x] Module « Clavier » : choix du clavier MIDI écouté (tous par défaut),

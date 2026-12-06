@@ -209,6 +209,9 @@ pub enum ModuleKind {
     Scope,
     /// Enregistre sur disque ce qui lui arrive, en direct ou hors ligne.
     Recorder,
+    /// Tempo du patch : il cadence séquenceurs et piano rolls, et bat les
+    /// temps et les mesures.
+    Tempo,
 }
 
 use Scale::{Linear, Logarithmic};
@@ -473,13 +476,32 @@ const SCOPE_PARAMS: &[Param] = &[Param::choice(
     1,
 )];
 
+/// Sorties du module « Tempo » : une impulsion à chaque temps, et une au
+/// premier temps de chaque mesure de quatre temps.
+const TEMPO_OUTPUTS: &[Port] = &[
+    port("beat", "Temps", Control),
+    port("bar", "Mesure", Control),
+];
+/// Plage du tempo, en battements par minute.
+pub const TEMPO_RANGE: (f32, f32) = (20.0, 300.0);
+const TEMPO_PARAMS: &[Param] = &[Param::continuous(
+    "bpm",
+    "Tempo",
+    TEMPO_RANGE.0,
+    TEMPO_RANGE.1,
+    120.0,
+    "bpm",
+    Linear,
+)];
+
 /// Durée d'un rendu hors ligne de l'enregistreur, en secondes.
 const RECORDER_PARAMS: &[Param] =
     &[Param::continuous("length", "Durée", 1.0, 600.0, 30.0, "s", Logarithmic).stepped()];
 
 impl ModuleKind {
     /// Tous les modules, dans l'ordre du menu d'ajout.
-    pub const ALL: [ModuleKind; 23] = [
+    pub const ALL: [ModuleKind; 24] = [
+        ModuleKind::Tempo,
         ModuleKind::Keyboard,
         ModuleKind::Sequencer,
         ModuleKind::PianoRoll,
@@ -506,7 +528,8 @@ impl ModuleKind {
     ];
 
     /// Tous les types de module, y compris ceux des sous-patchs.
-    pub const EVERY: [ModuleKind; 26] = [
+    pub const EVERY: [ModuleKind; 27] = [
+        ModuleKind::Tempo,
         ModuleKind::Keyboard,
         ModuleKind::Sequencer,
         ModuleKind::PianoRoll,
@@ -564,6 +587,7 @@ impl ModuleKind {
             ModuleKind::SubOutput => "sub_output",
             ModuleKind::Scope => "scope",
             ModuleKind::Recorder => "recorder",
+            ModuleKind::Tempo => "tempo",
         }
     }
 
@@ -601,6 +625,7 @@ impl ModuleKind {
             ModuleKind::SubOutput => "Sorties",
             ModuleKind::Scope => "Oscilloscope",
             ModuleKind::Recorder => "Enregistreur",
+            ModuleKind::Tempo => "Tempo",
         }
     }
 
@@ -613,6 +638,7 @@ impl ModuleKind {
             | ModuleKind::Noise
             | ModuleKind::Sequencer
             | ModuleKind::PianoRoll
+            | ModuleKind::Tempo
             | ModuleKind::SubInput => &[],
             ModuleKind::SubPatch | ModuleKind::SubOutput => BOUNDARY_INPUTS,
             ModuleKind::Scope => SCOPE_INPUTS,
@@ -652,6 +678,7 @@ impl ModuleKind {
             | ModuleKind::Math => AUDIO_OUTPUT,
             ModuleKind::Reverb | ModuleKind::Pan | ModuleKind::Chorus => STEREO_OUTPUTS,
             ModuleKind::Envelope | ModuleKind::Lfo => CONTROL_OUTPUT,
+            ModuleKind::Tempo => TEMPO_OUTPUTS,
             ModuleKind::Output
             | ModuleKind::SubOutput
             | ModuleKind::Scope
@@ -686,6 +713,7 @@ impl ModuleKind {
             ModuleKind::SubPatch | ModuleKind::SubInput | ModuleKind::SubOutput => &[],
             ModuleKind::Scope => SCOPE_PARAMS,
             ModuleKind::Recorder => RECORDER_PARAMS,
+            ModuleKind::Tempo => TEMPO_PARAMS,
         }
     }
 

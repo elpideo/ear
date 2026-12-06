@@ -510,9 +510,37 @@ pub(crate) struct Recorder {
     slot: Option<usize>,
 }
 
+/// Module « Tempo » : son réglage cadence le patch (le moteur le lit), et
+/// il sort une impulsion à chaque temps et à chaque mesure, d'après la
+/// position de lecture.
+#[derive(Clone, Debug)]
+pub(crate) struct Tempo {
+    /// Tempo réglé, en battements par minute.
+    pub bpm: f32,
+}
+
+/// Temps par mesure, pour la sortie « Mesure ».
+const BEATS_PER_BAR: f64 = 4.0;
+
+impl Tempo {
+    fn process(&self, ctx: &Context, beat: &mut [f32], bar: &mut [f32]) {
+        let transport = ctx.transport;
+        let beats_per_sample = transport.tempo / 60.0 / f64::from(ctx.sample_rate);
+        for (i, (beat, bar)) in beat.iter_mut().zip(bar.iter_mut()).enumerate() {
+            let position = transport.beats + beats_per_sample * i as f64;
+            // Ouvert pendant la première moitié du temps, lecture lancée.
+            let on_beat = transport.playing && position.rem_euclid(1.0) < 0.5;
+            let on_bar = transport.playing && position.rem_euclid(BEATS_PER_BAR) < 0.5;
+            *beat = f32::from(u8::from(on_beat));
+            *bar = f32::from(u8::from(on_bar));
+        }
+    }
+}
+
 /// Traitement d'un nœud du graphe compilé.
 #[derive(Clone, Debug)]
 pub(crate) enum Processor {
+    Tempo(Tempo),
     Keyboard(Keyboard),
     Sequencer(Sequencer),
     PianoRoll(PianoRoll),
@@ -582,6 +610,7 @@ impl Processor {
             Some(params.get(index)?.round() as usize)
         };
         let mut processor = match kind {
+            ModuleKind::Tempo => Processor::Tempo(Tempo { bpm: 120.0 }),
             ModuleKind::Keyboard => Processor::Keyboard(Keyboard {
                 octave: 0.0,
                 seen_trigger: None,
@@ -697,6 +726,7 @@ impl Processor {
                 let bars = PIANO_ROLL_BARS.get(value.round() as usize).copied();
                 roll.length = 4.0 * bars.unwrap_or(1) as f64;
             }
+            (Processor::Tempo(tempo), 0) => tempo.bpm = value,
             (Processor::Keyboard(k), 0) => k.octave = value - KEYBOARD_OCTAVE_CENTER,
             (Processor::Oscillator(o), 0) => o.waveform = Waveform::from_param(value),
             (Processor::Oscillator(o), 1) => {
@@ -737,6 +767,7 @@ impl Processor {
                 f(&mut filter.resonance);
             }
             Processor::Keyboard(_)
+            | Processor::Tempo(_)
             | Processor::Sequencer(_)
             | Processor::PianoRoll(_)
             | Processor::Scope(_)
@@ -850,6 +881,12 @@ impl Processor {
         outputs: &mut [[f32; MAX_BLOCK]],
         len: usize,
     ) {
+        if let Processor::Tempo(tempo) = self {
+            if let [beat, bar, ..] = outputs {
+                tempo.process(ctx, &mut beat[..len], &mut bar[..len]);
+            }
+            return;
+        }
         // Modules à deux sorties : hauteur et gate.
         if matches!(
             self,

@@ -17,6 +17,17 @@ pub(crate) struct ModuleHelp {
 /// Aide d'un module.
 pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
     let (summary, wiring) = match kind {
+        ModuleKind::Tempo => (
+            "Tempo du patch : il cadence séquenceurs et piano rolls, et bat les temps et \
+             les mesures. Il remplace le tempo de la barre du haut, qui le reprend ; sa \
+             prise permet de faire varier le tempo. Seul le premier module « Tempo » du \
+             patch principal règle le tempo ; dans un hôte, la position de lecture reste \
+             celle de l'hôte.",
+            "« Temps » vaut 1 pendant la première moitié de chaque temps, « Mesure » \
+             pendant celle du premier temps de chaque mesure de quatre temps, lecture \
+             lancée : branchez-les sur le gate d'une enveloppe ou d'un échantillonneur \
+             pour jouer en rythme.",
+        ),
         ModuleKind::Keyboard => (
             "Point d'entrée des notes : celles du clavier MIDI et celles du clavier à \
              l'écran, jouable à la souris. Il règle aussi la polyphonie.",
@@ -190,6 +201,12 @@ pub(crate) fn port_help(kind: ModuleKind, port: &str, input: bool) -> Option<&'s
         (ModuleKind::Keyboard | ModuleKind::Sequencer | ModuleKind::PianoRoll, "gate", false) => {
             "Vaut 1 tant que la note est tenue, 0 sinon : déclenche les enveloppes."
         }
+        (ModuleKind::Tempo, "beat", false) => {
+            "Vaut 1 pendant la première moitié de chaque temps, pendant la lecture."
+        }
+        (ModuleKind::Tempo, "bar", false) => {
+            "Vaut 1 pendant la première moitié du premier temps de chaque mesure."
+        }
         (ModuleKind::Oscillator, "fm", true) => {
             "Modulation de phase : un second oscillateur, dosé par l'indice FM."
         }
@@ -249,6 +266,7 @@ pub(crate) fn param_help(kind: ModuleKind, param: &str) -> Option<&'static str> 
         }
     }
     let text = match (kind, param) {
+        (ModuleKind::Tempo, "bpm") => "Battements par minute de tout le patch.",
         (ModuleKind::Keyboard, "octave") => "Décale toutes les notes d'une à trois octaves.",
         (ModuleKind::Keyboard | ModuleKind::PianoRoll, "voices") => {
             "Nombre de notes jouées à la fois. Au-delà de 1, les modules qui suivent sont \
