@@ -26,10 +26,10 @@ const SAMPLE_FIELD_WIDTH: f32 = 200.0;
 /// Largeur de la colonne d'un pas de séquenceur, avant mise à l'échelle.
 const STEP_WIDTH: f32 = 40.0;
 
+/// Écart entre une broche et le nom de son port, avant mise à l'échelle.
+const PIN_GAP: f32 = 6.0;
 /// Hauteur de la place d'une prise de réglage, avant mise à l'échelle.
 const JACK_SPOT: f32 = 18.0;
-/// Largeur d'une case du bornier, avant mise à l'échelle.
-const TERMINAL_WIDTH: f32 = 52.0;
 
 pub(crate) const AUDIO_COLOR: Color32 = Color32::from_rgb(0xE8, 0x9A, 0x3C);
 pub(crate) const CONTROL_COLOR: Color32 = Color32::from_rgb(0x4F, 0xB3, 0xD9);
@@ -132,10 +132,10 @@ impl SnarlPin for Jack {
     }
 }
 
-/// Les prises de réglage d'un module se rangent sous chaque réglage quand
-/// ils tiennent sur une ligne ; sinon, dans un bornier sous les réglages.
-fn jacks_under_params(kind: ModuleKind) -> bool {
-    kind != ModuleKind::Sequencer && kind.params().len() <= COLUMNS_PER_ROW
+/// Nom d'un port, écarté de sa broche posée sur le bord du module.
+fn port_label(ui: &mut Ui, label: &str, scale: f32) {
+    ui.add_space(PIN_GAP * scale);
+    ui.label(label);
 }
 
 /// Reconstruit la vue à partir du patch.
@@ -320,37 +320,6 @@ impl Viewer<'_> {
         // Une bague autour de la broche : la prise se voit même sans câble.
         let ring = egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.fg_stroke.color);
         ui.painter().circle_stroke(rect.center(), 8.5 * scale, ring);
-    }
-
-    /// Bornier : une case par réglage modulable, son nom au-dessus de sa
-    /// prise, sur autant de lignes qu'il faut pour garder la largeur du
-    /// module.
-    fn show_terminal(&mut self, id: NodeId, kind: ModuleKind, ui: &mut Ui, scale: f32) {
-        let params: Vec<usize> = kind.modulable_params().collect();
-        if params.is_empty() {
-            return;
-        }
-        let width = ui.min_rect().width();
-        let cell = TERMINAL_WIDTH * scale;
-        let per_row = ((width + ui.spacing().item_spacing.x) / (cell + ui.spacing().item_spacing.x))
-            .floor()
-            .max(1.0) as usize;
-        ui.add_space(4.0 * scale);
-        ui.weak("Prises de modulation");
-        for row in params.chunks(per_row) {
-            ui.horizontal_top(|ui| {
-                for &param in row {
-                    let column = Layout::top_down(Align::Center);
-                    ui.allocate_ui_with_layout(vec2(cell, 0.0), column, |ui| {
-                        ui.set_width(cell);
-                        let label = kind.params()[param].label;
-                        ui.add(egui::Label::new(egui::RichText::new(label).small()).truncate())
-                            .on_hover_text(label);
-                        self.jack_spot(id, Some(param), cell, ui, scale);
-                    });
-                }
-            });
-        }
     }
 
     /// Retire du patch les câbles que la vue n'affiche plus. egui-snarl en
@@ -647,16 +616,18 @@ impl Viewer<'_> {
             .enumerate()
             .filter(|(index, _)| range.contains(index))
             .collect();
-        let jacks = jacks_under_params(kind);
         for row in params.chunks(COLUMNS_PER_ROW) {
             ui.horizontal_top(|ui| {
                 for &(index, (param, value)) in row {
                     self.show_param(id, index, param, value, ui, scale);
                 }
             });
-            if jacks {
-                // Sous chaque réglage, sa prise ; rien sous un réglage qui
-                // ne se module pas.
+            // Sous chaque réglage, sa prise ; rien sous un réglage qui ne se
+            // module pas, et pas de ligne vide quand aucun ne se module.
+            if row
+                .iter()
+                .any(|&(index, _)| kind.input_of_param(index).is_some())
+            {
                 ui.horizontal_top(|ui| {
                     for &(index, _) in row {
                         let param = kind.input_of_param(index).map(|_| index);
@@ -691,11 +662,14 @@ impl Viewer<'_> {
                     {
                         self.set_param(id, active, &params[active], f32::from(u8::from(on)));
                     }
+                    // La prise de la case, juste dessous.
+                    self.jack_spot(id, Some(active), width, ui, scale);
                     let mut value = values[pitch];
                     if knob(ui, &params[pitch], &mut value, scale).0 {
                         self.set_param(id, pitch, &params[pitch], value);
                     }
                     ui.small(format!("{value:+.0}"));
+                    self.jack_spot(id, Some(pitch), width, ui, scale);
                 });
             }
         });
@@ -913,7 +887,7 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
             .reduce(f32::max);
         let info = pin(port.kind, level);
         let Some(param) = kind.param_of_input(input) else {
-            ui.label(port.label);
+            port_label(ui, port.label, scale);
             return Jack::port(info);
         };
         let open = self.patch.node(id).is_some_and(|node| !node.collapsed);
@@ -935,7 +909,7 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
                 hidden: true,
             }
         } else {
-            ui.label(format!("{} ∿", port.label));
+            port_label(ui, &format!("{} ∿", port.label), scale);
             Jack::port(info)
         }
     }
@@ -945,7 +919,7 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
         &mut self,
         pin_ref: &OutPin,
         ui: &mut Ui,
-        _scale: f32,
+        scale: f32,
         snarl: &mut Snarl<NodeId>,
     ) -> PinInfo {
         let port = self
@@ -957,7 +931,7 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
             .copied();
         match port {
             Some(port) => {
-                ui.label(port.label);
+                port_label(ui, port.label, scale);
                 pin(port.kind, level)
             }
             None => PinInfo::circle(),
@@ -1006,9 +980,6 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
                 self.show_params(id, kind, after_steps..kind.params().len(), ui, scale);
             } else {
                 self.show_params(id, kind, 0..kind.params().len(), ui, scale);
-            }
-            if !jacks_under_params(kind) {
-                self.show_terminal(id, kind, ui, scale);
             }
         });
     }

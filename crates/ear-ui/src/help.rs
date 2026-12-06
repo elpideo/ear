@@ -417,8 +417,7 @@ pub(crate) fn show_general_help(ui: &mut Ui) {
         "Câble lâché dans le vide : un menu propose d'ajouter un module déjà branché ; \
          clic ailleurs ou clic droit pour annuler.",
         "Sous chaque réglage, une prise : un câble qui y arrive le module (un signal de 1 \
-         parcourt toute la plage du réglage). Quand les réglages tiennent sur plusieurs \
-         lignes, leurs prises sont réunies dans un bornier, sous les réglages.",
+         parcourt toute la plage du réglage).",
         "Clic droit sur un câble (il s'épaissit sous la souris) : le supprimer.",
         "Clic droit sur une broche : supprimer tous ses câbles.",
         "⌘ + glisser depuis une broche : déplacer ses câbles vers une autre broche ; lâchés \

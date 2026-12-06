@@ -927,11 +927,12 @@ fn the_project_remembers_its_file_and_saves_there_again() {
 }
 
 #[test]
-fn each_setting_has_a_jack_under_it_or_in_a_terminal_strip() {
+fn each_setting_has_its_jack_right_under_it() {
     let mut patch = Patch::new();
     let filter = patch.add_node(ModuleKind::Filter, [0.0, 0.0]);
     let compressor = patch.add_node(ModuleKind::Compressor, [400.0, 0.0]);
     let keyboard = patch.add_node(ModuleKind::Keyboard, [0.0, 400.0]);
+    let sequencer = patch.add_node(ModuleKind::Sequencer, [400.0, 400.0]);
     let mut editor = editor(&patch);
     let ctx = egui::Context::default();
     for _ in 0..3 {
@@ -950,13 +951,30 @@ fn each_setting_has_a_jack_under_it_or_in_a_terminal_strip() {
     );
     assert!(spots[0].y > 60.0, "sous les réglages : {spots:?}");
 
-    // Compresseur : cinq réglages sur deux lignes ; le bornier les reprend
-    // tous, sous les réglages.
-    let strip: Vec<_> = (0..5)
-        .map(|param| editor.jacks.spot(compressor, param).expect("bornier"))
+    // Compresseur : cinq réglages sur deux lignes ; chaque ligne a ses
+    // prises, et la cinquième est sous le cinquième réglage, à gauche.
+    let spots: Vec<_> = (0..5)
+        .map(|param| editor.jacks.spot(compressor, param).expect("prise placée"))
         .collect();
-    assert!(strip.iter().all(|spot| spot.y > strip[0].y - 1.0));
-    assert!(strip[0].y > 120.0, "sous les deux lignes : {strip:?}");
+    assert!(spots[..4].iter().all(|spot| spot.y == spots[0].y));
+    assert!(spots[4].y > spots[0].y + 60.0, "{spots:?}");
+    assert_eq!(spots[4].x, spots[0].x);
+
+    // Séquenceur : dans la colonne de chaque pas, la prise de la case sous
+    // la case, celle de la note sous la note.
+    let first = ear_patch::SEQUENCER_FIRST_STEP_PARAM;
+    let steps = ear_patch::SEQUENCER_STEPS;
+    let jack = |param| editor.jacks.spot(sequencer, param).expect("prise placée");
+    for step in 0..steps {
+        let (pitch, active) = (jack(first + step), jack(first + steps + step));
+        assert_eq!(pitch.x, active.x, "pas {step}");
+        assert!(pitch.y > active.y, "pas {step}");
+    }
+    assert!(jack(first).x < jack(first + 1).x);
+    assert!(
+        jack(0).y < jack(first + steps).y,
+        "réglages généraux au-dessus"
+    );
 
     // Clavier : seul l'octave se module ; les voix et le legato changent
     // la forme du graphe.

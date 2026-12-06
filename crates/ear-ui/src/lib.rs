@@ -185,6 +185,8 @@ struct ScriptWindow {
     error: Option<String>,
 }
 
+/// Taille des broches, avant mise à l'échelle.
+const PIN_SIZE: f32 = 14.0;
 /// Identifiant de la vue egui-snarl, pour retrouver sa sélection.
 const SNARL_ID: &str = "ear-patch";
 
@@ -954,10 +956,16 @@ impl PatchEditor {
             };
             let style = SnarlStyle {
                 collapsible: Some(false),
-                pin_placement: Some(PinPlacement::Edge),
+                // Sur le bord du cadre, comme `PinPlacement::Edge`, mais sans
+                // réserver de rangée à chaque broche : les prises de réglage,
+                // dessinées dans le corps, n'allongent pas la colonne des
+                // entrées.
+                pin_placement: Some(PinPlacement::Outside {
+                    margin: -PIN_SIZE / 2.0,
+                }),
                 // Des broches un peu plus grosses que par défaut : un câble
                 // s'y accroche plus facilement.
-                pin_size: Some(14.0),
+                pin_size: Some(PIN_SIZE),
                 ..SnarlStyle::new()
             };
             self.snarl.show(&mut viewer, &style, SNARL_ID, ui);

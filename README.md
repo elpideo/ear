@@ -24,9 +24,8 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   sont refusées.
 - Chaque réglage a sa prise, juste en dessous : un câble qui y arrive le
   module autour de la valeur du potentiomètre (un signal de 1 parcourt toute
-  la plage). Quand les réglages d'un module tiennent sur plusieurs lignes
-  (compresseur, séquenceur), leurs prises sont réunies dans un bornier sous
-  les réglages. Le nombre de voix, le legato et l'accord du séquenceur, qui
+  la plage). Dans le séquenceur, chaque pas a deux prises : sous sa case
+  et sous sa note. Le nombre de voix, le legato et l'accord du séquenceur, qui
   changent la forme du graphe, n'en ont pas. Un module replié garde à gauche
   ses prises câblées.
 - Glisser un potentiomètre pour le régler (Maj : réglage fin, double-clic :
