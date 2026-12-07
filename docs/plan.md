@@ -160,8 +160,9 @@ autonome »).
 - [x] Programme de tempo, écrit en texte à la manière de Strudel (valeurs,
   durées en secondes, temps ou mesures, rampes, groupes répétés), joué dès
   la lecture, en boucle ou non ; segment joué allumé dans le texte
-- [ ] Horloges multiples : plusieurs modules « Tempo », une prise
-  « Horloge » sur le séquenceur et le piano roll
+- [x] Horloges multiples : chaque module « Tempo » autre que le premier est
+  une horloge à part ; sa sortie « Position » cadence séquenceurs et piano
+  rolls par leur entrée « Horloge »
 - [ ] Module « Courbe » : points et rampes pour piloter n'importe quel
   réglage, une prise pouvant remplacer la valeur du potentiomètre
 - [x] Module « Sortie » : choix de la sortie audio, ouverte à sa fréquence

@@ -481,7 +481,15 @@ const SCOPE_PARAMS: &[Param] = &[Param::choice(
 const TEMPO_OUTPUTS: &[Port] = &[
     port("beat", "Temps", Control),
     port("bar", "Mesure", Control),
+    port("position", "Position", Control),
 ];
+/// Entrée « Horloge » du séquenceur et du piano roll : la sortie « Position »
+/// d'un module « Tempo », qui les cadence à la place du tempo du patch.
+const CLOCK_INPUTS: &[Port] = &[port("clock", "Horloge", Control)];
+/// La sortie « Position » compte les temps depuis le début de la lecture et
+/// repart de zéro tous les `CLOCK_WRAP` temps (64 mesures), pour garder sa
+/// précision.
+pub const CLOCK_WRAP: f32 = 256.0;
 /// Plage du tempo, en battements par minute.
 pub const TEMPO_RANGE: (f32, f32) = (20.0, 300.0);
 const TEMPO_PARAMS: &[Param] = &[
@@ -648,12 +656,11 @@ impl ModuleKind {
             ModuleKind::Keyboard
             | ModuleKind::Lfo
             | ModuleKind::Noise
-            | ModuleKind::Sequencer
-            | ModuleKind::PianoRoll
             | ModuleKind::Tempo
             | ModuleKind::SubPatch
             | ModuleKind::SubInput => &[],
             ModuleKind::SubOutput => BOUNDARY_INPUTS,
+            ModuleKind::Sequencer | ModuleKind::PianoRoll => CLOCK_INPUTS,
             ModuleKind::Scope => SCOPE_INPUTS,
             ModuleKind::Sampler => SAMPLER_INPUTS,
             ModuleKind::Delay

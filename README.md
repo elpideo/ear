@@ -52,6 +52,11 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   premier temps de chaque mesure de quatre, pendant la lecture. Seul le
   premier module « Tempo » du patch principal règle le tempo ; dans un hôte,
   la position de lecture reste celle de l'hôte.
+- Les autres modules « Tempo » sont des horloges à part : chacun bat son
+  propre tempo (et son propre programme). Leur sortie « Position », branchée
+  sur l'entrée « Horloge » d'un séquenceur ou d'un piano roll, le fait jouer
+  à ce tempo : deux tempos peuvent jouer ensemble, le temps d'une transition
+  par exemple.
 - Son programme s'écrit en texte, à la manière de la mini-notation de
   Strudel : `60@20s 120@10s >40@5s` joue 20 s à 60 bpm, 10 s à 120, puis
   descend vers 40 en 5 s. Une durée se donne en secondes (`s`), en temps

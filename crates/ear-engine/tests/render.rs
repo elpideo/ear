@@ -728,3 +728,46 @@ fn the_tempo_module_sets_the_pace_of_the_patch() {
     let stopped = render_with(&patch, SR, 1.0, &[], Transport::default()).unwrap();
     assert_eq!(peak(&stopped), 0.0);
 }
+
+/// Fronts du gate d'un séquenceur rendus pendant deux secondes ; le second
+/// module « Tempo », à 60 bpm, le cadence si `clocked`.
+fn sequencer_steps(clocked: bool) -> usize {
+    let mut patch = Patch::new();
+    patch.add_node(ModuleKind::Tempo, [0.0, 0.0]);
+    let slow = patch.add_node(ModuleKind::Tempo, [0.0, 0.0]);
+    patch.set_param(slow, "bpm", 60.0).unwrap();
+    let sequencer = patch.add_node(ModuleKind::Sequencer, [0.0, 0.0]);
+    let math = patch.add_node(ModuleKind::Math, [0.0, 0.0]);
+    let out = patch.add_node(ModuleKind::Output, [0.0, 0.0]);
+    patch.set_param(out, "volume", 1.0).unwrap();
+    if clocked {
+        patch
+            .connect(
+                PortRef::new(slow, "position"),
+                PortRef::new(sequencer, "clock"),
+            )
+            .unwrap();
+    }
+    patch
+        .connect(PortRef::new(sequencer, "gate"), PortRef::new(math, "a"))
+        .unwrap();
+    patch
+        .connect(PortRef::new(math, "out"), PortRef::new(out, "in"))
+        .unwrap();
+    let playing = Transport {
+        playing: true,
+        tempo: 120.0,
+        beats: 0.0,
+    };
+    let gate = render_with(&patch, SR, 2.0, &[], playing).unwrap();
+    rising_edges(&gate) + 1
+}
+
+#[test]
+fn a_second_tempo_module_is_a_clock_of_its_own() {
+    // Au tempo du patch (120) : quatre doubles croches par temps, quatre
+    // temps en deux secondes.
+    assert_eq!(sequencer_steps(false), 16);
+    // Branché sur la position du second module (60) : deux fois moins.
+    assert_eq!(sequencer_steps(true), 8);
+}

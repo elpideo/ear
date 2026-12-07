@@ -7,7 +7,7 @@
 use std::f32::consts::{PI, TAU};
 
 use ear_patch::{
-    ClipNote, KEYBOARD_OCTAVE_CENTER, KEYBOARD_VOICES, ModuleKind, PIANO_ROLL_BARS,
+    CLOCK_WRAP, ClipNote, KEYBOARD_OCTAVE_CENTER, KEYBOARD_VOICES, ModuleKind, PIANO_ROLL_BARS,
     SCOPE_DECIMATIONS, SEQUENCER_CHORDS, SEQUENCER_FIRST_STEP_PARAM, SEQUENCER_RATES,
     SEQUENCER_STEPS, Segment,
 };
@@ -358,6 +358,30 @@ impl Keyboard {
     }
 }
 
+/// Lecture de l'entrée « Horloge » : la position, en temps, que donne la
+/// sortie « Position » d'un module « Tempo ». Celle-ci repart de zéro tous
+/// les [`CLOCK_WRAP`] temps ; le lecteur compte les tours pour qu'une boucle
+/// d'une longueur qui ne divise pas ce nombre reste juste.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ClockReader {
+    previous: f32,
+    turns: f64,
+    was_playing: bool,
+}
+
+impl ClockReader {
+    fn beats(&mut self, position: f32, playing: bool) -> f64 {
+        if playing && !self.was_playing {
+            self.turns = 0.0;
+        } else if position < self.previous - CLOCK_WRAP / 2.0 {
+            self.turns += 1.0;
+        }
+        self.previous = position;
+        self.was_playing = playing;
+        self.turns * f64::from(CLOCK_WRAP) + f64::from(position)
+    }
+}
+
 /// Séquenceur à pas : sort la hauteur et le gate du pas courant, d'après la
 /// position de lecture de l'hôte. Il n'a pas d'état : deux lectures du même
 /// passage donnent le même résultat.
@@ -374,14 +398,26 @@ pub(crate) struct Sequencer {
     /// Intervalles de l'accord, en demi-tons ; cette voix en joue un.
     chord: &'static [f32],
     voice: usize,
+    clock: ClockReader,
 }
 
 impl Sequencer {
-    fn process(&mut self, ctx: &Context, pitch: &mut [f32], gate: &mut [f32]) {
+    /// `clock` : l'entrée « Horloge », si un câble y arrive ; sans elle, la
+    /// position de lecture du patch.
+    fn process(
+        &mut self,
+        ctx: &Context,
+        clock: Option<&[f32]>,
+        pitch: &mut [f32],
+        gate: &mut [f32],
+    ) {
         let transport = ctx.transport;
         let beats_per_sample = transport.tempo / 60.0 / f64::from(ctx.sample_rate);
         for (i, (pitch, gate)) in pitch.iter_mut().zip(gate.iter_mut()).enumerate() {
-            let beats = transport.beats + beats_per_sample * i as f64;
+            let beats = match clock {
+                Some(clock) => self.clock.beats(clock[i], transport.playing),
+                None => transport.beats + beats_per_sample * i as f64,
+            };
             let position = beats * self.steps_per_beat;
             let whole = position.floor();
             let step = (whole as i64).rem_euclid(self.length as i64) as usize;
@@ -412,6 +448,7 @@ pub(crate) struct PianoRoll {
     playing: Option<usize>,
     /// Dernière hauteur jouée, tenue pendant les silences.
     pitch: f32,
+    clock: ClockReader,
 }
 
 impl PianoRoll {
@@ -428,6 +465,7 @@ impl PianoRoll {
             length: 4.0,
             playing: None,
             pitch: 0.0,
+            clock: ClockReader::default(),
         }
     }
 
@@ -448,11 +486,21 @@ impl PianoRoll {
             .collect()
     }
 
-    fn process(&mut self, ctx: &Context, pitch: &mut [f32], gate: &mut [f32]) {
+    fn process(
+        &mut self,
+        ctx: &Context,
+        clock: Option<&[f32]>,
+        pitch: &mut [f32],
+        gate: &mut [f32],
+    ) {
         let transport = ctx.transport;
         let beats_per_sample = transport.tempo / 60.0 / f64::from(ctx.sample_rate);
         for (i, (pitch, gate)) in pitch.iter_mut().zip(gate.iter_mut()).enumerate() {
-            let position = (transport.beats + beats_per_sample * i as f64).rem_euclid(self.length);
+            let beats = match clock {
+                Some(clock) => self.clock.beats(clock[i], transport.playing),
+                None => transport.beats + beats_per_sample * i as f64,
+            };
+            let position = beats.rem_euclid(self.length);
             let current = if transport.playing {
                 self.notes.iter().rposition(|note| {
                     let start = f64::from(note.start);
@@ -521,6 +569,11 @@ pub(crate) struct Tempo {
     timeline: Timeline,
     /// La lecture était lancée au bloc précédent.
     was_playing: bool,
+    /// Ce module règle le tempo du patch : il bat la position de lecture.
+    /// Les autres sont des horloges à part, qui comptent leurs temps.
+    master: bool,
+    /// Temps comptés depuis le début de la lecture, hors module maître.
+    beats: f64,
 }
 
 /// Temps par mesure, pour la sortie « Mesure ».
@@ -533,6 +586,8 @@ impl Tempo {
         Self {
             timeline,
             was_playing: false,
+            master: false,
+            beats: 0.0,
         }
     }
 
@@ -551,25 +606,45 @@ impl Tempo {
         self.timeline.index().filter(|_| self.was_playing)
     }
 
-    fn process(&mut self, ctx: &Context, beat: &mut [f32], bar: &mut [f32]) {
+    fn process(&mut self, ctx: &Context, beat: &mut [f32], bar: &mut [f32], position: &mut [f32]) {
         let transport = ctx.transport;
-        if transport.playing && !self.was_playing {
+        let playing = transport.playing;
+        // Le maître joue au tempo du patch, que le moteur a déjà lu ; une
+        // autre horloge, au sien.
+        let tempo = if self.master {
+            transport.tempo
+        } else {
+            self.tempo(playing)
+        };
+        if playing && !self.was_playing {
             self.timeline.restart();
+            self.beats = 0.0;
         }
-        if transport.playing {
-            let seconds = beat.len() as f64 / f64::from(ctx.sample_rate);
-            self.timeline
-                .advance(seconds, transport.tempo / 60.0 * seconds);
+        let start = if self.master {
+            transport.beats
+        } else {
+            self.beats
+        };
+        let seconds = beat.len() as f64 / f64::from(ctx.sample_rate);
+        if playing {
+            self.timeline.advance(seconds, tempo / 60.0 * seconds);
+            self.beats += tempo / 60.0 * seconds;
         }
-        self.was_playing = transport.playing;
-        let beats_per_sample = transport.tempo / 60.0 / f64::from(ctx.sample_rate);
-        for (i, (beat, bar)) in beat.iter_mut().zip(bar.iter_mut()).enumerate() {
-            let position = transport.beats + beats_per_sample * i as f64;
+        self.was_playing = playing;
+        let beats_per_sample = tempo / 60.0 / f64::from(ctx.sample_rate);
+        let samples = beat.iter_mut().zip(bar.iter_mut()).zip(position.iter_mut());
+        for (i, ((beat, bar), position)) in samples.enumerate() {
+            let at = if playing {
+                start + beats_per_sample * i as f64
+            } else {
+                start
+            };
             // Ouvert pendant la première moitié du temps, lecture lancée.
-            let on_beat = transport.playing && position.rem_euclid(1.0) < 0.5;
-            let on_bar = transport.playing && position.rem_euclid(BEATS_PER_BAR) < 0.5;
+            let on_beat = playing && at.rem_euclid(1.0) < 0.5;
+            let on_bar = playing && at.rem_euclid(BEATS_PER_BAR) < 0.5;
             *beat = f32::from(u8::from(on_beat));
             *bar = f32::from(u8::from(on_bar));
+            *position = at.rem_euclid(f64::from(CLOCK_WRAP)) as f32;
         }
     }
 }
@@ -694,6 +769,7 @@ impl Processor {
                 active: [true; SEQUENCER_STEPS],
                 chord: SEQUENCER_CHORDS[0],
                 voice,
+                clock: ClockReader::default(),
             }),
             ModuleKind::PianoRoll => {
                 let voices = choice("voices").and_then(|c| KEYBOARD_VOICES.get(c).copied());
@@ -731,6 +807,13 @@ impl Processor {
     }
 
     /// Règle un paramètre, désigné par son rang dans [`ModuleKind::params`].
+    /// Fait d'un module « Tempo » celui qui règle le tempo du patch.
+    pub fn set_master(&mut self) {
+        if let Processor::Tempo(tempo) = self {
+            tempo.master = true;
+        }
+    }
+
     /// Donne son programme à un module qui en a un ; sans effet ailleurs.
     pub fn set_program(&mut self, segments: &[Segment]) {
         if let Processor::Tempo(tempo) = self {
@@ -862,10 +945,15 @@ impl Processor {
                 // Le programme a pu changer : la lecture y reste où elle en est.
                 new.timeline.adopt(&old.timeline);
                 new.was_playing = old.was_playing;
+                new.beats = old.beats;
             }
             (Processor::PianoRoll(new), Processor::PianoRoll(old)) => {
                 // Les notes ont pu changer : seule la hauteur tenue se reprend.
                 new.pitch = old.pitch;
+                new.clock = old.clock.clone();
+            }
+            (Processor::Sequencer(new), Processor::Sequencer(old)) => {
+                new.clock = old.clock.clone();
             }
             (Processor::Envelope(new), Processor::Envelope(old)) => {
                 new.stage = old.stage;
@@ -939,8 +1027,8 @@ impl Processor {
         len: usize,
     ) {
         if let Processor::Tempo(tempo) = self {
-            if let [beat, bar, ..] = outputs {
-                tempo.process(ctx, &mut beat[..len], &mut bar[..len]);
+            if let [beat, bar, position, ..] = outputs {
+                tempo.process(ctx, &mut beat[..len], &mut bar[..len], &mut position[..len]);
             }
             return;
         }
@@ -953,10 +1041,11 @@ impl Processor {
                 return;
             };
             let (pitch, gate) = (&mut pitch[..len], &mut gate[..len]);
+            let clock = connected[0].then(|| &inputs[0][..len]);
             match self {
                 Processor::Keyboard(keyboard) => keyboard.process(ctx, pitch, gate),
-                Processor::Sequencer(sequencer) => sequencer.process(ctx, pitch, gate),
-                Processor::PianoRoll(roll) => roll.process(ctx, pitch, gate),
+                Processor::Sequencer(sequencer) => sequencer.process(ctx, clock, pitch, gate),
+                Processor::PianoRoll(roll) => roll.process(ctx, clock, pitch, gate),
                 _ => {}
             }
             return;
@@ -1104,6 +1193,18 @@ mod tests {
             .windows(2)
             .filter(|w| w[0] < 0.0 && w[1] >= 0.0)
             .count()
+    }
+
+    #[test]
+    fn the_clock_reader_counts_the_turns_of_the_position() {
+        let mut clock = ClockReader::default();
+        assert_eq!(clock.beats(0.0, true), 0.0);
+        assert_eq!(clock.beats(255.5, true), 255.5);
+        // La position repart de zéro : un tour de plus.
+        assert_eq!(clock.beats(0.25, true), 256.25);
+        // Une lecture relancée repart du début.
+        clock.beats(0.0, false);
+        assert_eq!(clock.beats(0.0, true), 0.0);
     }
 
     #[test]

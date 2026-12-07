@@ -369,6 +369,11 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
             });
     }
     let tempo = patch.tempo_module().and_then(|id| rank(id.0));
+    if let Some(index) = tempo {
+        for processor in &mut nodes[index].processors {
+            processor.set_master();
+        }
+    }
     Ok(CompiledGraph {
         tempo,
         buffers: vec![[0.0; MAX_BLOCK]; buffer_total],

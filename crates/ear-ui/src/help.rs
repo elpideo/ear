@@ -22,7 +22,10 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
              les mesures. Il remplace le tempo de la barre du haut, qui le reprend ; sa \
              prise permet de faire varier le tempo. Seul le premier module « Tempo » du \
              patch principal règle le tempo ; dans un hôte, la position de lecture reste \
-             celle de l'hôte.\n\n\
+             celle de l'hôte. Les autres modules « Tempo » sont des horloges à part : ils \
+             battent leur propre tempo, et leur sortie « Position » cadence les \
+             séquenceurs et piano rolls qu'on y branche (entrée « Horloge »). Deux \
+             tempos peuvent ainsi jouer ensemble, par exemple pour une transition.\n\n\
              Programme : un texte à la manière de Strudel, appliqué par Ctrl+Entrée \
              (⌘+Entrée) ou en quittant le champ. « 60@20s 120@10s >40@5s » : 20 \
              secondes à 60, 10 secondes à 120, puis une rampe jusqu'à 40 en 5 secondes. \
@@ -217,6 +220,15 @@ pub(crate) fn port_help(kind: ModuleKind, port: &str, input: bool) -> Option<&'s
         }
         (ModuleKind::Tempo, "bar", false) => {
             "Vaut 1 pendant la première moitié du premier temps de chaque mesure."
+        }
+        (ModuleKind::Tempo, "position", false) => {
+            "Temps écoulés depuis le début de la lecture (repart de zéro toutes les 64 \
+             mesures) : branchez-la sur l'entrée « Horloge » d'un séquenceur ou d'un \
+             piano roll pour le cadencer à ce tempo."
+        }
+        (ModuleKind::Sequencer | ModuleKind::PianoRoll, "clock", true) => {
+            "Sortie « Position » d'un module « Tempo » : il joue à ce tempo. Sans câble, \
+             au tempo du patch."
         }
         (ModuleKind::Oscillator, "fm", true) => {
             "Modulation de phase : un second oscillateur, dosé par l'indice FM."
