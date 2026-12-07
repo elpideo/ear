@@ -649,10 +649,66 @@ impl Tempo {
     }
 }
 
+/// Module « Courbe » : sort la valeur de son programme. Sans câble sur son
+/// déclencheur, il suit la lecture (et repart du début à chaque lecture) ;
+/// avec, chaque front montant le relance, lecture lancée ou non.
+#[derive(Clone, Debug)]
+pub(crate) struct Curve {
+    timeline: Timeline,
+    /// Le programme avance.
+    running: bool,
+    was_playing: bool,
+    /// Déclencheur à l'échantillon précédent.
+    trigger: f32,
+}
+
+impl Curve {
+    fn new() -> Self {
+        Self {
+            timeline: Timeline::new(Vec::new()),
+            running: false,
+            was_playing: false,
+            trigger: 0.0,
+        }
+    }
+
+    fn process(&mut self, ctx: &Context, trigger: Option<&[f32]>, out: &mut [f32]) {
+        let transport = ctx.transport;
+        let seconds = 1.0 / f64::from(ctx.sample_rate);
+        let beats = transport.tempo / 60.0 * seconds;
+        if trigger.is_none() {
+            if transport.playing && !self.was_playing {
+                self.timeline.restart();
+            }
+            self.running = transport.playing;
+        }
+        self.was_playing = transport.playing;
+        for (i, out) in out.iter_mut().enumerate() {
+            if let Some(trigger) = trigger {
+                let x = trigger[i];
+                if x >= 0.5 && self.trigger < 0.5 {
+                    self.timeline.restart();
+                    self.running = true;
+                }
+                self.trigger = x;
+            }
+            *out = if self.running {
+                self.timeline.value()
+            } else {
+                self.timeline.initial_value()
+            };
+            if self.running {
+                self.timeline.advance(seconds, beats);
+            }
+        }
+    }
+}
+
 /// Traitement d'un nœud du graphe compilé.
 #[derive(Clone, Debug)]
 pub(crate) enum Processor {
     Tempo(Tempo),
+    Curve(Curve),
     Keyboard(Keyboard),
     Sequencer(Sequencer),
     PianoRoll(PianoRoll),
@@ -723,6 +779,7 @@ impl Processor {
         };
         let mut processor = match kind {
             ModuleKind::Tempo => Processor::Tempo(Tempo::new()),
+            ModuleKind::Curve => Processor::Curve(Curve::new()),
             ModuleKind::Keyboard => Processor::Keyboard(Keyboard {
                 octave: 0.0,
                 seen_trigger: None,
@@ -816,12 +873,15 @@ impl Processor {
 
     /// Donne son programme à un module qui en a un ; sans effet ailleurs.
     pub fn set_program(&mut self, segments: &[Segment]) {
-        if let Processor::Tempo(tempo) = self {
-            let mut timeline = Timeline::new(segments.to_vec());
-            timeline.start = tempo.timeline.start;
-            timeline.looping = tempo.timeline.looping;
-            tempo.timeline = timeline;
-        }
+        let current = match self {
+            Processor::Tempo(tempo) => &mut tempo.timeline,
+            Processor::Curve(curve) => &mut curve.timeline,
+            _ => return,
+        };
+        let mut timeline = Timeline::new(segments.to_vec());
+        timeline.start = current.start;
+        timeline.looping = current.looping;
+        *current = timeline;
     }
 
     pub fn set_param(&mut self, index: usize, value: f32) {
@@ -858,6 +918,7 @@ impl Processor {
             }
             (Processor::Tempo(tempo), 0) => tempo.timeline.start = value,
             (Processor::Tempo(tempo), 1) => tempo.timeline.looping = value >= 0.5,
+            (Processor::Curve(curve), 0) => curve.timeline.looping = value >= 0.5,
             (Processor::Keyboard(k), 0) => k.octave = value - KEYBOARD_OCTAVE_CENTER,
             (Processor::Oscillator(o), 0) => o.waveform = Waveform::from_param(value),
             (Processor::Oscillator(o), 1) => {
@@ -941,6 +1002,12 @@ impl Processor {
                 new.seen_trigger = old.seen_trigger;
                 new.held = old.held;
             }
+            (Processor::Curve(new), Processor::Curve(old)) => {
+                new.timeline.adopt(&old.timeline);
+                new.running = old.running;
+                new.was_playing = old.was_playing;
+                new.trigger = old.trigger;
+            }
             (Processor::Tempo(new), Processor::Tempo(old)) => {
                 // Le programme a pu changer : la lecture y reste où elle en est.
                 new.timeline.adopt(&old.timeline);
@@ -1004,6 +1071,11 @@ impl Processor {
                 tempo.timeline.restart();
                 tempo.was_playing = false;
             }
+            Processor::Curve(curve) => {
+                curve.timeline.restart();
+                curve.running = false;
+                curve.was_playing = false;
+            }
             Processor::PianoRoll(roll) => {
                 roll.playing = None;
                 roll.pitch = 0.0;
@@ -1026,6 +1098,11 @@ impl Processor {
         outputs: &mut [[f32; MAX_BLOCK]],
         len: usize,
     ) {
+        if let Processor::Curve(curve) = self {
+            let trigger = connected[0].then(|| &inputs[0][..len]);
+            curve.process(ctx, trigger, &mut outputs[0][..len]);
+            return;
+        }
         if let Processor::Tempo(tempo) = self {
             if let [beat, bar, position, ..] = outputs {
                 tempo.process(ctx, &mut beat[..len], &mut bar[..len], &mut position[..len]);

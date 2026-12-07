@@ -889,7 +889,10 @@ impl Viewer<'_> {
                 .code_editor()
                 .desired_rows(lines)
                 .desired_width(PROGRAM_WIDTH * scale)
-                .hint_text("60@20s 120@10s >40@5s")
+                .hint_text(match node.kind {
+                    ModuleKind::Tempo => "60@20s 120@10s >40@5s",
+                    _ => "0..1@2s 1@1m >0@4t",
+                })
                 .layouter(&mut layouter),
         );
         if let Some(error) = &error {
@@ -1366,7 +1369,7 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
             } else {
                 self.show_params(id, kind, 0..kind.params().len(), ui, scale);
             }
-            if kind == ModuleKind::Tempo {
+            if kind.program_range().is_some() {
                 self.show_program(id, ui, scale);
             }
         });

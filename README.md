@@ -57,6 +57,12 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   sur l'entrée « Horloge » d'un séquenceur ou d'un piano roll, le fait jouer
   à ce tempo : deux tempos peuvent jouer ensemble, le temps d'une transition
   par exemple.
+- Le module « Courbe » écrit des valeurs dans le temps avec le même langage :
+  `0..1@2s 1@1m >0@4t` monte de 0 à 1 en 2 s, tient une mesure, redescend
+  en 4 temps. Il part à chaque lecture, ou à chaque front de son entrée
+  « Déclencheur ». Branché sur la prise d'un réglage, il en donne la valeur
+  même, dans son unité : `880` sur la coupure d'un filtre la met à 880 Hz,
+  `60@20s 120@10s` sur le tempo le pilote.
 - Son programme s'écrit en texte, à la manière de la mini-notation de
   Strudel : `60@20s 120@10s >40@5s` joue 20 s à 60 bpm, 10 s à 120, puis
   descend vers 40 en 5 s. Une durée se donne en secondes (`s`), en temps

@@ -31,6 +31,9 @@ struct Modulation {
     /// autour d'elle.
     base: f32,
     sources: Vec<Source>,
+    /// Une courbe arrive sur la prise : le signal donne la valeur même du
+    /// réglage, dans son unité, au lieu de déplacer le potentiomètre.
+    absolute: bool,
 }
 
 impl Modulation {
@@ -39,6 +42,9 @@ impl Modulation {
     /// parcourt donc toute la plage du réglage.
     fn value(&self, signal: f32) -> f32 {
         let description = self.description;
+        if self.absolute {
+            return description.clamp(signal);
+        }
         description.denormalize(description.normalize(self.base) + signal)
     }
 }
@@ -262,6 +268,9 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
         let mut modulations = Vec::new();
         let values: Vec<f32> = node.param_values().collect();
         for (port, cables) in flat_node.sources.iter().enumerate() {
+            let absolute = cables
+                .iter()
+                .any(|&(source, _)| flat[source].node.kind == ModuleKind::Curve);
             let mut sources = Vec::with_capacity(cables.len());
             for &(source, output) in cables {
                 let source = nodes.get(source).ok_or(PatchError::Cycle)?;
@@ -277,6 +286,7 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
                     description: &node.kind.params()[param],
                     base: values.get(param).copied().unwrap_or_default(),
                     sources,
+                    absolute,
                 }),
                 Some(_) => {}
                 None => inputs[port] = sources,

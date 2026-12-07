@@ -771,3 +771,70 @@ fn a_second_tempo_module_is_a_clock_of_its_own() {
     // Branché sur la position du second module (60) : deux fois moins.
     assert_eq!(sequencer_steps(true), 8);
 }
+
+#[test]
+fn a_curve_plugged_into_a_setting_gives_its_value() {
+    // Une courbe à 240 sur la prise du tempo : le module bat à 240, et non
+    // à 120 décalé.
+    let mut patch = Patch::new();
+    let tempo = patch.add_node(ModuleKind::Tempo, [0.0, 0.0]);
+    let curve = patch.add_node(ModuleKind::Curve, [0.0, 0.0]);
+    patch.set_program(curve, "240@1m".to_owned()).unwrap();
+    let math = patch.add_node(ModuleKind::Math, [0.0, 0.0]);
+    let out = patch.add_node(ModuleKind::Output, [0.0, 0.0]);
+    patch.set_param(out, "volume", 1.0).unwrap();
+    patch
+        .connect(PortRef::new(curve, "out"), PortRef::new(tempo, "param:bpm"))
+        .unwrap();
+    patch
+        .connect(PortRef::new(tempo, "beat"), PortRef::new(math, "a"))
+        .unwrap();
+    patch
+        .connect(PortRef::new(math, "out"), PortRef::new(out, "in"))
+        .unwrap();
+    let playing = Transport {
+        playing: true,
+        tempo: 120.0,
+        beats: 0.0,
+    };
+    let beats = render_with(&patch, SR, 2.0, &[], playing).unwrap();
+    assert_eq!(rising_edges(&beats) + 1, 8);
+}
+
+#[test]
+fn a_curve_follows_playback_or_its_trigger() {
+    // Une rampe de 0 à 1 en une seconde, rendue audible.
+    let mut patch = Patch::new();
+    let curve = patch.add_node(ModuleKind::Curve, [0.0, 0.0]);
+    patch.set_program(curve, "0..1@1s 1@1s".to_owned()).unwrap();
+    patch.set_param(curve, "loop", 0.0).unwrap();
+    let math = patch.add_node(ModuleKind::Math, [0.0, 0.0]);
+    let out = patch.add_node(ModuleKind::Output, [0.0, 0.0]);
+    patch.set_param(out, "volume", 1.0).unwrap();
+    patch
+        .connect(PortRef::new(curve, "out"), PortRef::new(math, "a"))
+        .unwrap();
+    patch
+        .connect(PortRef::new(math, "out"), PortRef::new(out, "in"))
+        .unwrap();
+    let playing = Transport {
+        playing: true,
+        tempo: 120.0,
+        beats: 0.0,
+    };
+    let ramp = render_with(&patch, SR, 1.5, &[], playing).unwrap();
+    let at = |t: f32| ramp[(t * SR as f32) as usize];
+    assert!(at(0.0).abs() < 0.01 && (at(0.5) / at(1.2) - 0.5).abs() < 0.05);
+    // Arrêtée, la courbe reste à sa première valeur.
+    let stopped = render_with(&patch, SR, 0.5, &[], Transport::default()).unwrap();
+    assert_eq!(peak(&stopped), 0.0);
+    // Déclenchée par les temps du tempo (120 : toutes les demi-secondes),
+    // elle repart du début à chacun.
+    let tempo = patch.add_node(ModuleKind::Tempo, [0.0, 0.0]);
+    patch
+        .connect(PortRef::new(tempo, "beat"), PortRef::new(curve, "trigger"))
+        .unwrap();
+    let triggered = render_with(&patch, SR, 1.5, &[], playing).unwrap();
+    let at = |t: f32| triggered[(t * SR as f32) as usize];
+    assert!(at(0.45) > at(0.55), "relancée au deuxième temps");
+}

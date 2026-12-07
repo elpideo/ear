@@ -39,6 +39,18 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
              lancée : branchez-les sur le gate d'une enveloppe ou d'un échantillonneur \
              pour jouer en rythme.",
         ),
+        ModuleKind::Curve => (
+            "Des valeurs dans le temps, écrites comme le programme du module « Tempo » : \
+             « 0..1@2s 1@1m >0@4t » monte de 0 à 1 en 2 secondes, tient 1 pendant une \
+             mesure, puis redescend à 0 en 4 temps. Elle part du début à chaque lecture ; \
+             si son entrée « Déclencheur » est câblée, chaque front montant la relance, \
+             lecture lancée ou non. À la fin, elle recommence ou garde sa dernière valeur, \
+             selon « Boucle ».",
+            "Branchée sur la prise d'un réglage, elle en donne la valeur même, dans son \
+             unité (Hz, bpm, secondes…), au lieu de déplacer le potentiomètre : « 880 » \
+             sur la coupure d'un filtre la met à 880 Hz. Branchée sur une autre entrée, \
+             elle donne sa valeur telle quelle.",
+        ),
         ModuleKind::Keyboard => (
             "Point d'entrée des notes : celles du clavier MIDI et celles du clavier à \
              l'écran, jouable à la souris. Il règle aussi la polyphonie.",
@@ -221,6 +233,12 @@ pub(crate) fn port_help(kind: ModuleKind, port: &str, input: bool) -> Option<&'s
         (ModuleKind::Tempo, "bar", false) => {
             "Vaut 1 pendant la première moitié du premier temps de chaque mesure."
         }
+        (ModuleKind::Curve, "trigger", true) => {
+            "Un front montant (un gate, un temps) relance la courbe depuis le début."
+        }
+        (ModuleKind::Curve, "out", false) => {
+            "Valeur du programme. Sur la prise d'un réglage, elle en devient la valeur."
+        }
         (ModuleKind::Tempo, "position", false) => {
             "Temps écoulés depuis le début de la lecture (repart de zéro toutes les 64 \
              mesures) : branchez-la sur l'entrée « Horloge » d'un séquenceur ou d'un \
@@ -292,6 +310,10 @@ pub(crate) fn param_help(kind: ModuleKind, param: &str) -> Option<&'static str> 
         (ModuleKind::Tempo, "bpm") => {
             "Battements par minute de tout le patch. Avec un programme, tempo de départ \
              de la première rampe."
+        }
+        (ModuleKind::Curve, "loop") => {
+            "Fin du programme : « Oui » le fait recommencer, « Non » garde sa dernière \
+             valeur."
         }
         (ModuleKind::Tempo, "loop") => {
             "Fin du programme : « Oui » le fait recommencer, « Non » garde son dernier tempo."

@@ -214,6 +214,9 @@ pub enum ModuleKind {
     /// Tempo du patch : il cadence séquenceurs et piano rolls, et bat les
     /// temps et les mesures.
     Tempo,
+    /// Valeurs dans le temps, écrites comme un programme : pilote n'importe
+    /// quel réglage.
+    Curve,
 }
 
 use Scale::{Linear, Logarithmic};
@@ -506,6 +509,12 @@ const TEMPO_PARAMS: &[Param] = &[
     Param::choice("loop", "Boucle", &["Non", "Oui"], 1),
 ];
 
+/// Plus grande valeur, en valeur absolue, d'un programme de courbe.
+pub const CURVE_LIMIT: f32 = 1.0e6;
+/// Entrée de la courbe : un front montant la fait repartir du début.
+const CURVE_INPUTS: &[Port] = &[port("trigger", "Déclencheur", Control)];
+const CURVE_PARAMS: &[Param] = &[Param::choice("loop", "Boucle", &["Non", "Oui"], 1)];
+
 /// Durée d'un rendu hors ligne de l'enregistreur, en secondes.
 const RECORDER_PARAMS: &[Param] =
     &[Param::continuous("length", "Durée", 1.0, 600.0, 30.0, "s", Logarithmic).stepped()];
@@ -515,12 +524,13 @@ impl ModuleKind {
     pub fn program_range(self) -> Option<std::ops::Range<f32>> {
         match self {
             ModuleKind::Tempo => Some(TEMPO_RANGE.0..TEMPO_RANGE.1),
+            ModuleKind::Curve => Some(-CURVE_LIMIT..CURVE_LIMIT),
             _ => None,
         }
     }
 
     /// Tous les modules, dans l'ordre du menu d'ajout.
-    pub const ALL: [ModuleKind; 24] = [
+    pub const ALL: [ModuleKind; 25] = [
         ModuleKind::Tempo,
         ModuleKind::Keyboard,
         ModuleKind::Sequencer,
@@ -532,6 +542,7 @@ impl ModuleKind {
         ModuleKind::Filter,
         ModuleKind::Envelope,
         ModuleKind::Lfo,
+        ModuleKind::Curve,
         ModuleKind::Vca,
         ModuleKind::Mixer,
         ModuleKind::Pan,
@@ -548,7 +559,7 @@ impl ModuleKind {
     ];
 
     /// Tous les types de module, y compris ceux des sous-patchs.
-    pub const EVERY: [ModuleKind; 27] = [
+    pub const EVERY: [ModuleKind; 28] = [
         ModuleKind::Tempo,
         ModuleKind::Keyboard,
         ModuleKind::Sequencer,
@@ -560,6 +571,7 @@ impl ModuleKind {
         ModuleKind::Filter,
         ModuleKind::Envelope,
         ModuleKind::Lfo,
+        ModuleKind::Curve,
         ModuleKind::Vca,
         ModuleKind::Mixer,
         ModuleKind::Pan,
@@ -608,6 +620,7 @@ impl ModuleKind {
             ModuleKind::Scope => "scope",
             ModuleKind::Recorder => "recorder",
             ModuleKind::Tempo => "tempo",
+            ModuleKind::Curve => "curve",
         }
     }
 
@@ -646,6 +659,7 @@ impl ModuleKind {
             ModuleKind::Scope => "Oscilloscope",
             ModuleKind::Recorder => "Enregistreur",
             ModuleKind::Tempo => "Tempo",
+            ModuleKind::Curve => "Courbe",
         }
     }
 
@@ -661,6 +675,7 @@ impl ModuleKind {
             | ModuleKind::SubInput => &[],
             ModuleKind::SubOutput => BOUNDARY_INPUTS,
             ModuleKind::Sequencer | ModuleKind::PianoRoll => CLOCK_INPUTS,
+            ModuleKind::Curve => CURVE_INPUTS,
             ModuleKind::Scope => SCOPE_INPUTS,
             ModuleKind::Sampler => SAMPLER_INPUTS,
             ModuleKind::Delay
@@ -697,7 +712,7 @@ impl ModuleKind {
             | ModuleKind::Mixer
             | ModuleKind::Math => AUDIO_OUTPUT,
             ModuleKind::Reverb | ModuleKind::Pan | ModuleKind::Chorus => STEREO_OUTPUTS,
-            ModuleKind::Envelope | ModuleKind::Lfo => CONTROL_OUTPUT,
+            ModuleKind::Envelope | ModuleKind::Lfo | ModuleKind::Curve => CONTROL_OUTPUT,
             ModuleKind::Tempo => TEMPO_OUTPUTS,
             ModuleKind::Output
             | ModuleKind::SubOutput
@@ -735,6 +750,7 @@ impl ModuleKind {
             ModuleKind::Scope => SCOPE_PARAMS,
             ModuleKind::Recorder => RECORDER_PARAMS,
             ModuleKind::Tempo => TEMPO_PARAMS,
+            ModuleKind::Curve => CURVE_PARAMS,
         }
     }
 

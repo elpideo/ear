@@ -163,8 +163,11 @@ autonome »).
 - [x] Horloges multiples : chaque module « Tempo » autre que le premier est
   une horloge à part ; sa sortie « Position » cadence séquenceurs et piano
   rolls par leur entrée « Horloge »
-- [ ] Module « Courbe » : points et rampes pour piloter n'importe quel
-  réglage, une prise pouvant remplacer la valeur du potentiomètre
+- [x] Module « Courbe » : valeurs dans le temps écrites dans le langage des
+  programmes, lancées par la lecture ou un déclencheur ; sur la prise d'un
+  réglage, elle en donne la valeur dans son unité
+- [ ] Segment joué allumé dans le texte des courbes et des horloges autres
+  que le tempo du patch
 - [x] Module « Sortie » : choix de la sortie audio, ouverte à sa fréquence
   propre ; retour à la sortie du système si elle disparaît
 - [x] Module « Clavier » : choix du clavier MIDI écouté (tous par défaut),
