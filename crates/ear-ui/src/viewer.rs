@@ -3,7 +3,7 @@
 
 use ear_patch::{
     Cable, MACRO_COUNT, MacroTarget, ModuleKind, NodeId, PIANO_ROLL_BARS, Param, Patch, PortInfo,
-    PortRef, SEQUENCER_FIRST_STEP_PARAM, SEQUENCER_STEPS, SignalKind, TEMPO_RANGE, TempoStep,
+    PortRef, SEQUENCER_FIRST_STEP_PARAM, SEQUENCER_STEPS, SignalKind, parse_program,
 };
 use egui::{Align, Color32, Layout, Painter, Pos2, Rect, Style, Ui, Vec2, pos2, vec2};
 use egui_snarl::ui::{AnyPins, PinInfo, PinWireInfo, SnarlPin, SnarlStyle, SnarlViewer};
@@ -349,8 +349,8 @@ pub(crate) struct Viewer<'a> {
     pub pressed: &'a mut Option<(NodeId, u8)>,
     /// Touches que le moteur tient, un bit par note MIDI.
     pub held_notes: u128,
-    /// Programme de tempo en cours : tempo joué et position, en secondes.
-    pub program_reading: Option<(f64, f64)>,
+    /// Programme de tempo en cours : tempo joué et segment joué.
+    pub program_reading: Option<(f64, usize)>,
     /// Position de chaque macro chez l'hôte, si elle est connue : un
     /// potentiomètre piloté par une macro la suit.
     pub macro_values: Option<[f32; MACRO_COUNT]>,
@@ -839,119 +839,81 @@ impl Viewer<'_> {
         }
     }
 
-    /// Programme d'un module « Tempo » : une ligne par segment (durée,
-    /// tempo, saut ou rampe), et pendant la lecture le segment joué.
+    /// Programme d'un module, en texte (voir [`ear_patch::parse_program`]).
+    /// Le texte s'applique à Ctrl+Entrée (⌘+Entrée) ou en quittant le
+    /// champ ; un texte illisible est gardé, souligné, sans être appliqué.
+    /// Pendant la lecture, le segment joué s'allume.
     fn show_program(&mut self, id: NodeId, ui: &mut Ui, scale: f32) {
         let Some(node) = self.patch.node(id) else {
             return;
         };
-        let mut program = node.program().to_vec();
-        let start = node.param("bpm").unwrap_or(120.0);
+        let Some(range) = node.kind.program_range() else {
+            return;
+        };
+        let applied = node.program().to_owned();
         // Seul le premier module « Tempo » du patch principal règle le tempo.
         let master = self.path.is_empty() && self.patch.tempo_module() == Some(id);
         let reading = self.program_reading.filter(|_| master);
-        let current = reading.and_then(|(_, position)| {
-            let mut end = 0.0;
-            program.iter().position(|step| {
-                end += f64::from(step.seconds);
-                position < end
-            })
-        });
-        let small = |text: String| egui::RichText::new(text).small();
+        let memory = ui.id().with(("ear-program", id.0));
+        let edit_id = memory.with("edit");
+        let mut draft = ui
+            .data(|d| d.get_temp::<String>(memory))
+            .unwrap_or_else(|| applied.clone());
+        let error = parse_program(&draft, range).err();
+        let lit = reading
+            .filter(|_| draft == applied)
+            .and_then(|(_, index)| node.segments().get(index).map(|s| s.span.clone()));
+        let small = |text: &str| egui::RichText::new(text).small();
         ui.add_space(4.0 * scale);
         ui.horizontal(|ui| {
-            ui.label(small("Programme".to_owned()).strong());
-            if let Some((tempo, position)) = reading {
-                let total: f32 = program.iter().map(|s| s.seconds).sum();
-                ui.label(small(format!(
-                    "▶ {tempo:.0} bpm · {position:.1} / {total} s"
-                )));
+            ui.label(small("Programme").strong())
+                .on_hover_text(PROGRAM_SYNTAX);
+            if let Some((tempo, _)) = reading {
+                ui.label(small(&format!("▶ {tempo:.0} bpm")));
             }
         });
-        let mut edited = false;
-        let mut commit = false;
-        let mut removed = None;
-        let (min, max) = TEMPO_RANGE;
-        for (index, step) in program.iter_mut().enumerate() {
-            ui.horizontal(|ui| {
-                let marker = if current == Some(index) { "▶" } else { "" };
-                ui.add_sized(
-                    vec2(12.0 * scale, 0.0),
-                    egui::Label::new(small(marker.into())),
-                );
-                let seconds = ui
-                    .add(
-                        egui::DragValue::new(&mut step.seconds)
-                            .range(0.1..=TempoStep::MAX_SECONDS)
-                            .speed(0.1)
-                            .max_decimals(1)
-                            .suffix(" s"),
-                    )
-                    .on_hover_text("Durée du segment.");
-                let bpm = ui
-                    .add(
-                        egui::DragValue::new(&mut step.bpm)
-                            .range(min..=max)
-                            .speed(0.5)
-                            .max_decimals(1)
-                            .suffix(" bpm"),
-                    )
-                    .on_hover_text("Tempo du segment.");
-                for response in [seconds, bpm] {
-                    edited |= response.changed();
-                    commit |=
-                        response.drag_stopped() || (response.changed() && !response.dragged());
-                }
-                let (label, tip) = if step.ramp {
-                    ("rampe", "Le tempo y arrive progressivement. Clic : saut.")
-                } else {
-                    ("saut", "Le tempo y saute d'un coup. Clic : rampe.")
-                };
-                if ui.button(small(label.into())).on_hover_text(tip).clicked() {
-                    step.ramp = !step.ramp;
-                    edited = true;
-                    commit = true;
-                }
-                if ui
-                    .button(small("×".into()))
-                    .on_hover_text("Retirer ce segment.")
-                    .clicked()
-                {
-                    removed = Some(index);
-                }
-            });
+        let commit_key = ui.memory(|m| m.has_focus(edit_id))
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter));
+        let error_span = error.as_ref().map(|e| e.span.clone());
+        let mut layouter = |ui: &Ui, text: &str, wrap_width: f32| {
+            let mut job = program_job(ui, text, lit.clone(), error_span.clone(), scale);
+            job.wrap.max_width = wrap_width;
+            ui.fonts(|f| f.layout_job(job))
+        };
+        // Le corps d'un module serre ses widgets : la largeur est imposée.
+        let lines = draft.lines().count().clamp(2, 12);
+        ui.set_min_width(PROGRAM_WIDTH * scale);
+        let response = ui.add(
+            egui::TextEdit::multiline(&mut draft)
+                .id(edit_id)
+                .code_editor()
+                .desired_rows(lines)
+                .desired_width(PROGRAM_WIDTH * scale)
+                .hint_text("60@20s 120@10s >40@5s")
+                .layouter(&mut layouter),
+        );
+        if let Some(error) = &error {
+            ui.colored_label(ui.visuals().error_fg_color, small(&error.message));
+        } else if draft != applied {
+            ui.label(small("Ctrl+Entrée : appliquer").weak());
         }
-        if let Some(index) = removed {
-            program.remove(index);
-            edited = true;
-            commit = true;
-        }
-        let add = ui
-            .button(small("+ Segment".into()))
-            .on_hover_text(if program.is_empty() {
-                "Le tempo suivra les segments, l'un après l'autre, dès la lecture. \
-                 Sans programme, il reste celui du réglage."
-            } else {
-                "Ajouter un segment à la fin."
-            });
-        if add.clicked() {
-            let bpm = program.last().map_or(start, |s| s.bpm);
-            program.push(TempoStep {
-                seconds: 10.0,
-                bpm,
-                ramp: false,
-            });
-            edited = true;
-            commit = true;
-        }
-        if edited && self.patch.set_program(id, program).is_err() {
-            return;
-        }
-        // Le moteur ne reprend le programme qu'au relâcher d'une valeur
-        // glissée, pas à chaque image.
-        if commit {
+        if (commit_key || response.lost_focus())
+            && draft != applied
+            && error.is_none()
+            && self.patch.set_program(id, draft.clone()).is_ok()
+        {
             self.changes.push(Change::Structure);
         }
+        let applied_now = self.patch.node(id).is_some_and(|n| n.program() == draft);
+        // Pas d'appel au contexte dans `data_mut` : il est verrouillé.
+        let focused = response.has_focus();
+        ui.data_mut(|d| {
+            if applied_now && !focused {
+                d.remove::<String>(memory);
+            } else {
+                d.insert_temp(memory, draft);
+            }
+        });
     }
 
     /// Champ de saisie du fichier d'un échantillonneur. Le chemin n'est
@@ -1606,4 +1568,69 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
             });
         }
     }
+}
+
+/// Largeur de l'éditeur de programme.
+const PROGRAM_WIDTH: f32 = 230.0;
+
+/// Aide du langage des programmes.
+const PROGRAM_SYNTAX: &str = "60 : une valeur tenue une mesure\n\
+    60@20s, 60@8t, 60@2m : pendant 20 secondes, 8 temps, 2 mesures\n\
+    >40@5s : rampe jusqu'à 40 en 5 secondes\n\
+    90..140@2m : de 90 à 140 en deux mesures\n\
+    [60@4t 120@4t]!8 : un groupe joué huit fois ; 60! : deux fois\n\
+    // commentaire\n\
+    Ctrl+Entrée (⌘+Entrée) ou un clic ailleurs : appliquer";
+
+/// Mise en forme du texte d'un programme : les commentaires en retrait, le
+/// segment joué en surbrillance, l'erreur soulignée.
+pub(crate) fn program_job(
+    ui: &Ui,
+    text: &str,
+    lit: Option<std::ops::Range<usize>>,
+    error: Option<std::ops::Range<usize>>,
+    scale: f32,
+) -> egui::text::LayoutJob {
+    let visuals = ui.visuals();
+    let font = egui::FontId::monospace(11.0 * scale);
+    let comments: Vec<std::ops::Range<usize>> = {
+        let mut ranges = Vec::new();
+        let mut start = 0;
+        for line in text.split_inclusive('\n') {
+            if let Some(at) = line.find("//") {
+                ranges.push(start + at..start + line.len());
+            }
+            start += line.len();
+        }
+        ranges
+    };
+    let mut cuts = vec![0, text.len()];
+    for range in comments.iter().chain(&lit).chain(&error) {
+        cuts.push(range.start.min(text.len()));
+        cuts.push(range.end.min(text.len()));
+    }
+    cuts.retain(|&cut| text.is_char_boundary(cut));
+    cuts.sort_unstable();
+    cuts.dedup();
+    let inside = |ranges: &[std::ops::Range<usize>], at: usize| {
+        ranges.iter().any(|r| r.start <= at && at < r.end)
+    };
+    let mut job = egui::text::LayoutJob::default();
+    for pair in cuts.windows(2) {
+        let (start, end) = (pair[0], pair[1]);
+        let mut format = egui::TextFormat::simple(font.clone(), visuals.text_color());
+        if inside(&comments, start) {
+            format.color = visuals.weak_text_color();
+        }
+        if inside(lit.as_slice(), start) {
+            format.background = visuals.selection.bg_fill;
+            format.color = visuals.selection.stroke.color;
+        }
+        if inside(error.as_slice(), start) {
+            format.color = visuals.error_fg_color;
+            format.underline = egui::Stroke::new(1.0, visuals.error_fg_color);
+        }
+        job.append(&text[start..end], 0.0, format);
+    }
+    job
 }

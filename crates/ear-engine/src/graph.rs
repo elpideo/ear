@@ -311,6 +311,7 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
             }
             _ => scope,
         };
+        let segments = node.segments();
         nodes.push(GraphNode {
             id: flat_node.id,
             processors: (0..node_voices)
@@ -323,7 +324,7 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
                         node.notes(),
                         scope,
                     );
-                    processor.set_program(node.program());
+                    processor.set_program(&segments);
                     processor
                 })
                 .collect(),
@@ -433,10 +434,10 @@ impl CompiledGraph {
         self.tempo_module().map(|tempo| tempo.tempo(playing))
     }
 
-    /// Position dans le programme du module « Tempo », en secondes ; `None`
-    /// sans programme ou à l'arrêt.
-    pub(crate) fn program_position(&self) -> Option<f64> {
-        self.tempo_module()?.position()
+    /// Segment joué du programme du module « Tempo » ; `None` sans
+    /// programme ou à l'arrêt.
+    pub(crate) fn program_segment(&self) -> Option<usize> {
+        self.tempo_module()?.segment()
     }
 
     fn tempo_module(&self) -> Option<&Tempo> {

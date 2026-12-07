@@ -23,12 +23,14 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
              prise permet de faire varier le tempo. Seul le premier module « Tempo » du \
              patch principal règle le tempo ; dans un hôte, la position de lecture reste \
              celle de l'hôte.\n\n\
-             Programme : « + Segment » ajoute une ligne (durée en secondes, tempo, saut ou \
-             rampe). Dès la lecture, le tempo suit les segments l'un après l'autre : un \
-             saut change le tempo d'un coup au début du segment, une rampe y mène \
-             progressivement pendant le segment, depuis le tempo du segment précédent (le \
-             réglage pour le premier). À la fin, le programme recommence ou garde son \
-             dernier tempo, selon « Boucle ». Le segment joué est marqué ▶.",
+             Programme : un texte à la manière de Strudel, appliqué par Ctrl+Entrée \
+             (⌘+Entrée) ou en quittant le champ. « 60@20s 120@10s >40@5s » : 20 \
+             secondes à 60, 10 secondes à 120, puis une rampe jusqu'à 40 en 5 secondes. \
+             Une durée se donne en secondes (s), en temps (t) ou en mesures (m) ; sans \
+             durée, une mesure. « 90..140@2m » part de 90 et monte à 140 ; « [ … ]!4 » \
+             joue un groupe quatre fois ; « // » commence un commentaire. Dès la \
+             lecture, le tempo suit le programme, et le segment joué s'allume dans le \
+             texte. À la fin, il recommence ou garde son dernier tempo, selon « Boucle ».",
             "« Temps » vaut 1 pendant la première moitié de chaque temps, « Mesure » \
              pendant celle du premier temps de chaque mesure de quatre temps, lecture \
              lancée : branchez-les sur le gate d'une enveloppe ou d'un échantillonneur \

@@ -503,6 +503,14 @@ const RECORDER_PARAMS: &[Param] =
     &[Param::continuous("length", "Durée", 1.0, 600.0, 30.0, "s", Logarithmic).stepped()];
 
 impl ModuleKind {
+    /// Plage des valeurs du programme d'un module qui en a un.
+    pub fn program_range(self) -> Option<std::ops::Range<f32>> {
+        match self {
+            ModuleKind::Tempo => Some(TEMPO_RANGE.0..TEMPO_RANGE.1),
+            _ => None,
+        }
+    }
+
     /// Tous les modules, dans l'ordre du menu d'ajout.
     pub const ALL: [ModuleKind; 24] = [
         ModuleKind::Tempo,

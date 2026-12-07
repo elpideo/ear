@@ -39,9 +39,8 @@ pub struct MeterBank {
     record_heads: Vec<AtomicU64>,
     /// Tempo joué, en battements par minute (bits d'un `f64`).
     tempo: AtomicU64,
-    /// Position dans le programme de tempo, en secondes (bits d'un `f64`,
-    /// NaN sans programme ou à l'arrêt).
-    program: AtomicU64,
+    /// Segment joué du programme de tempo, plus un (0 : aucun).
+    program: AtomicUsize,
 }
 
 impl Default for MeterBank {
@@ -55,16 +54,16 @@ impl Default for MeterBank {
             records: zeros(RECORD_SLOTS * RECORD_FRAMES * 2),
             record_heads: (0..RECORD_SLOTS).map(|_| AtomicU64::new(0)).collect(),
             tempo: AtomicU64::new(120f64.to_bits()),
-            program: AtomicU64::new(f64::NAN.to_bits()),
+            program: AtomicUsize::new(0),
         }
     }
 }
 
 impl MeterBank {
-    pub(crate) fn set_tempo(&self, tempo: f64, program: Option<f64>) {
+    pub(crate) fn set_tempo(&self, tempo: f64, segment: Option<usize>) {
         self.tempo.store(tempo.to_bits(), Ordering::Relaxed);
-        let program = program.unwrap_or(f64::NAN);
-        self.program.store(program.to_bits(), Ordering::Relaxed);
+        let segment = segment.map_or(0, |s| s + 1);
+        self.program.store(segment, Ordering::Relaxed);
     }
 
     /// Tempo joué au dernier bloc, en battements par minute.
@@ -72,11 +71,10 @@ impl MeterBank {
         f64::from_bits(self.tempo.load(Ordering::Relaxed))
     }
 
-    /// Position dans le programme du module « Tempo », en secondes ; `None`
-    /// sans programme ou à l'arrêt.
-    pub fn program_position(&self) -> Option<f64> {
-        let position = f64::from_bits(self.program.load(Ordering::Relaxed));
-        (!position.is_nan()).then_some(position)
+    /// Segment joué du programme du module « Tempo » ; `None` sans
+    /// programme ou à l'arrêt.
+    pub fn program_segment(&self) -> Option<usize> {
+        self.program.load(Ordering::Relaxed).checked_sub(1)
     }
 
     pub(crate) fn set_level(&self, slot: usize, level: f32) {

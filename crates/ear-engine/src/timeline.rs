@@ -1,0 +1,173 @@
+//! Lecture d'un programme (voir [`ear_patch::parse_program`]) : la valeur
+//! du segment courant, et l'avance dans le temps, en secondes ou en temps.
+
+use ear_patch::{Segment, Unit};
+
+#[derive(Clone, Debug)]
+pub(crate) struct Timeline {
+    segments: Vec<Segment>,
+    /// Valeur avant le premier segment : départ d'une première rampe.
+    pub start: f32,
+    /// Le programme recommence quand il est fini.
+    pub looping: bool,
+    /// Segment courant.
+    index: usize,
+    /// Avancée dans le segment courant, dans son unité.
+    position: f64,
+    /// Le programme est fini (sans boucle) : la valeur reste la dernière.
+    done: bool,
+}
+
+impl Timeline {
+    pub fn new(segments: Vec<Segment>) -> Self {
+        Self {
+            segments,
+            start: 0.0,
+            looping: true,
+            index: 0,
+            position: 0.0,
+            done: false,
+        }
+    }
+
+    /// Revient au début du programme.
+    pub fn restart(&mut self) {
+        self.index = 0;
+        self.position = 0.0;
+        self.done = false;
+    }
+
+    /// Reprend l'avancée d'une autre lecture du même nœud ; le programme a pu
+    /// changer, l'avancée est ramenée dans ses bornes.
+    pub fn adopt(&mut self, old: &Timeline) {
+        self.index = old.index;
+        self.position = old.position;
+        self.done = old.done;
+        if self.index >= self.segments.len() {
+            self.restart();
+        }
+    }
+
+    /// Segment courant ; `None` sans programme.
+    pub fn index(&self) -> Option<usize> {
+        (!self.segments.is_empty()).then(|| self.index.min(self.segments.len() - 1))
+    }
+
+    /// Valeur au début du programme ; `start` sans programme.
+    pub fn initial_value(&self) -> f32 {
+        match self.segments.first() {
+            Some(first) if first.ramp => first.from.unwrap_or(self.start),
+            Some(first) => first.to,
+            None => self.start,
+        }
+    }
+
+    /// Valeur courante ; `start` sans programme.
+    pub fn value(&self) -> f32 {
+        let Some(index) = self.index() else {
+            return self.start;
+        };
+        let segment = &self.segments[index];
+        if self.done || !segment.ramp {
+            return segment.to;
+        }
+        let previous = match index {
+            0 => self.start,
+            _ => self.segments[index - 1].to,
+        };
+        let from = segment.from.unwrap_or(previous);
+        let progress = (self.position / f64::from(segment.length)).clamp(0.0, 1.0) as f32;
+        from + (segment.to - from) * progress
+    }
+
+    /// Avance de `seconds` secondes, pendant lesquelles passent `beats`
+    /// temps. Un segment fini laisse la place au suivant, qui prend le reste
+    /// du temps.
+    pub fn advance(&mut self, mut seconds: f64, mut beats: f64) {
+        if self.segments.is_empty() || self.done {
+            return;
+        }
+        // Chaque tour finit un segment ou épuise le temps ; les durées sont
+        // positives, le nombre de tours est donc borné par celui des
+        // segments franchis.
+        for _ in 0..=self.segments.len() * 2 {
+            let segment = &self.segments[self.index];
+            let step = match segment.unit {
+                Unit::Seconds => seconds,
+                Unit::Beats => beats,
+            };
+            let left = f64::from(segment.length) - self.position;
+            if step < left - 1e-9 {
+                self.position += step;
+                return;
+            }
+            // Fin du segment : le reste du temps va au suivant.
+            let used = if step > 0.0 {
+                (left / step).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            seconds *= 1.0 - used;
+            beats *= 1.0 - used;
+            self.position = 0.0;
+            self.index += 1;
+            if self.index == self.segments.len() {
+                if !self.looping {
+                    self.index -= 1;
+                    self.done = true;
+                    return;
+                }
+                self.index = 0;
+            }
+            if seconds <= 0.0 && beats <= 0.0 {
+                return;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ear_patch::parse_program;
+
+    fn timeline(text: &str) -> Timeline {
+        let mut timeline = Timeline::new(parse_program(text, 0.0..1000.0).unwrap());
+        timeline.start = 100.0;
+        timeline
+    }
+
+    #[test]
+    fn jumps_ramps_and_loops() {
+        let mut t = timeline("60@1s >40@2s 10..20@4t");
+        assert_eq!(t.value(), 60.0);
+        t.advance(1.0, 0.0);
+        assert_eq!((t.index(), t.value()), (Some(1), 60.0), "début de la rampe");
+        t.advance(1.0, 0.0);
+        assert_eq!(t.value(), 50.0, "à mi-rampe");
+        t.advance(1.0, 0.0);
+        assert_eq!((t.index(), t.value()), (Some(2), 10.0));
+        // Ce segment se compte en temps : les secondes seules n'avancent pas.
+        t.advance(5.0, 2.0);
+        assert_eq!(t.value(), 15.0);
+        t.advance(0.0, 2.5);
+        assert_eq!(t.index(), Some(0), "en boucle");
+    }
+
+    #[test]
+    fn the_rest_of_a_step_goes_to_the_next_segment() {
+        let mut t = timeline("60@1s 70@1s 80@1s");
+        t.advance(2.5, 0.0);
+        assert_eq!(t.value(), 80.0);
+        t.looping = false;
+        t.advance(10.0, 0.0);
+        assert_eq!(t.value(), 80.0, "fini, il garde la dernière valeur");
+    }
+
+    #[test]
+    fn a_first_ramp_starts_from_the_start_value() {
+        let mut t = timeline(">200@2s");
+        t.advance(1.0, 0.0);
+        assert_eq!(t.value(), 150.0);
+    }
+}

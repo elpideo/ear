@@ -8,6 +8,7 @@ mod error;
 mod factory;
 mod group;
 mod module;
+mod program;
 mod script;
 
 use std::collections::BTreeMap;
@@ -23,6 +24,7 @@ pub use module::{
     SEQUENCER_CHORDS, SEQUENCER_FIRST_STEP_PARAM, SEQUENCER_RATES, SEQUENCER_STEPS, Scale,
     SignalKind, TEMPO_RANGE, WAVEFORMS, WAVETABLES,
 };
+pub use program::{BEATS_PER_BAR, ProgramError, Segment, Unit, parse_program, write_program};
 pub use script::{ScriptError, from_script, to_script};
 
 /// Version courante du format de patch sérialisé.
@@ -38,8 +40,9 @@ pub use script::{ScriptError, from_script, to_script};
 ///   repliés.
 /// - 7 : prises de réglage, sorties coupées, connecteurs de groupe à la
 ///   place des modules « Entrées » et « Sorties ».
-/// - 8 : programme de tempo.
-pub const FORMAT_VERSION: u32 = 8;
+/// - 8 : programme de tempo, en segments.
+/// - 9 : programme écrit en texte, à la manière de Strudel.
+pub const FORMAT_VERSION: u32 = 9;
 
 /// Identifiant stable d'un nœud : jamais réutilisé au sein d'un patch.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -62,10 +65,15 @@ pub struct Node {
     /// Notes d'un piano roll, triées par début.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     notes: Vec<ClipNote>,
-    /// Programme d'un module « Tempo » : segments joués l'un après l'autre
-    /// depuis le début de la lecture.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    program: Vec<TempoStep>,
+    /// Programme d'un module « Tempo », écrit dans le langage de
+    /// [`parse_program`]. En version 8, une liste de segments, relue comme
+    /// texte.
+    #[serde(
+        default,
+        skip_serializing_if = "String::is_empty",
+        deserialize_with = "program::deserialize"
+    )]
+    program: String,
     /// Nom donné à un sous-patch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
@@ -99,31 +107,6 @@ pub struct ClipNote {
     pub note: u8,
 }
 
-/// Segment du programme d'un module « Tempo ». Pendant `seconds` secondes,
-/// le tempo vaut `bpm` ; avec `ramp`, il y arrive progressivement depuis
-/// celui du segment précédent (le réglage du module pour le premier) au lieu
-/// d'y sauter d'un coup.
-#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct TempoStep {
-    pub seconds: f32,
-    pub bpm: f32,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub ramp: bool,
-}
-
-impl TempoStep {
-    /// Durée maximale d'un segment, en secondes.
-    pub const MAX_SECONDS: f32 = 3600.0;
-
-    fn is_valid(&self) -> bool {
-        let (min, max) = TEMPO_RANGE;
-        self.seconds.is_finite()
-            && self.seconds > 0.0
-            && self.seconds <= Self::MAX_SECONDS
-            && (min..=max).contains(&self.bpm)
-    }
-}
-
 impl MacroTarget {
     /// Module du patch principal dont dépend la cible : elle-même, ou le
     /// premier sous-patch qui la contient.
@@ -151,7 +134,7 @@ impl Node {
             params: BTreeMap::new(),
             sample: None,
             notes: Vec::new(),
-            program: Vec::new(),
+            program: String::new(),
             label: None,
             inner: (kind == ModuleKind::SubPatch).then(|| Box::new(Patch::new())),
             device: None,
@@ -187,9 +170,18 @@ impl Node {
         &self.notes
     }
 
-    /// Programme d'un module « Tempo » ; vide pour les autres modules.
-    pub fn program(&self) -> &[TempoStep] {
+    /// Texte du programme d'un module « Tempo » ; vide pour les autres.
+    pub fn program(&self) -> &str {
         &self.program
+    }
+
+    /// Segments du programme ; aucun sans programme. Le texte est vérifié
+    /// quand il est donné : il se relit toujours.
+    pub fn segments(&self) -> Vec<Segment> {
+        match self.kind.program_range() {
+            Some(range) => parse_program(&self.program, range).unwrap_or_default(),
+            None => Vec::new(),
+        }
     }
 
     /// Indique si la sortie `port` est coupée.
@@ -632,12 +624,11 @@ impl Patch {
         Ok(())
     }
 
-    /// Remplace le programme d'un module « Tempo » (vide : pas de programme).
-    pub fn set_program(&mut self, id: NodeId, program: Vec<TempoStep>) -> Result<(), PatchError> {
+    /// Remplace le texte du programme d'un module « Tempo » (vide : pas de
+    /// programme). Un texte illisible est refusé, avec la raison.
+    pub fn set_program(&mut self, id: NodeId, program: String) -> Result<(), PatchError> {
         let node = self.node_mut(id)?;
-        if node.kind != ModuleKind::Tempo || program.iter().any(|s| !s.is_valid()) {
-            return Err(PatchError::InvalidProgram(id));
-        }
+        check_program(node.kind, &program).map_err(|e| PatchError::InvalidProgram(id, e))?;
         node.program = program;
         Ok(())
     }
@@ -908,10 +899,8 @@ impl Patch {
             if !allowed || !sorted || node.notes.iter().any(|n| !n.is_valid()) {
                 return Err(PatchError::InvalidNotes(node.id));
             }
-            let allowed = node.kind == ModuleKind::Tempo || node.program.is_empty();
-            if !allowed || node.program.iter().any(|s| !s.is_valid()) {
-                return Err(PatchError::InvalidProgram(node.id));
-            }
+            check_program(node.kind, &node.program)
+                .map_err(|e| PatchError::InvalidProgram(node.id, e))?;
             for (name, &value) in &node.params {
                 let Some(param) = node.kind.params().iter().find(|p| p.id == name) else {
                     return Err(PatchError::UnknownParam {
@@ -974,3 +963,18 @@ impl Patch {
 
 #[cfg(test)]
 mod tests;
+
+/// Vérifie le programme d'un module : seuls les modules qui en ont un
+/// acceptent un texte non vide, et il doit se lire.
+fn check_program(kind: ModuleKind, program: &str) -> Result<(), String> {
+    match kind.program_range() {
+        Some(range) => parse_program(program, range)
+            .map(|_| ())
+            .map_err(|e| e.message),
+        None if program.is_empty() => Ok(()),
+        None => Err(format!(
+            "le module « {} » n'a pas de programme",
+            kind.label()
+        )),
+    }
+}

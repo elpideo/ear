@@ -40,7 +40,8 @@ pub enum PatchError {
     EmptySelection,
     /// Notes de piano roll invalides, ou posées sur un autre module.
     InvalidNotes(NodeId),
-    InvalidProgram(NodeId),
+    /// Programme illisible : nœud et raison.
+    InvalidProgram(NodeId, String),
     /// Numéro de macro hors limites, ou macros incohérentes.
     UnknownMacro(usize),
     /// Le câblage forme une boucle sans retard.
@@ -81,8 +82,8 @@ impl fmt::Display for PatchError {
             Self::InvalidConnector(id) => write!(f, "connecteur de groupe « {id} » invalide"),
             Self::EmptySelection => write!(f, "aucun module sélectionné"),
             Self::InvalidNotes(id) => write!(f, "notes invalides sur le nœud {}", id.0),
-            Self::InvalidProgram(id) => {
-                write!(f, "programme de tempo invalide sur le nœud {}", id.0)
+            Self::InvalidProgram(id, reason) => {
+                write!(f, "programme du nœud {} : {reason}", id.0)
             }
             Self::UnknownMacro(index) => write!(f, "macro {} invalide", index + 1),
             Self::Cycle => write!(f, "le câblage forme une boucle"),

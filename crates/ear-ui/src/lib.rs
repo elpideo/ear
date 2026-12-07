@@ -75,8 +75,8 @@ pub struct PatchEditor {
     pin_menu: Option<viewer::PinMenu>,
     /// Touches que le moteur tient, un bit par note MIDI.
     held_notes: u128,
-    /// Programme de tempo en cours : tempo joué et position, en secondes.
-    program_reading: Option<(f64, f64)>,
+    /// Programme de tempo en cours : tempo joué et segment joué.
+    program_reading: Option<(f64, usize)>,
     /// Position de chaque macro chez l'hôte, si elle est connue.
     macro_values: Option<[f32; MACRO_COUNT]>,
     /// Niveau de chaque sortie du niveau affiché : (module, rang de sortie).
@@ -255,9 +255,9 @@ impl PatchEditor {
         self.held_notes = notes;
     }
 
-    /// Donne le tempo joué et la position dans le programme du module
+    /// Donne le tempo joué et le segment joué du programme du module
     /// « Tempo », pendant la lecture d'un programme (`None` sinon).
-    pub fn set_program_reading(&mut self, reading: Option<(f64, f64)>) {
+    pub fn set_program_reading(&mut self, reading: Option<(f64, usize)>) {
         self.program_reading = reading;
     }
 

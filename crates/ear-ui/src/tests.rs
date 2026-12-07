@@ -1146,16 +1146,36 @@ fn a_click_on_an_audio_output_mutes_it_and_another_brings_it_back() {
 fn drawing_a_tempo_program_changes_nothing_by_itself() {
     let mut patch = Patch::new();
     let tempo = patch.add_node(ModuleKind::Tempo, [0.0, 0.0]);
-    let step = |seconds, bpm, ramp| ear_patch::TempoStep { seconds, bpm, ramp };
     patch
-        .set_program(tempo, vec![step(20.0, 60.0, false), step(5.0, 40.0, true)])
+        .set_program(tempo, "// intro\n60@20s >40@5s".to_owned())
         .unwrap();
     let original = patch.clone();
     let mut editor = editor(&patch);
-    editor.set_program_reading(Some((52.0, 22.0)));
+    editor.set_program_reading(Some((52.0, 1)));
     let ctx = egui::Context::default();
     for _ in 0..3 {
         assert_eq!(frame(&ctx, &mut editor, &mut patch), []);
     }
     assert_eq!(patch, original);
+}
+
+#[test]
+fn a_program_is_laid_out_with_its_comment_lit_segment_and_error() {
+    let ctx = egui::Context::default();
+    let _ = ctx.run(egui::RawInput::default(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            let text = "60@1s // ok\n500";
+            let job = crate::viewer::program_job(ui, text, Some(0..5), Some(12..15), 1.0);
+            let pieces: Vec<&str> = job
+                .sections
+                .iter()
+                .map(|s| &text[s.byte_range.clone()])
+                .collect();
+            assert_eq!(pieces, ["60@1s", " ", "// ok\n", "500"]);
+            let lit = &job.sections[0].format;
+            assert_eq!(lit.background, ui.visuals().selection.bg_fill);
+            assert_eq!(job.sections[2].format.color, ui.visuals().weak_text_color());
+            assert!(job.sections[3].format.underline.width > 0.0);
+        });
+    });
 }

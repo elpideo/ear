@@ -686,25 +686,38 @@ fn a_tempo_program_is_checked_and_saved() {
     let mut patch = Patch::new();
     let tempo = patch.add_node(ModuleKind::Tempo, [0.0, 0.0]);
     let osc = patch.add_node(ModuleKind::Oscillator, [0.0, 0.0]);
-    let step = |seconds, bpm, ramp| TempoStep { seconds, bpm, ramp };
-    let program = vec![
-        step(20.0, 60.0, false),
-        step(10.0, 120.0, false),
-        step(5.0, 40.0, true),
-    ];
+    let program = "60@20s 120@10s >40@5s".to_owned();
     patch.set_program(tempo, program.clone()).unwrap();
     // Un tempo hors plage, une durée nulle ou un autre module : refusés.
-    for bad in [step(1.0, 500.0, false), step(0.0, 60.0, false)] {
-        assert_eq!(
-            patch.set_program(tempo, vec![bad]),
-            Err(PatchError::InvalidProgram(tempo))
-        );
+    for bad in ["500@1s", "60@0s"] {
+        assert!(matches!(
+            patch.set_program(tempo, bad.to_owned()),
+            Err(PatchError::InvalidProgram(id, _)) if id == tempo
+        ));
     }
-    assert_eq!(
-        patch.set_program(osc, program.clone()),
-        Err(PatchError::InvalidProgram(osc))
-    );
+    assert!(patch.set_program(osc, program.clone()).is_err());
     let restored = Patch::from_json(&patch.to_json()).unwrap();
-    assert_eq!(restored.node(tempo).unwrap().program(), program.as_slice());
+    assert_eq!(restored.node(tempo).unwrap().program(), program);
+    assert_eq!(restored.node(tempo).unwrap().segments().len(), 3);
     assert_eq!(restored.node(tempo).unwrap().param("loop"), Some(1.0));
+}
+
+#[test]
+fn a_version_8_program_is_read_as_text() {
+    let json = json_with(|value| {
+        value["version"] = 8.into();
+        value["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "id": 99, "kind": "tempo", "position": [0.0, 0.0],
+                "program": [
+                    {"seconds": 20.0, "bpm": 60.0},
+                    {"seconds": 5.0, "bpm": 40.0, "ramp": true}
+                ]
+            }));
+        value["next_id"] = 100.into();
+    });
+    let patch = Patch::from_json(&json).unwrap();
+    assert_eq!(patch.node(NodeId(99)).unwrap().program(), "60@20s >40@5s");
 }

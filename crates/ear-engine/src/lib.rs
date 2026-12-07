@@ -19,6 +19,7 @@ mod meters;
 mod modules;
 mod render;
 mod samples;
+mod timeline;
 
 pub use dsp::MAX_BLOCK;
 pub use engine::{Engine, EngineError, EngineHandle, Transport, engine};

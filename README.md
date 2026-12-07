@@ -52,11 +52,14 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   premier temps de chaque mesure de quatre, pendant la lecture. Seul le
   premier module « Tempo » du patch principal règle le tempo ; dans un hôte,
   la position de lecture reste celle de l'hôte.
-- Son programme enchaîne des segments dès la lecture : chacun a une durée en
-  secondes, un tempo, et y saute d'un coup ou y mène par une rampe. À la fin,
-  il recommence ou garde son dernier tempo (réglage « Boucle »). Pendant la
-  lecture, le segment joué est marqué ▶ et la barre du haut montre le tempo
-  joué.
+- Son programme s'écrit en texte, à la manière de la mini-notation de
+  Strudel : `60@20s 120@10s >40@5s` joue 20 s à 60 bpm, 10 s à 120, puis
+  descend vers 40 en 5 s. Une durée se donne en secondes (`s`), en temps
+  (`t`) ou en mesures (`m`), une mesure par défaut ; `90..140@2m` monte de
+  90 à 140, `[60@4t 120@4t]!8` répète un groupe, `//` commente. Ctrl+Entrée
+  (⌘+Entrée) applique le texte ; pendant la lecture, le segment joué
+  s'allume et la barre du haut montre le tempo joué. À la fin, le programme
+  recommence ou garde son dernier tempo (réglage « Boucle »).
 - Clic droit sur un potentiomètre : le confier à l'une des huit macros, que
   l'hôte peut automatiser. Cela vaut aussi à l'intérieur d'un sous-patch.
 - Le module « Piano roll » joue en boucle une mélodie dessinée sur sa
@@ -140,9 +143,8 @@ macro 1 = filtre.cutoff
 - Un groupe s'écrit `nom = sub_patch "Titre" { … }`. À l'intérieur,
   `expose in1 = module.port` montre une prise sur le groupe sous le nom
   `in1` ; dehors, on la câble comme `nom.in1`.
-- Le programme d'un module « Tempo » s'écrit
-  `tempo(program=[20:60, 10:120, 5:40:ramp])` : durée en secondes, tempo,
-  et `:ramp` pour y arriver progressivement.
+- Le programme d'un module « Tempo » s'écrit entre guillemets :
+  `tempo(program="60@20s 120@10s >40@5s")` ; `\n` y passe à la ligne.
 - Une macro s'écrit `macro 1 = module.réglage`, toujours au niveau principal ;
   pour un module rangé dans un sous-patch, `macro 1 = groupe.module.réglage`.
 - Les erreurs sont signalées avec leur numéro de ligne, et un script fautif

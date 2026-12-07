@@ -157,8 +157,9 @@ autonome »).
   d'un lancement à l'autre
 - [x] Module « Tempo » : tempo du patch, modulable, repris par la barre du
   haut ; sorties « Temps » et « Mesure »
-- [x] Programme de tempo : segments (durée, tempo, saut ou rampe) joués dès
-  la lecture, en boucle ou non
+- [x] Programme de tempo, écrit en texte à la manière de Strudel (valeurs,
+  durées en secondes, temps ou mesures, rampes, groupes répétés), joué dès
+  la lecture, en boucle ou non ; segment joué allumé dans le texte
 - [ ] Horloges multiples : plusieurs modules « Tempo », une prise
   « Horloge » sur le séquenceur et le piano roll
 - [ ] Module « Courbe » : points et rampes pour piloter n'importe quel

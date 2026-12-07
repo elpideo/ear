@@ -57,8 +57,8 @@ pub fn read_meters(handle: &EngineHandle, patch: &Patch, editor: &mut PatchEdito
     let meters = handle.meters();
     editor.set_held_notes(meters.notes());
     let reading = meters
-        .program_position()
-        .map(|position| (meters.tempo(), position));
+        .program_segment()
+        .map(|segment| (meters.tempo(), segment));
     editor.set_program_reading(reading);
     let mut levels = HashMap::new();
     let mut scopes = HashMap::new();

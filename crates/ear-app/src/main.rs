@@ -330,13 +330,11 @@ impl EarApp {
             let reading = {
                 let handle = self.handle.lock();
                 let meters = handle.meters();
-                meters
-                    .program_position()
-                    .map(|position| (meters.tempo(), position))
+                meters.program_segment().map(|_| meters.tempo())
             };
-            if let Some((tempo, position)) = reading {
+            if let Some(tempo) = reading {
                 ui.label(format!("▶ {tempo:.0} bpm"))
-                    .on_hover_text(format!("Programme de tempo : {position:.1} s."));
+                    .on_hover_text("Tempo joué par le programme du module « Tempo ».");
             }
             if changed {
                 let _ = self.handle.lock().set_playback(self.playing, self.tempo);
