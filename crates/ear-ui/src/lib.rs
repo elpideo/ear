@@ -18,7 +18,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
-use ear_patch::{MACRO_COUNT, ModuleKind, NodeId, Patch};
+use ear_patch::{MACRO_COUNT, ModuleKind, NodeId, Patch, PortRef};
 use egui::{Key, KeyboardShortcut, Modifiers, Ui};
 use egui_snarl::Snarl;
 use egui_snarl::ui::{PinPlacement, SnarlStyle};
@@ -71,6 +71,8 @@ pub struct PatchEditor {
     pressed: Option<(NodeId, u8)>,
     /// Place des prises de réglage dans les modules.
     jacks: viewer::Jacks,
+    /// Menu ouvert d'un clic droit sur une prise.
+    pin_menu: Option<viewer::PinMenu>,
     /// Touches que le moteur tient, un bit par note MIDI.
     held_notes: u128,
     /// Position de chaque macro chez l'hôte, si elle est connue.
@@ -185,6 +187,13 @@ struct ScriptWindow {
     error: Option<String>,
 }
 
+/// Choix fait dans le menu d'une prise.
+#[derive(Copy, Clone, Debug, PartialEq)]
+enum PinAction {
+    Unplug,
+    Expose,
+}
+
 /// Taille des broches, avant mise à l'échelle.
 const PIN_SIZE: f32 = 14.0;
 /// Identifiant de la vue egui-snarl, pour retrouver sa sélection.
@@ -215,6 +224,7 @@ impl PatchEditor {
             status: None,
             pressed: None,
             jacks: viewer::Jacks::default(),
+            pin_menu: None,
             held_notes: 0,
             macro_values: None,
         }
@@ -541,7 +551,11 @@ impl PatchEditor {
         };
         match current.group(ids) {
             Ok(_) => {
-                self.status = Some("Modules regroupés dans un sous-patch.".to_owned());
+                self.status = Some(
+                    "Modules regroupés : les câbles qui en sortaient passent par les \
+                     connecteurs du groupe."
+                        .to_owned(),
+                );
                 self.rebuild(patch);
                 vec![Change::Structure]
             }
@@ -550,6 +564,121 @@ impl PatchEditor {
                 Vec::new()
             }
         }
+    }
+
+    /// Menu ouvert d'un clic droit sur une prise : la débrancher, et, dans
+    /// un groupe, la montrer sur le groupe ou cesser de la montrer.
+    fn pin_menu(&mut self, ui: &Ui, patch: &mut Patch) -> Vec<Change> {
+        let Some(menu) = self.pin_menu.as_mut() else {
+            return Vec::new();
+        };
+        let pos = *menu
+            .pos
+            .get_or_insert_with(|| ui.input(|i| i.pointer.interact_pos()).unwrap_or_default());
+        let fresh = std::mem::take(&mut menu.fresh);
+        let (port, input) = (menu.port.clone(), menu.input);
+        let inside = !self.path.is_empty();
+        let exposed = patch
+            .subpatch(&self.path)
+            .is_some_and(|level| level.connector_of(&port, input).is_some());
+        let mut action = None;
+        let area = egui::Area::new(egui::Id::new("ear-pin-menu"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos)
+            .show(ui.ctx(), |ui| {
+                egui::Frame::menu(ui.style()).show(ui, |ui| {
+                    ui.set_min_width(170.0);
+                    if ui.button("Débrancher").clicked() {
+                        action = Some(PinAction::Unplug);
+                    }
+                    if inside {
+                        let (label, hint) = if exposed {
+                            (
+                                "Retirer le connecteur groupe",
+                                "La prise n'est plus montrée sur le groupe ; les câbles \
+                                 qui y étaient branchés dehors sont retirés.",
+                            )
+                        } else {
+                            (
+                                "Connecteur groupe",
+                                "Montrer cette prise sur le groupe : on pourra la câbler \
+                                 depuis l'extérieur.",
+                            )
+                        };
+                        if ui.button(label).on_hover_text(hint).clicked() {
+                            action = Some(PinAction::Expose);
+                        }
+                    }
+                });
+            });
+        let outside = ui.input(|i| {
+            let pressed = i.pointer.primary_clicked() || i.pointer.secondary_clicked();
+            let away = i
+                .pointer
+                .interact_pos()
+                .is_some_and(|p| !area.response.rect.contains(p));
+            (pressed && away) || i.key_pressed(Key::Escape)
+        });
+        if action.is_some() || (outside && !fresh) {
+            self.pin_menu = None;
+        }
+        match action {
+            Some(PinAction::Unplug) => self.unplug_pin(&port, input, patch),
+            Some(PinAction::Expose) => self.toggle_connector(&port, input, patch),
+            None => Vec::new(),
+        }
+    }
+
+    /// Retire tous les câbles branchés sur une prise du niveau affiché.
+    fn unplug_pin(&mut self, port: &PortRef, input: bool, patch: &mut Patch) -> Vec<Change> {
+        let Some(level) = patch.subpatch_mut(&self.path) else {
+            return Vec::new();
+        };
+        let plugged: Vec<ear_patch::Cable> = level
+            .cables()
+            .iter()
+            .filter(|c| {
+                if input {
+                    &c.to == port
+                } else {
+                    &c.from == port
+                }
+            })
+            .cloned()
+            .collect();
+        for cable in &plugged {
+            level.disconnect(&cable.from, &cable.to);
+        }
+        if plugged.is_empty() {
+            return Vec::new();
+        }
+        self.rebuild(patch);
+        vec![Change::Structure]
+    }
+
+    /// Montre une prise du groupe affiché sur ce groupe, ou cesse de la
+    /// montrer.
+    fn toggle_connector(&mut self, port: &PortRef, input: bool, patch: &mut Patch) -> Vec<Change> {
+        let Some(level) = patch.subpatch_mut(&self.path) else {
+            return Vec::new();
+        };
+        if level.unexpose(port, input) {
+            self.status = Some("Connecteur retiré du groupe.".to_owned());
+        } else {
+            match level.expose(port.clone(), input) {
+                Ok(id) => {
+                    self.status = Some(format!(
+                        "Connecteur « {id} » ajouté : la prise est câblable depuis l'extérieur \
+                         du groupe."
+                    ));
+                }
+                Err(error) => {
+                    self.status = Some(format!("Connecteur impossible : {error}."));
+                    return Vec::new();
+                }
+            }
+        }
+        vec![Change::Structure]
     }
 
     /// Remplace le patch par celui que décrit `source` ; l'opération est
@@ -735,8 +864,8 @@ impl PatchEditor {
                     egui::Button::new("Grouper la sélection"),
                 )
                 .on_hover_text(
-                    "Regroupe les modules sélectionnés dans un groupe (Ctrl+G).\n\
-                     Maj + glisser sur le fond pour sélectionner plusieurs modules.",
+                    "Regroupe les modules sélectionnés dans un groupe (⌘G, ou clic droit sur un module).\n\
+                     Maj + clic, ou Maj + glisser sur le fond, pour sélectionner plusieurs modules.",
                 );
             if group.clicked() {
                 changes.extend(self.group(selected, patch));
@@ -953,6 +1082,8 @@ impl PatchEditor {
                 recorder_requests: &mut self.recorder_requests,
                 pick_folder: &mut pick_folder,
                 jacks: &mut self.jacks,
+                selected: &selected,
+                pin_menu: &mut self.pin_menu,
             };
             let style = SnarlStyle {
                 collapsible: Some(false),
@@ -1001,7 +1132,9 @@ impl PatchEditor {
                 node,
             });
         }
+        changes.extend(self.pin_menu(ui, patch));
         match group_action {
+            Some(viewer::GroupAction::Group(ids)) => changes.extend(self.group(&ids, patch)),
             Some(viewer::GroupAction::Ungroup(id)) => changes.extend(self.ungroup(id, patch)),
             Some(viewer::GroupAction::Export(id)) => {
                 let inner = patch
@@ -1017,8 +1150,13 @@ impl PatchEditor {
         changes.extend(self.receive_dialog(patch));
         // Un module supprimé ou regroupé dans un sous-patch emporte ses
         // macros : le patch principal, qui les porte, ne l'a pas vu passer.
+        // De même, une prise intérieure disparue emporte son connecteur et
+        // les câbles branchés dessus, dehors.
         if changes.contains(&Change::Structure) {
             patch.prune_macros();
+            if patch.prune_connectors() {
+                self.rebuild(patch);
+            }
         }
         if let Some(id) = open {
             self.open_subpatch(id, patch);

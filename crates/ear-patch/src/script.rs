@@ -266,6 +266,12 @@ impl Parser {
                 Some(Token::Word(_)) if self.peek_at(1) == Some(&Token::Symbol('=')) => {
                     placed |= self.declaration(&mut patch, &mut names)?;
                 }
+                Some(Token::Word(word)) if word == "expose" && self.is_exposure() => {
+                    if root {
+                        return error(self.line(), "les connecteurs se déclarent dans un groupe");
+                    }
+                    self.exposure(&mut patch, &names)?;
+                }
                 Some(Token::Word(_)) => self.cable(&mut patch, &names)?,
                 _ => return self.unexpected("un nom de module"),
             }
@@ -276,6 +282,37 @@ impl Parser {
             patch.auto_layout();
         }
         Ok((patch, names))
+    }
+
+    /// `expose in1 = …`, et non un câble partant d'un module nommé
+    /// « expose ».
+    fn is_exposure(&self) -> bool {
+        matches!(self.peek_at(1), Some(Token::Word(_)))
+            && self.peek_at(2) == Some(&Token::Symbol('='))
+    }
+
+    /// `expose in1 = module.port` : montre une prise du module sur le
+    /// groupe, sous le nom `in1`. C'est une entrée si le module a une entrée
+    /// de ce nom, une sortie sinon.
+    fn exposure(&mut self, patch: &mut Patch, names: &Names) -> Result<()> {
+        let line = self.line();
+        self.position += 1;
+        let id = self.word("un nom de connecteur")?;
+        self.symbol('=')?;
+        let (node, port, _) = self.endpoint(names)?;
+        let Some(port) = port else {
+            return error(line, "un connecteur montre une prise : « module.port »");
+        };
+        let input = patch
+            .node(node)
+            .is_some_and(|n| n.input_index(&port).is_some());
+        patch
+            .add_connector(crate::Connector {
+                id,
+                port: PortRef::new(node, &port),
+                input,
+            })
+            .or_else(|e| error(line, e.to_string()))
     }
 
     fn is_macro(&self) -> bool {
@@ -518,28 +555,35 @@ impl Parser {
         self.position += 1;
         let (to, to_port, _) = self.endpoint(names)?;
 
-        let only = |ports: &'static [crate::Port], side: &str| match ports {
-            [port] => Ok(port.id.to_owned()),
-            [left, right] if right.id == "right" => Ok(left.id.to_owned()),
-            _ => error(
-                line,
-                format!(
-                    "précisez {side} ({})",
-                    ports.iter().map(|p| p.id).collect::<Vec<_>>().join(", ")
-                ),
-            ),
+        let only = |ports: Vec<String>, side: &str| match ports.as_slice() {
+            [port] => Ok(port.clone()),
+            [left, right] if right == "right" => Ok(left.clone()),
+            _ => error(line, format!("précisez {side} ({})", ports.join(", "))),
         };
-        let kind_of = |id: NodeId| patch.node(id).map(|n| n.kind);
-        let (Some(from_kind), Some(to_kind)) = (kind_of(from), kind_of(to)) else {
+        let (Some(from_node), Some(to_node)) = (patch.node(from), patch.node(to)) else {
             return error(line, "module inconnu");
         };
         let from_port = match from_port {
             Some(port) => port,
-            None => only(from_kind.outputs(), "la sortie")?,
+            None => only(
+                (0..from_node.output_count())
+                    .filter_map(|i| from_node.output(i))
+                    .map(|p| p.id)
+                    .collect(),
+                "la sortie",
+            )?,
         };
         let to_port = match to_port {
             Some(port) => port,
-            None => only(to_kind.inputs(), "l'entrée")?,
+            None => {
+                // Les prises de réglage ne sont jamais implicites.
+                let ports = (0..to_node.input_count())
+                    .filter_map(|i| to_node.input(i))
+                    .map(|p| p.id)
+                    .filter(|id| !id.starts_with(PARAM_PORT_PREFIX))
+                    .collect();
+                only(ports, "l'entrée")?
+            }
         };
         patch
             .connect(PortRef::new(from, &from_port), PortRef::new(to, &to_port))
@@ -688,6 +732,14 @@ fn write_level(patch: &Patch, indent: usize, out: &mut String) {
             cable.from.port,
             name(cable.to.node),
             script_port(&cable.to.port)
+        ));
+    }
+    for connector in patch.connectors() {
+        out.push_str(&format!(
+            "{pad}expose {} = {}.{}\n",
+            connector.id,
+            name(connector.port.node),
+            script_port(&connector.port.port)
         ));
     }
     let macros: Vec<String> = patch
@@ -858,7 +910,9 @@ mod tests {
             .find(|n| n.kind == ModuleKind::SubPatch)
             .unwrap();
         assert_eq!(sub.label.as_deref(), Some("Voix \"A\""));
-        assert_eq!(sub.inner().unwrap().nodes().len(), 4);
+        assert_eq!(sub.inner().unwrap().nodes().len(), 2);
+        assert_eq!(sub.inner().unwrap().connectors().len(), 2);
+        assert!(script.contains("expose in1 = "), "{script}");
         let sampler = read
             .nodes()
             .iter()

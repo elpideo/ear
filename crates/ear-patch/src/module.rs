@@ -201,9 +201,11 @@ pub enum ModuleKind {
     PianoRoll,
     /// Module qui contient un patch.
     SubPatch,
-    /// Dans un sous-patch : ce qui arrive sur les entrées du module.
+    /// Ancien module « Entrées » d'un groupe : remplacé, à la lecture, par
+    /// des connecteurs.
     SubInput,
-    /// Dans un sous-patch : ce qui part vers les sorties du module.
+    /// Ancien module « Sorties » d'un groupe : remplacé, à la lecture, par
+    /// des connecteurs.
     SubOutput,
     /// Affiche la forme du signal qui lui arrive.
     Scope,
@@ -446,17 +448,15 @@ const PIANO_ROLL_PARAMS: &[Param] = &[
     Param::choice("voices", "Voix", &["1", "2", "4", "6", "8"], 2).structural(),
 ];
 
-/// Nombre d'entrées et de sorties d'un sous-patch.
-pub const BOUNDARY_PORTS: usize = 4;
-/// Entrées d'un sous-patch. Le type du signal n'est pas connu à la
-/// frontière : ces entrées de contrôle acceptent aussi l'audio.
+/// Ports des modules « Entrées » et « Sorties » des anciens groupes, avant
+/// les connecteurs : ils ne servent plus qu'à relire les anciens fichiers,
+/// où ces modules sont aussitôt remplacés par des connecteurs.
 const BOUNDARY_INPUTS: &[Port] = &[
     port("in1", "Entrée 1", Control),
     port("in2", "Entrée 2", Control),
     port("in3", "Entrée 3", Control),
     port("in4", "Entrée 4", Control),
 ];
-/// Sorties d'un sous-patch : de type audio, elles peuvent tout alimenter.
 const BOUNDARY_OUTPUTS: &[Port] = &[
     port("out1", "Sortie 1", Audio),
     port("out2", "Sortie 2", Audio),
@@ -639,8 +639,9 @@ impl ModuleKind {
             | ModuleKind::Sequencer
             | ModuleKind::PianoRoll
             | ModuleKind::Tempo
+            | ModuleKind::SubPatch
             | ModuleKind::SubInput => &[],
-            ModuleKind::SubPatch | ModuleKind::SubOutput => BOUNDARY_INPUTS,
+            ModuleKind::SubOutput => BOUNDARY_INPUTS,
             ModuleKind::Scope => SCOPE_INPUTS,
             ModuleKind::Sampler => SAMPLER_INPUTS,
             ModuleKind::Delay
@@ -682,8 +683,9 @@ impl ModuleKind {
             ModuleKind::Output
             | ModuleKind::SubOutput
             | ModuleKind::Scope
-            | ModuleKind::Recorder => &[],
-            ModuleKind::SubPatch | ModuleKind::SubInput => BOUNDARY_OUTPUTS,
+            | ModuleKind::Recorder
+            | ModuleKind::SubPatch => &[],
+            ModuleKind::SubInput => BOUNDARY_OUTPUTS,
         }
     }
 
@@ -717,7 +719,8 @@ impl ModuleKind {
         }
     }
 
-    /// Modules qui n'ont de sens qu'à l'intérieur d'un sous-patch.
+    /// Modules « Entrées » et « Sorties » des anciens groupes, remplacés par
+    /// des connecteurs à la lecture.
     pub fn is_boundary(self) -> bool {
         matches!(self, ModuleKind::SubInput | ModuleKind::SubOutput)
     }

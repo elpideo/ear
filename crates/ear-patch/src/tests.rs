@@ -584,6 +584,8 @@ fn macros_follow_what_happens_to_their_subpatch() {
         .unwrap();
     assert!(patch.prune_macros());
     assert_eq!(patch.macros()[0], None);
+    // Les câbles du groupe branchés sur ses prises partent aussi.
+    assert!(patch.prune_connectors());
     assert!(Patch::from_json(&patch.to_json()).is_ok());
 
     // Le sous-patch entier est supprimé : ses macros partent avec lui.

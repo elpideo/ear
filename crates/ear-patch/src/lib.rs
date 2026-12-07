@@ -3,6 +3,7 @@
 //! Le patch sérialisé est la seule source de vérité du projet : le moteur
 //! audio ne connaît que lui, l'interface ne fait que le lire et le modifier.
 
+mod connector;
 mod error;
 mod factory;
 mod group;
@@ -13,11 +14,12 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+pub use connector::{Connector, PortInfo};
 pub use error::PatchError;
 pub use factory::factory_presets;
 pub use module::{
-    BOUNDARY_PORTS, KEYBOARD_OCTAVE_CENTER, KEYBOARD_OCTAVES, KEYBOARD_VOICES, MATH_OPERATIONS,
-    MAX_VOICES, ModuleKind, PARAM_PORT_PREFIX, PIANO_ROLL_BARS, Param, Port, SCOPE_DECIMATIONS,
+    KEYBOARD_OCTAVE_CENTER, KEYBOARD_OCTAVES, KEYBOARD_VOICES, MATH_OPERATIONS, MAX_VOICES,
+    ModuleKind, PARAM_PORT_PREFIX, PIANO_ROLL_BARS, Param, Port, SCOPE_DECIMATIONS,
     SEQUENCER_CHORDS, SEQUENCER_FIRST_STEP_PARAM, SEQUENCER_RATES, SEQUENCER_STEPS, Scale,
     SignalKind, TEMPO_RANGE, WAVEFORMS, WAVETABLES,
 };
@@ -34,7 +36,9 @@ pub use script::{ScriptError, from_script, to_script};
 ///   les sous-patchs.
 /// - 6 : enregistreur, périphériques choisis dans les modules, modules
 ///   repliés.
-pub const FORMAT_VERSION: u32 = 6;
+/// - 7 : prises de réglage, sorties coupées, connecteurs de groupe à la
+///   place des modules « Entrées » et « Sorties ».
+pub const FORMAT_VERSION: u32 = 7;
 
 /// Identifiant stable d'un nœud : jamais réutilisé au sein d'un patch.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -75,6 +79,9 @@ pub struct Node {
     /// Réglages masqués dans l'éditeur : seuls le titre et les ports restent.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub collapsed: bool,
+    /// Sorties coupées (identifiants) : elles ne laissent passer aucun son.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub muted: Vec<String>,
 }
 
 /// Note d'un piano roll. Les temps sont en noires depuis le début de la
@@ -119,6 +126,7 @@ impl Node {
             device: None,
             folder: None,
             collapsed: false,
+            muted: Vec::new(),
         };
         node.fill_defaults();
         node
@@ -146,6 +154,11 @@ impl Node {
     /// Notes d'un piano roll, triées par début.
     pub fn notes(&self) -> &[ClipNote] {
         &self.notes
+    }
+
+    /// Indique si la sortie `port` est coupée.
+    pub fn is_muted(&self, port: &str) -> bool {
+        self.muted.iter().any(|muted| muted == port)
     }
 
     /// Valeurs des paramètres, dans l'ordre de [`ModuleKind::params`].
@@ -192,6 +205,9 @@ pub struct Patch {
     cables: Vec<Cable>,
     /// Paramètre piloté par chaque macro ; toujours [`MACRO_COUNT`] cases.
     macros: Vec<Option<MacroTarget>>,
+    /// Prises montrées sur le groupe qui contient ce patch.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    connectors: Vec<Connector>,
 }
 
 /// Nombre de macros : des réglages exposés à l'hôte pour l'automation.
@@ -217,6 +233,8 @@ struct RawPatch {
     cables: Vec<Cable>,
     #[serde(default)]
     macros: Vec<Option<MacroTarget>>,
+    #[serde(default)]
+    connectors: Vec<Connector>,
 }
 
 impl RawPatch {
@@ -285,6 +303,7 @@ impl TryFrom<RawPatch> for Patch {
             nodes: raw.nodes,
             cables: raw.cables,
             macros: raw.macros,
+            connectors: raw.connectors,
         };
         if patch.macros.len() < MACRO_COUNT {
             patch.macros.resize(MACRO_COUNT, None);
@@ -292,6 +311,7 @@ impl TryFrom<RawPatch> for Patch {
         for node in &mut patch.nodes {
             node.fill_defaults();
         }
+        patch.lift_groups();
         patch.validate()?;
         Ok(patch)
     }
@@ -312,7 +332,37 @@ impl Patch {
             nodes: Vec::new(),
             cables: Vec::new(),
             macros: vec![None; MACRO_COUNT],
+            connectors: Vec::new(),
         }
+    }
+
+    /// Avant les connecteurs, un groupe recevait et rendait ses signaux par
+    /// des modules « Entrées » et « Sorties ». Ils laissent place à des
+    /// connecteurs, et les câbles du groupe sont rebranchés sur eux.
+    fn lift_groups(&mut self) {
+        let mut lifted = Vec::new();
+        for node in &mut self.nodes {
+            let Some(inner) = node.inner.as_deref_mut() else {
+                continue;
+            };
+            if inner.nodes.iter().any(|n| n.kind.is_boundary()) {
+                inner.lift_boundaries().rewire(node.id, &mut self.cables);
+                lifted.push(node.id);
+            }
+        }
+        if lifted.is_empty() {
+            return;
+        }
+        // Une ancienne sortie de groupe pouvait tout alimenter ; un
+        // connecteur a le type de sa prise, et certains câbles ne passent
+        // plus.
+        let touches =
+            |cable: &Cable| lifted.contains(&cable.from.node) || lifted.contains(&cable.to.node);
+        let cables = std::mem::take(&mut self.cables);
+        self.cables = cables
+            .into_iter()
+            .filter(|cable| !touches(cable) || self.check_cable(cable).is_ok())
+            .collect();
     }
 
     /// Patch de départ : oscillateur → filtre → VCA → sortie, le VCA étant
@@ -386,6 +436,7 @@ impl Patch {
             .ok_or(PatchError::UnknownNode(id))?;
         self.nodes.remove(index);
         self.cables.retain(|c| c.from.node != id && c.to.node != id);
+        self.connectors.retain(|c| c.port.node != id);
         // Les macros du module, ou de ce que contenait un sous-patch.
         for target in &mut self.macros {
             if target.as_ref().is_some_and(|t| t.outermost() == id) {
@@ -554,25 +605,23 @@ impl Patch {
             .node(cable.to.node)
             .ok_or(PatchError::UnknownNode(cable.to.node))?;
         let output = from
-            .kind
             .output_index(&cable.from.port)
-            .map(|i| from.kind.outputs()[i])
+            .and_then(|i| from.output_kind(i))
             .ok_or_else(|| PatchError::UnknownOutput {
                 node: from.id,
                 port: cable.from.port.clone(),
             })?;
         let input = to
-            .kind
             .input_index(&cable.to.port)
-            .and_then(|i| to.kind.input_port(i))
+            .and_then(|i| to.input_kind(i))
             .ok_or_else(|| PatchError::UnknownInput {
                 node: to.id,
                 port: cable.to.port.clone(),
             })?;
-        if !output.kind.can_feed(input.kind) {
+        if !output.can_feed(input) {
             return Err(PatchError::IncompatiblePorts {
-                from: output.kind,
-                to: input.kind,
+                from: output,
+                to: input,
             });
         }
         Ok(())
@@ -728,13 +777,15 @@ impl Patch {
         }
     }
 
-    /// Ajoute un sous-patch contenant `inner`.
+    /// Ajoute un sous-patch contenant `inner`. Les modules « Entrées » et
+    /// « Sorties » d'un ancien groupe y deviennent des connecteurs.
     pub fn add_subpatch(
         &mut self,
-        inner: Patch,
+        mut inner: Patch,
         label: Option<String>,
         position: [f32; 2],
     ) -> NodeId {
+        inner.lift_boundaries();
         let id = self.add_node(ModuleKind::SubPatch, position);
         if let Ok(node) = self.node_mut(id) {
             node.inner = Some(Box::new(inner));
@@ -764,6 +815,22 @@ impl Patch {
     /// Masque (`true`) ou affiche les réglages d'un module dans l'éditeur.
     pub fn set_collapsed(&mut self, id: NodeId, collapsed: bool) -> Result<(), PatchError> {
         self.node_mut(id)?.collapsed = collapsed;
+        Ok(())
+    }
+
+    /// Coupe ou rétablit le son de la sortie `port` du module `id`.
+    pub fn set_muted(&mut self, id: NodeId, port: &str, muted: bool) -> Result<(), PatchError> {
+        let node = self.node_mut(id)?;
+        if node.output_index(port).is_none() {
+            return Err(PatchError::UnknownOutput {
+                node: id,
+                port: port.to_owned(),
+            });
+        }
+        node.muted.retain(|p| p != port);
+        if muted {
+            node.muted.push(port.to_owned());
+        }
         Ok(())
     }
 
@@ -811,6 +878,7 @@ impl Patch {
                 }
             }
         }
+        self.check_connectors()?;
         for (index, cable) in self.cables.iter().enumerate() {
             self.check_cable(cable)?;
             if self.cables[..index].contains(cable) {

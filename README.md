@@ -65,12 +65,27 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   oscillateur, et « Indice FM » dose l'effet.
 - Le bouton « Parcourir… » de l'échantillonneur ouvre le sélecteur de
   fichiers ; le chemin peut aussi être saisi à la main.
-- Groupes, à la manière de Blender : « Grouper la sélection » (Ctrl+G) range
-  les modules sélectionnés (Maj + glisser sur le fond) dans un groupe. Tab
-  entre dans le groupe sélectionné et en ressort ; « Dégrouper » remet ses
-  modules à plat. « Exporter… » l'écrit dans un fichier, que « Importer un
-  groupe… » insère ailleurs ; « Ajouter à mes modules » le propose dans le
-  menu d'ajout. Un groupe peut en contenir d'autres.
+- Groupes, à la manière de Blender : sélectionnez des modules (Maj + clic,
+  ou Maj + glisser sur le fond), puis clic droit sur l'un d'eux, « Grouper »
+  (ou ⌘G). Chaque prise qu'un câble reliait à l'extérieur devient un
+  connecteur du groupe, et le câble y passe : à gauche les entrées audio, à
+  droite les sorties, en bas les entrées de contrôle. La bulle d'un
+  connecteur donne le module et la prise qu'il montre. Tab entre dans le
+  groupe sélectionné et en ressort ; à l'intérieur, une prise montrée sur le
+  groupe porte un T, et clic droit sur une prise, « Connecteur groupe », en
+  montre une autre ou la retire. « Dégrouper » remet ses modules à plat.
+  « Exporter… » l'écrit dans un fichier, que « Importer un groupe… » insère
+  ailleurs ; « Ajouter à mes modules » le propose dans le menu d'ajout. Un
+  groupe peut en contenir d'autres. Les anciens groupes, avec leurs modules
+  « Entrées » et « Sorties », sont convertis à la lecture.
+- Clic droit sur une prise : « Débrancher » retire tous ses câbles.
+- Chaque sortie audio porte un haut-parleur : un clic coupe son son, un
+  autre le rétablit.
+- Le moteur ne calcule que les modules qui mènent quelque part (sortie,
+  enregistreur, oscilloscope, tempo). Une voix silencieuse depuis un
+  instant, sans note tenue, s'endort : sa chaîne n'est plus calculée
+  jusqu'à la note suivante. Une chaîne qui ne retombe jamais au silence
+  (un oscillateur branché sans enveloppe) reste éveillée.
 - Le menu « Fichier » gère le projet, c'est-à-dire le patch écrit dans un
   fichier : « Nouveau projet », « Ouvrir… » (⌘O), « Enregistrer » (⌘S, qui
   réécrit le fichier du projet) et « Enregistrer sous… » (⇧⌘S). Le nom du
@@ -117,8 +132,9 @@ macro 1 = filtre.cutoff
   quand le module n'en a qu'un, ou une paire gauche / droite (c'est alors la
   gauche). La prise d'un réglage s'écrit `cible.param.réglage`, par exemple
   `lfo -> filtre.param.resonance`.
-- Un sous-patch s'écrit `nom = sub_patch "Titre" { … }`, avec `sub_input()`
-  et `sub_output()` pour ses frontières.
+- Un groupe s'écrit `nom = sub_patch "Titre" { … }`. À l'intérieur,
+  `expose in1 = module.port` montre une prise sur le groupe sous le nom
+  `in1` ; dehors, on la câble comme `nom.in1`.
 - Une macro s'écrit `macro 1 = module.réglage`, toujours au niveau principal ;
   pour un module rangé dans un sous-patch, `macro 1 = groupe.module.réglage`.
 - Les erreurs sont signalées avec leur numéro de ligne, et un script fautif

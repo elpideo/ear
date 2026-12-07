@@ -166,8 +166,13 @@ autonome »).
 
 ### Groupes à la manière de Blender
 
-- [x] Tab pour entrer dans le groupe sélectionné ou en sortir, Ctrl+G pour
-  grouper
+- [x] Tab pour entrer dans le groupe sélectionné ou en sortir, ⌘G ou clic
+  droit « Grouper » pour grouper
+- [x] Connecteurs : chaque prise reliée à l'extérieur devient un port du
+  groupe (entrées audio à gauche, sorties à droite, contrôles en bas, bulle
+  « module · prise ») ; dans le groupe, un T marque les prises montrées, et
+  « Connecteur groupe » (clic droit sur une prise) en ajoute ou en retire.
+  Les anciens modules « Entrées » et « Sorties » sont convertis à la lecture
 - [x] Dégrouper, en gardant câbles et macros
 - [x] Exporter un groupe dans un fichier, l'importer dans n'importe quel
   niveau ; les groupes s'imbriquent
@@ -183,6 +188,16 @@ autonome »).
 - [x] Bouton « ? » sur chaque module : rôle, branchement, rôle de chaque
   port et réglage ; aide générale et explication des couleurs des broches
 - [x] Bouton « − / + » pour masquer ou afficher les réglages d'un module
+- [x] Haut-parleur sur chaque sortie audio : un clic coupe son son
+- [x] Clic droit sur une prise : son menu (« Débrancher », « Connecteur
+  groupe »)
+
+### Charge du moteur
+
+- [x] Les modules qui ne mènent à aucune sortie, aucun enregistreur, aucun
+  oscilloscope ni aucun tempo ne sont pas calculés
+- [x] Voix endormies : une voix silencieuse sans note tenue cesse d'être
+  calculée, toute sa chaîne avec elle, jusqu'à la note suivante
 
 État du jalon 5 : tout est couvert par des tests automatiques, sauf ce qui
 demande un écran ou un périphérique : l'application a été lancée sans

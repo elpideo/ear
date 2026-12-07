@@ -174,18 +174,21 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
             "Groupe de modules rangés dans un seul nœud, comme les groupes de nœuds de \
              Blender. « Ouvrir » (ou Tab) pour entrer dedans, « Dégrouper » pour remettre \
              les modules à plat, « Exporter » pour le réutiliser ailleurs.",
-            "Ses entrées et sorties sont celles des modules « Entrées » et « Sorties » qu'il \
-             contient. Un groupe peut contenir d'autres groupes.",
+            "Ses prises sont des connecteurs : des prises de ses modules, montrées sur le \
+             groupe. À gauche les entrées audio, à droite les sorties, en bas les entrées de \
+             contrôle ; la bulle de chacune donne le module et la prise qu'elle montre. En \
+             regroupant des modules, chaque prise reliée à l'extérieur devient un connecteur. \
+             Dans le groupe, une prise montrée porte un T ; clic droit sur une prise, \
+             « Connecteur groupe », pour en montrer une autre ou la retirer. Un groupe peut \
+             contenir d'autres groupes.",
         ),
         ModuleKind::SubInput => (
-            "À l'intérieur d'un groupe : ce qui arrive sur les entrées du groupe, vu de \
-             l'extérieur.",
-            "Branchez ses sorties sur les modules du groupe qui doivent recevoir ces \
-             signaux.",
+            "Ancien module « Entrées » d'un groupe : les connecteurs l'ont remplacé.",
+            "À la lecture d'un ancien fichier, ses câbles deviennent des connecteurs.",
         ),
         ModuleKind::SubOutput => (
-            "À l'intérieur d'un groupe : ce qui repart par les sorties du groupe.",
-            "Branchez sur ses entrées les modules du groupe dont le signal doit sortir.",
+            "Ancien module « Sorties » d'un groupe : les connecteurs l'ont remplacé.",
+            "À la lecture d'un ancien fichier, ses câbles deviennent des connecteurs.",
         ),
     };
     ModuleHelp { summary, wiring }
@@ -236,12 +239,12 @@ pub(crate) fn port_help(kind: ModuleKind, port: &str, input: bool) -> Option<&'s
         (ModuleKind::Envelope | ModuleKind::Lfo, "out", false) => {
             "Signal de modulation, de 0 à 1 pour l'enveloppe, de -1 à 1 pour le LFO."
         }
-        (ModuleKind::SubPatch, _, true) => "Entrée du groupe, reprise par son module « Entrées ».",
-        (ModuleKind::SubPatch, _, false) => {
-            "Sortie du groupe, alimentée par son module « Sorties »."
+        (ModuleKind::SubPatch, _, true) => "Entrée du groupe : une prise d'un module intérieur.",
+        (ModuleKind::SubPatch, _, false) => "Sortie du groupe : une prise d'un module intérieur.",
+        (ModuleKind::SubInput, _, false) => "Ce qui arrivait sur l'entrée de même rang du groupe.",
+        (ModuleKind::SubOutput, _, true) => {
+            "Ce qui repartait par la sortie de même rang du groupe."
         }
-        (ModuleKind::SubInput, _, false) => "Ce qui arrive sur l'entrée de même rang du groupe.",
-        (ModuleKind::SubOutput, _, true) => "Ce qui repart par la sortie de même rang du groupe.",
         (_, "in" | "in1" | "in2" | "in3" | "in4", true) => "Son à traiter.",
         (_, "pitch", true) => {
             "Hauteur : la sortie « Hauteur » d'un clavier, d'un séquenceur ou d'un piano roll."
@@ -437,13 +440,17 @@ pub(crate) fn show_general_help(ui: &mut Ui) {
         "Sous chaque réglage, une prise : un câble qui y arrive le module (un signal de 1 \
          parcourt toute la plage du réglage).",
         "Clic droit sur un câble (il s'épaissit sous la souris) : le supprimer.",
-        "Clic droit sur une broche : supprimer tous ses câbles.",
+        "Clic droit sur une broche : son menu. « Débrancher » supprime tous ses câbles ; \
+         dans un groupe, « Connecteur groupe » la montre sur le groupe (elle porte alors \
+         un T), ou cesse de la montrer.",
+        "Clic sur le haut-parleur d'une sortie audio : couper son son, ou le rétablir.",
         "⌘ + glisser depuis une broche : déplacer ses câbles vers une autre broche ; lâchés \
          sur le fond, ils sont supprimés.",
         "Glisser un potentiomètre : le régler. Maj : réglage fin. Double-clic : valeur par \
          défaut. Clic droit : le confier à une macro.",
-        "Maj + glisser sur le fond : sélectionner plusieurs modules, puis « Grouper la \
-         sélection » (ou Ctrl+G).",
+        "Maj + clic ou Maj + glisser sur le fond : sélectionner plusieurs modules ; clic \
+         droit sur l'un d'eux, « Grouper » (ou ⌘G). Les câbles qui sortent de la sélection \
+         passent par les connecteurs du groupe.",
         "Tab : entrer dans le groupe sélectionné, ou en sortir.",
         "« ? » en haut d'un module : son aide. « − » / « + » : masquer ou afficher ses \
          réglages. « × » : le supprimer.",

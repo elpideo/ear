@@ -2,14 +2,15 @@
 //! appliqué au patch, qui peut le refuser.
 
 use ear_patch::{
-    Cable, MACRO_COUNT, MacroTarget, ModuleKind, NodeId, PIANO_ROLL_BARS, Param, Patch, PortRef,
-    SEQUENCER_FIRST_STEP_PARAM, SEQUENCER_STEPS, SignalKind,
+    Cable, MACRO_COUNT, MacroTarget, ModuleKind, NodeId, PIANO_ROLL_BARS, Param, Patch, PortInfo,
+    PortRef, SEQUENCER_FIRST_STEP_PARAM, SEQUENCER_STEPS, SignalKind,
 };
 use egui::{Align, Color32, Layout, Painter, Pos2, Rect, Style, Ui, Vec2, pos2, vec2};
 use egui_snarl::ui::{AnyPins, PinInfo, PinWireInfo, SnarlPin, SnarlStyle, SnarlViewer};
 use egui_snarl::{InPin, InPinId, NodeId as SnarlId, OutPin, OutPinId, Snarl};
 
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 use crate::keys::keyboard;
 use crate::knob::{KNOB_DIAMETER, format_value, knob};
@@ -30,6 +31,10 @@ const STEP_WIDTH: f32 = 40.0;
 const PIN_GAP: f32 = 6.0;
 /// Hauteur de la place d'une prise de réglage, avant mise à l'échelle.
 const JACK_SPOT: f32 = 18.0;
+/// Largeur de la place d'une entrée de contrôle d'un groupe, avant mise à
+/// l'échelle, et nombre de ces entrées par rangée.
+const GROUP_JACK_WIDTH: f32 = 30.0;
+const GROUP_JACKS_PER_ROW: usize = 7;
 
 pub(crate) const AUDIO_COLOR: Color32 = Color32::from_rgb(0xE8, 0x9A, 0x3C);
 pub(crate) const CONTROL_COLOR: Color32 = Color32::from_rgb(0x4F, 0xB3, 0xD9);
@@ -62,6 +67,30 @@ pub(crate) fn has_controls(kind: ModuleKind) -> bool {
     !kind.params().is_empty() || kind == ModuleKind::SubPatch
 }
 
+/// Place d'une broche, notée par son dessin et lue à l'image suivante.
+/// Partageable entre fils : l'éditeur d'un plugin doit pouvoir changer de
+/// fil.
+#[derive(Clone)]
+pub(crate) struct Place(Arc<Mutex<Rect>>);
+
+impl Default for Place {
+    fn default() -> Self {
+        Self(Arc::new(Mutex::new(Rect::NOTHING)))
+    }
+}
+
+impl Place {
+    fn get(&self) -> Rect {
+        self.0.lock().map_or(Rect::NOTHING, |rect| *rect)
+    }
+
+    fn set(&self, rect: Rect) {
+        if let Ok(mut place) = self.0.lock() {
+            *place = rect;
+        }
+    }
+}
+
 /// Place des prises de réglage, mesurée à chaque image.
 ///
 /// egui-snarl range les entrées en colonne à gauche. Une prise de réglage
@@ -74,9 +103,15 @@ pub(crate) fn has_controls(kind: ModuleKind) -> bool {
 pub(crate) struct Jacks {
     /// Coin du bloc des entrées de chaque module, dans l'image en cours.
     anchors: HashMap<NodeId, Pos2>,
-    /// Centre de chaque prise (module, rang du paramètre), par rapport à ce
-    /// coin, avant mise à l'échelle.
+    /// Centre de chaque prise (module, rang du paramètre ; pour un groupe,
+    /// rang de l'entrée), par rapport à ce coin, avant mise à l'échelle.
     spots: HashMap<(NodeId, usize), Vec2>,
+    /// Place de chaque bouton son (module, rang de la sortie), notée au
+    /// dessin de l'image précédente.
+    speakers: HashMap<(NodeId, usize), Place>,
+    /// Place des broches qui ont une bulle d'aide (module, entrée ou non,
+    /// rang), notée au dessin de l'image précédente.
+    tips: HashMap<(NodeId, bool, usize), Place>,
 }
 
 impl Jacks {
@@ -85,6 +120,12 @@ impl Jacks {
     #[cfg(test)]
     pub fn spot(&self, node: NodeId, param: usize) -> Option<Vec2> {
         self.spots.get(&(node, param)).copied()
+    }
+
+    /// Place du bouton son de la sortie `output`, notée au dernier dessin.
+    #[cfg(test)]
+    pub fn speaker(&self, node: NodeId, output: usize) -> Option<Rect> {
+        self.speakers.get(&(node, output)).map(|place| place.get())
     }
 }
 
@@ -96,6 +137,14 @@ pub(crate) struct Jack {
     /// Prise invisible et insaisissable : le module est replié, ou sa place
     /// n'est pas encore connue.
     hidden: bool,
+    /// Sortie audio : un bouton son, coupé ou non, à la place du cercle. Le
+    /// dessin note où il se trouve.
+    speaker: Option<(bool, Place)>,
+    /// Prise montrée sur le groupe, vue de l'intérieur : un T pointe dans
+    /// cette direction, hors du module.
+    tee: Option<Vec2>,
+    /// Le dessin note ici où se trouve la broche, pour sa bulle d'aide.
+    place: Option<Place>,
 }
 
 impl Jack {
@@ -104,13 +153,83 @@ impl Jack {
             info,
             center: None,
             hidden: false,
+            speaker: None,
+            tee: None,
+            place: None,
         }
+    }
+}
+
+/// Dessine un T qui part de la broche `rect` dans la direction `toward` :
+/// la prise est reliée à l'extérieur du groupe, comme un symbole de masse.
+fn draw_tee(painter: &Painter, rect: Rect, toward: Vec2, color: Color32, scale: f32) {
+    let r = rect.width() * 0.5;
+    let start = rect.center() + toward * r;
+    let end = start + toward * 9.0 * scale;
+    let across = vec2(-toward.y, toward.x);
+    let stroke = egui::Stroke::new(2.0 * scale.max(0.5), color);
+    painter.line_segment([start, end], stroke);
+    painter.line_segment(
+        [end - across * 7.0 * scale, end + across * 7.0 * scale],
+        stroke,
+    );
+    let short = end + toward * 4.0 * scale;
+    painter.line_segment(
+        [short - across * 3.5 * scale, short + across * 3.5 * scale],
+        stroke,
+    );
+}
+
+/// Dessine un haut-parleur dans `rect` : des ondes quand le son passe, une
+/// croix quand il est coupé.
+fn draw_speaker(painter: &Painter, rect: Rect, muted: bool, color: Color32) {
+    let center = rect.center();
+    let r = rect.width().min(rect.height()) * 0.5;
+    let background = Color32::from_gray(0x24);
+    painter.circle(center, r, background, egui::Stroke::new(1.5, color));
+    let at = |x: f32, y: f32| pos2(center.x + x * r, center.y + y * r);
+    let ink = if muted {
+        Color32::from_gray(0x90)
+    } else {
+        color
+    };
+    // Le corps et le pavillon.
+    painter.add(egui::Shape::convex_polygon(
+        vec![
+            at(-0.55, -0.2),
+            at(-0.3, -0.2),
+            at(0.0, -0.5),
+            at(0.0, 0.5),
+            at(-0.3, 0.2),
+            at(-0.55, 0.2),
+        ],
+        ink,
+        egui::Stroke::NONE,
+    ));
+    let line = egui::Stroke::new((r * 0.14).max(1.0), ink);
+    if muted {
+        painter.line_segment([at(0.15, -0.25), at(0.6, 0.25)], line);
+        painter.line_segment([at(0.15, 0.25), at(0.6, -0.25)], line);
+    } else {
+        // Une onde : un petit arc.
+        let arc: Vec<Pos2> = (0..=8)
+            .map(|i| {
+                let angle = -0.9 + 1.8 * i as f32 / 8.0;
+                at(0.15 + 0.4 * angle.cos(), 0.55 * angle.sin())
+            })
+            .collect();
+        painter.add(egui::Shape::line(arc, line));
     }
 }
 
 impl SnarlPin for Jack {
     fn pin_rect(&self, x: f32, y0: f32, y1: f32, size: f32) -> Rect {
-        let size = if self.hidden { 0.0 } else { size };
+        let size = match (self.hidden, &self.speaker) {
+            (true, _) => 0.0,
+            // Un bouton un peu plus grand qu'une broche, pour bien le viser.
+            (false, Some(_)) => size * 1.3,
+            (false, None) => size,
+        };
         let center = self.center.unwrap_or(pos2(x, (y0 + y1) * 0.5));
         Rect::from_center_size(center, vec2(size, size))
     }
@@ -123,6 +242,21 @@ impl SnarlPin for Jack {
         rect: Rect,
         painter: &Painter,
     ) -> PinWireInfo {
+        if let Some(place) = &self.place {
+            place.set(if self.hidden { Rect::NOTHING } else { rect });
+        }
+        let color = self.info.fill.unwrap_or(AUDIO_COLOR);
+        if let (Some(toward), false) = (self.tee, self.hidden) {
+            draw_tee(painter, rect, toward, color, scale);
+        }
+        if let Some((muted, place)) = &self.speaker {
+            // La couleur du câble, sans dessiner le cercle.
+            let hidden = painter.with_clip_rect(Rect::NOTHING);
+            let wire = self.info.draw(scale, snarl_style, style, rect, &hidden);
+            draw_speaker(painter, rect, *muted, AUDIO_COLOR);
+            place.set(rect);
+            return wire;
+        }
         let painter = if self.hidden {
             painter.with_clip_rect(Rect::NOTHING)
         } else {
@@ -130,6 +264,12 @@ impl SnarlPin for Jack {
         };
         self.info.draw(scale, snarl_style, style, rect, &painter)
     }
+}
+
+/// Nom court d'un port : pour un port de groupe, « Filtre · Entrée »
+/// devient « Entrée » ; le nom complet est dans sa bulle d'aide.
+fn short_label(label: &str) -> &str {
+    label.rsplit(" · ").next().unwrap_or(label)
 }
 
 /// Nom d'un port, écarté de sa broche posée sur le bord du module.
@@ -158,8 +298,8 @@ pub(crate) fn build_snarl(patch: &Patch) -> Snarl<NodeId> {
         if let (Some(from_id), Some(to_id), Some(output), Some(input)) = (
             find(from.id),
             find(to.id),
-            from.kind.output_index(&cable.from.port),
-            to.kind.input_index(&cable.to.port),
+            from.output_index(&cable.from.port),
+            to.input_index(&cable.to.port),
         ) {
             snarl.connect(
                 OutPinId {
@@ -246,11 +386,28 @@ pub(crate) struct Viewer<'a> {
     pub pick_folder: &'a mut Option<NodeId>,
     /// Place des prises de réglage.
     pub jacks: &'a mut Jacks,
+    /// Modules sélectionnés dans le niveau affiché.
+    pub selected: &'a [NodeId],
+    /// Prise dont le menu (clic droit) est à ouvrir.
+    pub pin_menu: &'a mut Option<PinMenu>,
 }
 
-/// Action demandée sur un groupe depuis son corps.
-#[derive(Copy, Clone, Debug, PartialEq)]
+/// Menu ouvert d'un clic droit sur une prise.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PinMenu {
+    pub port: PortRef,
+    pub input: bool,
+    /// Coin du menu, fixé à l'ouverture.
+    pub pos: Option<Pos2>,
+    /// Le menu vient de s'ouvrir : le clic qui l'a ouvert ne le referme pas.
+    pub fresh: bool,
+}
+
+/// Action demandée sur un groupe depuis son corps ou un menu.
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum GroupAction {
+    /// Regrouper ces modules.
+    Group(Vec<NodeId>),
     /// Remettre ses modules à plat.
     Ungroup(NodeId),
     /// Écrire son contenu dans un fichier.
@@ -286,24 +443,89 @@ impl Viewer<'_> {
 
     fn output_ref(&self, snarl: &Snarl<NodeId>, pin: OutPinId) -> Option<PortRef> {
         let node = *snarl.get_node(pin.node)?;
-        let port = self.kind(node)?.outputs().get(pin.output)?;
-        Some(PortRef::new(node, port.id))
+        let port = self.patch.node(node)?.output(pin.output)?;
+        Some(PortRef::new(node, &port.id))
     }
 
     fn output_kind(&self, snarl: &Snarl<NodeId>, pin: OutPinId) -> Option<SignalKind> {
         let node = *snarl.get_node(pin.node)?;
-        Some(self.kind(node)?.outputs().get(pin.output)?.kind)
+        self.patch.node(node)?.output_kind(pin.output)
     }
 
     fn input_kind(&self, snarl: &Snarl<NodeId>, pin: InPinId) -> Option<SignalKind> {
         let node = *snarl.get_node(pin.node)?;
-        Some(self.kind(node)?.input_port(pin.input)?.kind)
+        self.patch.node(node)?.input_kind(pin.input)
     }
 
     fn input_ref(&self, snarl: &Snarl<NodeId>, pin: InPinId) -> Option<PortRef> {
         let node = *snarl.get_node(pin.node)?;
-        let port = self.kind(node)?.input_id(pin.input)?;
-        Some(PortRef::new(node, &port))
+        let port = self.patch.node(node)?.input(pin.input)?;
+        Some(PortRef::new(node, &port.id))
+    }
+
+    /// Bulle d'aide d'une broche, quand le pointeur survole la place notée
+    /// à l'image précédente. Renvoie de quoi noter la place de cette image.
+    fn pin_tip(
+        &mut self,
+        key: (NodeId, bool, usize),
+        tip: Option<String>,
+        ui: &Ui,
+    ) -> Option<Place> {
+        let tip = tip?;
+        let place = self.jacks.tips.entry(key).or_default().clone();
+        let rect = place.get();
+        let hovered = ui.input(|i| i.pointer.hover_pos().is_some_and(|p| rect.contains(p)));
+        if hovered {
+            let id = egui::Id::new(("ear-pin-tip", key.0.0, key.1, key.2));
+            egui::show_tooltip_at_pointer(ui.ctx(), ui.layer_id(), id, |ui| {
+                ui.label(tip);
+            });
+        }
+        Some(place)
+    }
+
+    /// Bulle d'aide d'une prise, et si elle est montrée sur le groupe. Vue
+    /// du dehors, une prise de groupe porte le nom du module intérieur et
+    /// celui de sa prise ; vue du dedans, une prise montrée sur le groupe
+    /// porte un T.
+    fn pin_text(&self, id: NodeId, input: bool, port: &PortInfo) -> (Option<String>, bool) {
+        let group = self.kind(id) == Some(ModuleKind::SubPatch);
+        let exposed = self
+            .patch
+            .connector_of(&PortRef::new(id, &port.id), input)
+            .map(|c| c.id.clone());
+        let tip = match (group, &exposed) {
+            (true, Some(connector)) => Some(format!(
+                "{}\nMontrée aussi sur le groupe qui contient celui-ci ({connector}).",
+                port.label
+            )),
+            (true, None) => Some(port.label.clone()),
+            (false, Some(connector)) => Some(format!(
+                "{} : connecteur « {connector} » du groupe.\nClic droit : le retirer.",
+                port.label
+            )),
+            (false, None) => None,
+        };
+        (tip, exposed.is_some())
+    }
+
+    /// Pose la bulle d'aide et le T d'une prise (voir [`Viewer::pin_text`]).
+    #[allow(clippy::too_many_arguments)]
+    fn decorate(
+        &mut self,
+        jack: &mut Jack,
+        id: NodeId,
+        input: bool,
+        index: usize,
+        port: &PortInfo,
+        toward: Vec2,
+        ui: &Ui,
+    ) {
+        let (tip, exposed) = self.pin_text(id, input, port);
+        if exposed {
+            jack.tee = Some(toward);
+        }
+        jack.place = self.pin_tip((id, input, index), tip, ui);
     }
 
     /// Réserve, à la suite de `ui`, la place de la prise du réglage `param`
@@ -320,6 +542,54 @@ impl Viewer<'_> {
         // Une bague autour de la broche : la prise se voit même sans câble.
         let ring = egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.fg_stroke.color);
         ui.painter().circle_stroke(rect.center(), 8.5 * scale, ring);
+    }
+
+    /// Bouton son d'une sortie audio, dessiné à `place` à l'image
+    /// précédente : un clic coupe ou rétablit le son. Renvoie l'état
+    /// affiché.
+    fn speaker_button(
+        &mut self,
+        id: NodeId,
+        port: &str,
+        title: Option<&str>,
+        place: Rect,
+        ui: &Ui,
+    ) -> bool {
+        let (clicked, hovered) = ui.input(|i| {
+            let over = |pos: Option<Pos2>| pos.is_some_and(|p| place.contains(p));
+            (
+                i.pointer.primary_clicked() && over(i.pointer.interact_pos()),
+                over(i.pointer.hover_pos()),
+            )
+        });
+        if clicked {
+            self.toggle_mute(id, port);
+        }
+        let muted = self.patch.node(id).is_some_and(|n| n.is_muted(port));
+        if hovered {
+            let hint = if muted {
+                "Son coupé : clic pour le rétablir. Glisser : câbler."
+            } else {
+                "Clic : couper le son de cette sortie. Glisser : câbler."
+            };
+            let hint = match title {
+                Some(title) => format!("{title}\n{hint}"),
+                None => hint.to_owned(),
+            };
+            let tip = egui::Id::new(("ear-mute", id.0, port));
+            egui::show_tooltip_at_pointer(ui.ctx(), ui.layer_id(), tip, |ui| {
+                ui.label(hint);
+            });
+        }
+        muted
+    }
+
+    /// Coupe le son de la sortie `port` du module `id`, ou le rétablit.
+    pub fn toggle_mute(&mut self, id: NodeId, port: &str) {
+        let muted = self.patch.node(id).is_some_and(|n| n.is_muted(port));
+        if self.patch.set_muted(id, port, !muted).is_ok() {
+            self.changes.push(Change::Structure);
+        }
     }
 
     /// Retire du patch les câbles que la vue n'affiche plus. egui-snarl en
@@ -437,6 +707,20 @@ impl Viewer<'_> {
                 });
             }
         });
+        // En bas, les entrées de contrôle du groupe, comme des prises de
+        // réglage.
+        let controls: Vec<usize> = self.patch.node(id).map_or_else(Vec::new, |node| {
+            (0..node.input_count())
+                .filter(|&input| node.input_kind(input) == Some(SignalKind::Control))
+                .collect()
+        });
+        for row in controls.chunks(GROUP_JACKS_PER_ROW) {
+            ui.horizontal_top(|ui| {
+                for &input in row {
+                    self.jack_spot(id, Some(input), GROUP_JACK_WIDTH * scale, ui, scale);
+                }
+            });
+        }
     }
 
     /// Liste de choix du périphérique d'un module « Sortie » ou « Clavier ».
@@ -848,11 +1132,11 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
     }
 
     fn inputs(&mut self, node: &NodeId) -> usize {
-        self.kind(*node).map_or(0, ModuleKind::input_count)
+        self.patch.node(*node).map_or(0, |node| node.input_count())
     }
 
     fn outputs(&mut self, node: &NodeId) -> usize {
-        self.kind(*node).map_or(0, |kind| kind.outputs().len())
+        self.patch.node(*node).map_or(0, |node| node.output_count())
     }
 
     #[allow(refining_impl_trait)]
@@ -870,11 +1154,20 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
             // le module, dans l'image en cours.
             self.jacks.anchors.insert(id, ui.max_rect().min);
         }
-        let Some(kind) = self.kind(id) else {
+        let Some(node) = self.patch.node(id) else {
             return Jack::port(PinInfo::circle());
         };
-        let Some(port) = kind.input_port(input) else {
+        let Some(port) = node.input(input) else {
             return Jack::port(PinInfo::circle());
+        };
+        let group = node.kind == ModuleKind::SubPatch;
+        let open = !node.collapsed;
+        // Une prise de réglage, ou une entrée de contrôle d'un groupe, se
+        // met dans le corps : sa place est notée sous ce rang.
+        let spot = if group {
+            (port.kind == SignalKind::Control).then_some(input)
+        } else {
+            node.kind.param_of_input(input)
         };
         // Le câble prend le niveau de la sortie qui l'alimente.
         let level = pin_ref
@@ -886,32 +1179,40 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
             })
             .reduce(f32::max);
         let info = pin(port.kind, level);
-        let Some(param) = kind.param_of_input(input) else {
-            port_label(ui, port.label, scale);
-            return Jack::port(info);
-        };
-        let open = self.patch.node(id).is_some_and(|node| !node.collapsed);
-        if open {
-            // Dans le corps, sous le réglage.
-            let anchor = self.jacks.anchors.get(&id).copied();
-            let spot = self.jacks.spots.get(&(id, param)).copied();
-            let center = anchor.zip(spot).map(|(anchor, spot)| anchor + spot * scale);
-            Jack {
-                info,
-                center: center.or(anchor),
-                hidden: center.is_none(),
+        let left = vec2(-1.0, 0.0);
+        let mut jack = match spot {
+            None => {
+                port_label(ui, short_label(&port.label), scale);
+                Jack::port(info)
             }
-        } else if pin_ref.remotes.is_empty() {
+            Some(spot) if open => {
+                // Dans le corps, sous le réglage.
+                let anchor = self.jacks.anchors.get(&id).copied();
+                let spot = self.jacks.spots.get(&(id, spot)).copied();
+                let center = anchor.zip(spot).map(|(anchor, spot)| anchor + spot * scale);
+                Jack {
+                    center: center.or(anchor),
+                    hidden: center.is_none(),
+                    ..Jack::port(info)
+                }
+            }
             // Module replié : seules les prises câblées restent, à gauche.
-            Jack {
-                info,
-                center: None,
+            Some(_) if pin_ref.remotes.is_empty() => Jack {
                 hidden: true,
+                ..Jack::port(info)
+            },
+            Some(_) => {
+                port_label(ui, &format!("{} ∿", short_label(&port.label)), scale);
+                Jack::port(info)
             }
+        };
+        let toward = if spot.is_some() && open {
+            vec2(0.0, 1.0)
         } else {
-            port_label(ui, &format!("{} ∿", port.label), scale);
-            Jack::port(info)
-        }
+            left
+        };
+        self.decorate(&mut jack, id, true, input, &port, toward, ui);
+        jack
     }
 
     #[allow(refining_impl_trait)]
@@ -921,21 +1222,26 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
         ui: &mut Ui,
         scale: f32,
         snarl: &mut Snarl<NodeId>,
-    ) -> PinInfo {
-        let port = self
-            .kind(snarl[pin_ref.id.node])
-            .and_then(|kind| kind.outputs().get(pin_ref.id.output));
-        let level = self
-            .levels
-            .get(&(snarl[pin_ref.id.node], pin_ref.id.output))
-            .copied();
-        match port {
-            Some(port) => {
-                port_label(ui, port.label, scale);
-                pin(port.kind, level)
-            }
-            None => PinInfo::circle(),
+    ) -> Jack {
+        let id = snarl[pin_ref.id.node];
+        let output = pin_ref.id.output;
+        let level = self.levels.get(&(id, output)).copied();
+        let Some(port) = self.patch.node(id).and_then(|node| node.output(output)) else {
+            return Jack::port(PinInfo::circle());
+        };
+        port_label(ui, short_label(&port.label), scale);
+        let mut jack = Jack::port(pin(port.kind, level));
+        let right = vec2(1.0, 0.0);
+        if port.kind == SignalKind::Audio {
+            let place = self.jacks.speakers.entry((id, output)).or_default().clone();
+            let (tip, exposed) = self.pin_text(id, false, &port);
+            let muted = self.speaker_button(id, &port.id, tip.as_deref(), place.get(), ui);
+            jack.speaker = Some((muted, place));
+            jack.tee = exposed.then_some(right);
+        } else {
+            self.decorate(&mut jack, id, false, output, &port, right, ui);
         }
+        jack
     }
 
     fn has_body(&mut self, node: &NodeId) -> bool {
@@ -989,14 +1295,17 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
     }
 
     fn show_graph_menu(&mut self, pos: Pos2, ui: &mut Ui, _scale: f32, snarl: &mut Snarl<NodeId>) {
+        if !self.selected.is_empty() {
+            let label = format!("Grouper la sélection ({})", self.selected.len());
+            if ui.button(label).clicked() {
+                *self.group_action = Some(GroupAction::Group(self.selected.to_vec()));
+                ui.close_menu();
+            }
+            ui.separator();
+        }
         ui.label("Ajouter un module");
         ui.separator();
-        // Les frontières n'ont de sens que dans un sous-patch.
-        let boundaries = [ModuleKind::SubInput, ModuleKind::SubOutput];
-        let kinds = ModuleKind::ALL
-            .into_iter()
-            .chain([ModuleKind::SubPatch])
-            .chain(boundaries.into_iter().filter(|_| self.inside));
+        let kinds = ModuleKind::ALL.into_iter().chain([ModuleKind::SubPatch]);
         for kind in kinds {
             if ui.button(kind.label()).clicked() {
                 let id = self.patch.add_node(kind, [pos.x, pos.y]);
@@ -1056,12 +1365,8 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
         let Some(wanted) = wanted else {
             return;
         };
-        let inside = self.inside;
-        let boundaries = [ModuleKind::SubInput, ModuleKind::SubOutput];
         let kinds = ModuleKind::ALL
             .into_iter()
-            .chain([ModuleKind::SubPatch])
-            .chain(boundaries.into_iter().filter(|_| inside))
             .filter(|kind| wanted.port_on(*kind).is_some());
         for kind in kinds {
             if ui.button(kind.label()).clicked() {
@@ -1099,8 +1404,36 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
         _outputs: &[OutPin],
         ui: &mut Ui,
         _scale: f32,
-        _snarl: &mut Snarl<NodeId>,
+        snarl: &mut Snarl<NodeId>,
     ) {
+        ui.set_min_width(170.0);
+        // Le module et ceux qui sont sélectionnés avec lui.
+        let id = snarl[node];
+        let ids = if self.selected.contains(&id) {
+            self.selected.to_vec()
+        } else {
+            vec![id]
+        };
+        let label = match ids.len() {
+            1 => "Grouper".to_owned(),
+            count => format!("Grouper ({count} modules)"),
+        };
+        if ui
+            .button(label)
+            .on_hover_text(
+                "Mettre ces modules dans un groupe : les câbles qui en sortent \
+                 deviennent ses connecteurs",
+            )
+            .clicked()
+        {
+            *self.group_action = Some(GroupAction::Group(ids));
+            ui.close_menu();
+        }
+        if self.kind(id) == Some(ModuleKind::SubPatch) && ui.button("Dégrouper").clicked() {
+            *self.group_action = Some(GroupAction::Ungroup(id));
+            ui.close_menu();
+        }
+        ui.separator();
         if ui.button("Supprimer").clicked() {
             *self.removal = Some(node);
             ui.close_menu();
@@ -1129,17 +1462,28 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
         snarl.disconnect(from.id, to.id);
     }
 
+    // egui-snarl appelle `drop_outputs` et `drop_inputs` sur un clic droit
+    // sur une broche : on y ouvre le menu de la prise.
+
     fn drop_outputs(&mut self, pin: &OutPin, snarl: &mut Snarl<NodeId>) {
-        for &remote in &pin.remotes {
-            self.unplug(snarl, pin.id, remote);
+        if let Some(port) = self.output_ref(snarl, pin.id) {
+            *self.pin_menu = Some(PinMenu {
+                port,
+                input: false,
+                pos: None,
+                fresh: true,
+            });
         }
-        snarl.drop_outputs(pin.id);
     }
 
     fn drop_inputs(&mut self, pin: &InPin, snarl: &mut Snarl<NodeId>) {
-        for &remote in &pin.remotes {
-            self.unplug(snarl, remote, pin.id);
+        if let Some(port) = self.input_ref(snarl, pin.id) {
+            *self.pin_menu = Some(PinMenu {
+                port,
+                input: true,
+                pos: None,
+                fresh: true,
+            });
         }
-        snarl.drop_inputs(pin.id);
     }
 }

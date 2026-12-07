@@ -558,7 +558,7 @@ impl Engine {
 
 #[cfg(test)]
 mod tests {
-    use ear_patch::ModuleKind;
+    use ear_patch::{ModuleKind, PortRef};
 
     use super::*;
     use crate::graph::compile;
@@ -578,6 +578,105 @@ mod tests {
         let (_, mut engine) = engine(48_000.0);
         engine.install(compile(&patch).unwrap());
         engine
+    }
+
+    /// Calcule `seconds` secondes ; renvoie le niveau crête.
+    fn run(engine: &mut Engine, seconds: f32) -> f32 {
+        let mut out = vec![0.0; (48_000.0 * seconds) as usize];
+        engine.process(&mut out);
+        out.iter().fold(0.0, |m: f32, x| m.max(x.abs()))
+    }
+
+    fn work(engine: &Engine) -> (usize, usize) {
+        let graph = engine.current.as_ref().unwrap();
+        (graph.work(), graph.full_work())
+    }
+
+    #[test]
+    fn silent_voices_fall_asleep_and_wake_on_the_next_note() {
+        let mut engine = engine_with(2.0, 0.0);
+        // Rien ne joue : la chaîne du clavier dort, seul le reste tourne.
+        assert_eq!(run(&mut engine, 0.1), 0.0);
+        let (idle, full) = work(&engine);
+        assert!(idle < full / 2, "{idle} sur {full}");
+
+        // Une note réveille la voix dès son premier bloc.
+        engine.note_on(60);
+        let mut first = vec![0.0; 2 * MAX_BLOCK];
+        engine.process(&mut first);
+        assert!(
+            first.iter().any(|&x| x != 0.0),
+            "l'attaque n'est pas perdue"
+        );
+        assert!(run(&mut engine, 0.2) > 0.05);
+        let (playing, _) = work(&engine);
+        assert!(playing > idle);
+
+        // Relâchée, la note s'éteint (l'enveloppe se coupe vers 0,6 s), puis
+        // la voix dort.
+        engine.note_off(60);
+        assert!(run(&mut engine, 0.1) > 0.0, "la relâche s'entend");
+        run(&mut engine, 1.0);
+        assert_eq!(work(&engine).0, idle);
+    }
+
+    #[test]
+    fn a_chain_that_never_falls_silent_stays_awake() {
+        // Oscillateur branché sur la hauteur du clavier, sans enveloppe : il
+        // sonne même sans note, et doit continuer.
+        let mut patch = Patch::new();
+        let keyboard = patch.add_node(ModuleKind::Keyboard, [0.0, 0.0]);
+        let osc = patch.add_node(ModuleKind::Oscillator, [0.0, 0.0]);
+        let out = patch.add_node(ModuleKind::Output, [0.0, 0.0]);
+        patch
+            .connect(PortRef::new(keyboard, "pitch"), PortRef::new(osc, "pitch"))
+            .unwrap();
+        patch
+            .connect(PortRef::new(osc, "out"), PortRef::new(out, "in"))
+            .unwrap();
+        let (_, mut engine) = engine(48_000.0);
+        engine.install(compile(&patch).unwrap());
+        run(&mut engine, 0.5);
+        assert!(run(&mut engine, 0.1) > 0.1, "le son continue");
+        let (done, full) = work(&engine);
+        assert_eq!(done, full);
+    }
+
+    #[test]
+    fn modules_that_lead_nowhere_are_not_computed() {
+        let mut patch = Patch::new();
+        let osc = patch.add_node(ModuleKind::Oscillator, [0.0, 0.0]);
+        let out = patch.add_node(ModuleKind::Output, [0.0, 0.0]);
+        patch
+            .connect(PortRef::new(osc, "out"), PortRef::new(out, "in"))
+            .unwrap();
+        // Un oscillateur et un filtre branchés nulle part.
+        let lonely = patch.add_node(ModuleKind::Oscillator, [0.0, 0.0]);
+        let filter = patch.add_node(ModuleKind::Filter, [0.0, 0.0]);
+        patch
+            .connect(PortRef::new(lonely, "out"), PortRef::new(filter, "in"))
+            .unwrap();
+        let (_, mut engine) = engine(48_000.0);
+        engine.install(compile(&patch).unwrap());
+        assert!(run(&mut engine, 0.05) > 0.1);
+        assert_eq!(work(&engine), (2, 4));
+    }
+
+    #[test]
+    fn a_muted_output_lets_no_sound_through() {
+        let mut patch = Patch::new();
+        let osc = patch.add_node(ModuleKind::Oscillator, [0.0, 0.0]);
+        let out = patch.add_node(ModuleKind::Output, [0.0, 0.0]);
+        patch
+            .connect(PortRef::new(osc, "out"), PortRef::new(out, "in"))
+            .unwrap();
+        patch.set_muted(osc, "out", true).unwrap();
+        let (_, mut engine) = engine(48_000.0);
+        engine.install(compile(&patch).unwrap());
+        assert_eq!(run(&mut engine, 0.05), 0.0);
+        patch.set_muted(osc, "out", false).unwrap();
+        engine.install(compile(&patch).unwrap());
+        assert!(run(&mut engine, 0.05) > 0.1);
     }
 
     fn sounding(engine: &Engine) -> Vec<u8> {

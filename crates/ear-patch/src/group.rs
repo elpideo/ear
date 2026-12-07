@@ -2,25 +2,13 @@
 
 use std::collections::HashMap;
 
-use crate::{BOUNDARY_PORTS, Cable, ModuleKind, NodeId, Patch, PatchError, PortRef};
-
-/// Attribue un port de frontière à chaque source distincte, dans l'ordre où
-/// elles se présentent.
-fn port_of(sources: &mut Vec<PortRef>, source: &PortRef) -> Result<usize, PatchError> {
-    if let Some(index) = sources.iter().position(|s| s == source) {
-        return Ok(index);
-    }
-    if sources.len() == BOUNDARY_PORTS {
-        return Err(PatchError::TooManyPorts);
-    }
-    sources.push(source.clone());
-    Ok(sources.len() - 1)
-}
+use crate::{Cable, ModuleKind, NodeId, Patch, PatchError, PortRef};
 
 impl Patch {
-    /// Regroupe les modules `ids` dans un nouveau sous-patch, qui prend leur
-    /// place : les câbles qui traversaient la sélection passent par ses
-    /// entrées et ses sorties. Renvoie l'identifiant du sous-patch.
+    /// Regroupe les modules `ids` dans un nouveau groupe, qui prend leur
+    /// place. Chaque prise intérieure qu'un câble reliait à l'extérieur
+    /// devient un connecteur du groupe, et le câble y est rebranché. Renvoie
+    /// l'identifiant du groupe.
     ///
     /// Le patch reste inchangé en cas d'erreur.
     pub fn group(&mut self, ids: &[NodeId]) -> Result<NodeId, PatchError> {
@@ -37,18 +25,17 @@ impl Patch {
         // Les modules gardent leur identifiant : le compteur du contenu
         // repart donc de celui du patch.
         inner.next_id = self.next_id;
-        let (mut left, mut top, mut right) = (f32::MAX, f32::MAX, f32::MIN);
+        let (mut left, mut top) = (f32::MAX, f32::MAX);
         for node in self.nodes.iter().filter(|n| selected(n.id)) {
             left = left.min(node.position[0]);
             top = top.min(node.position[1]);
-            right = right.max(node.position[0]);
         }
         outer.nodes.retain(|n| !selected(n.id));
         for node in self.nodes.iter().filter(|n| selected(n.id)) {
             let mut node = node.clone();
             node.position = [
-                node.position[0] - left + 260.0,
-                node.position[1] - top + 20.0,
+                node.position[0] - left + 120.0,
+                node.position[1] - top + 40.0,
             ];
             inner.nodes.push(node);
         }
@@ -57,51 +44,37 @@ impl Patch {
                 *target = None;
             }
         }
-
-        let inputs = inner.add_node(ModuleKind::SubInput, [20.0, 20.0]);
-        let outputs = inner.add_node(ModuleKind::SubOutput, [right - left + 560.0, 20.0]);
-        outer.next_id = inner.next_id;
         let group = outer.add_node(ModuleKind::SubPatch, [left, top]);
 
-        // Ce qui entre : une entrée par source extérieure distincte.
-        // Ce qui sort : une sortie par source intérieure distincte.
-        let (mut entering, mut leaving) = (Vec::new(), Vec::new());
         outer.cables.clear();
         for cable in &self.cables {
-            match (selected(cable.from.node), selected(cable.to.node)) {
-                (false, false) => outer.cables.push(cable.clone()),
-                (true, true) => inner.cables.push(cable.clone()),
-                (false, true) => {
-                    let port = port_of(&mut entering, &cable.from)? + 1;
-                    let outside = Cable {
-                        from: cable.from.clone(),
-                        to: PortRef::new(group, &format!("in{port}")),
-                    };
-                    if !outer.cables.contains(&outside) {
-                        outer.cables.push(outside);
-                    }
-                    inner.cables.push(Cable {
-                        from: PortRef::new(inputs, &format!("out{port}")),
-                        to: cable.to.clone(),
-                    });
+            let cable = match (selected(cable.from.node), selected(cable.to.node)) {
+                (false, false) => cable.clone(),
+                (true, true) => {
+                    inner.cables.push(cable.clone());
+                    continue;
                 }
-                (true, false) => {
-                    let port = port_of(&mut leaving, &cable.from)? + 1;
-                    let inside = Cable {
-                        from: cable.from.clone(),
-                        to: PortRef::new(outputs, &format!("in{port}")),
-                    };
-                    if !inner.cables.contains(&inside) {
-                        inner.cables.push(inside);
-                    }
-                    outer.cables.push(Cable {
-                        from: PortRef::new(group, &format!("out{port}")),
-                        to: cable.to.clone(),
-                    });
-                }
+                (false, true) => Cable {
+                    from: cable.from.clone(),
+                    to: PortRef::new(group, &inner.expose(cable.to.clone(), true)?),
+                },
+                (true, false) => Cable {
+                    from: PortRef::new(group, &inner.expose(cable.from.clone(), false)?),
+                    to: cable.to.clone(),
+                },
+            };
+            if !outer.cables.contains(&cable) {
+                outer.cables.push(cable);
             }
         }
-
+        // Une prise intérieure que le patch montrait sur son propre groupe
+        // le reste, à travers le nouveau groupe.
+        for connector in &mut outer.connectors {
+            if selected(connector.port.node) {
+                let id = inner.expose(connector.port.clone(), connector.input)?;
+                connector.port = PortRef::new(group, &id);
+            }
+        }
         outer
             .nodes
             .iter_mut()
@@ -109,16 +82,15 @@ impl Patch {
             .ok_or(PatchError::UnknownNode(group))?
             .inner = Some(Box::new(inner));
         // Refusé, par exemple, si un module resté dehors se trouvait entre
-        // deux modules regroupés : le sous-patch se bouclerait sur lui-même.
+        // deux modules regroupés : le groupe se bouclerait sur lui-même.
         outer.validate()?;
         *self = outer;
         Ok(group)
     }
 
-    /// Remet à plat le sous-patch `id` : ses modules prennent sa place, et
-    /// les câbles qui passaient par ses entrées et ses sorties relient
-    /// directement leurs deux bouts. Ses modules « Entrées » et « Sorties »
-    /// disparaissent. Renvoie les identifiants des modules remis à plat : ils
+    /// Remet à plat le groupe `id` : ses modules prennent sa place, et les
+    /// câbles branchés sur ses connecteurs rejoignent les prises qu'ils
+    /// montraient. Renvoie les identifiants des modules remis à plat : ils
     /// sont renumérotés, pour ne heurter aucun module du patch.
     ///
     /// Le patch reste inchangé en cas d'erreur.
@@ -153,54 +125,65 @@ impl Patch {
             ];
             outer.nodes.push(node);
         }
+        let rename = |port: &PortRef| {
+            renamed
+                .get(&port.node)
+                .map(|&node| PortRef::new(node, &port.port))
+        };
 
-        // Le rang d'un port de frontière : « out2 » d'« Entrées » reçoit ce
-        // qui arrive sur « in2 » du groupe, et inversement pour « Sorties ».
-        let rank = |port: &str| port.trim_start_matches(char::is_alphabetic).to_owned();
-        let kind_of = |node: NodeId| inner.node(node).map(|n| n.kind);
-        for cable in &inner.cables {
-            let sources: Vec<PortRef> = match kind_of(cable.from.node) {
-                Some(ModuleKind::SubInput) => {
-                    let port = format!("in{}", rank(&cable.from.port));
-                    self.cables
-                        .iter()
-                        .filter(|c| c.to.node == id && c.to.port == port)
-                        .map(|c| c.from.clone())
-                        .collect()
-                }
-                _ => renamed
-                    .get(&cable.from.node)
-                    .map(|&node| PortRef::new(node, &cable.from.port))
-                    .into_iter()
-                    .collect(),
+        let mut cables: Vec<Cable> = inner
+            .cables
+            .iter()
+            .filter_map(|cable| {
+                Some(Cable {
+                    from: rename(&cable.from)?,
+                    to: rename(&cable.to)?,
+                })
+            })
+            .collect();
+        // Un câble branché sur un connecteur rejoint la prise montrée.
+        for cable in &self.cables {
+            let exposed = |end: &PortRef, input: bool| {
+                inner
+                    .connectors
+                    .iter()
+                    .find(|c| c.input == input && c.id == end.port)
+                    .and_then(|c| rename(&c.port))
             };
-            let targets: Vec<PortRef> = match kind_of(cable.to.node) {
-                Some(ModuleKind::SubOutput) => {
-                    let port = format!("out{}", rank(&cable.to.port));
-                    self.cables
-                        .iter()
-                        .filter(|c| c.from.node == id && c.from.port == port)
-                        .map(|c| c.to.clone())
-                        .collect()
-                }
-                _ => renamed
-                    .get(&cable.to.node)
-                    .map(|&node| PortRef::new(node, &cable.to.port))
-                    .into_iter()
-                    .collect(),
+            let cable = match (cable.from.node == id, cable.to.node == id) {
+                (false, true) => exposed(&cable.to, true).map(|to| Cable {
+                    from: cable.from.clone(),
+                    to,
+                }),
+                (true, false) => exposed(&cable.from, false).map(|from| Cable {
+                    from,
+                    to: cable.to.clone(),
+                }),
+                _ => None,
             };
-            for from in &sources {
-                for to in &targets {
-                    let cable = Cable {
-                        from: from.clone(),
-                        to: to.clone(),
-                    };
-                    if !outer.cables.contains(&cable) {
-                        outer.cables.push(cable);
-                    }
-                }
+            cables.extend(cable);
+        }
+        for cable in cables {
+            if !outer.cables.contains(&cable) {
+                outer.cables.push(cable);
             }
         }
+        // Un connecteur du patch qui montrait un port du groupe montre
+        // maintenant la prise intérieure correspondante.
+        for connector in &mut outer.connectors {
+            if connector.port.node != id {
+                continue;
+            }
+            let inside = inner
+                .connectors
+                .iter()
+                .find(|c| c.input == connector.input && c.id == connector.port.port)
+                .and_then(|c| rename(&c.port));
+            if let Some(port) = inside {
+                connector.port = port;
+            }
+        }
+        outer.connectors.retain(|c| c.port.node != id);
 
         // Les macros qui visaient l'intérieur du groupe le suivent.
         for slot in &mut outer.macros {
@@ -229,6 +212,7 @@ impl Patch {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Connector, SignalKind};
 
     fn port(node: NodeId, port: &str) -> PortRef {
         PortRef::new(node, port)
@@ -253,6 +237,8 @@ mod tests {
             from: port(keyboard, "pitch"),
             to: port(group, "in1"),
         }));
+        assert_eq!(patch.node(group).unwrap().input_count(), 1);
+        assert_eq!(patch.node(group).unwrap().output_count(), 1);
         assert!(patch.cables().contains(&Cable {
             from: port(group, "out1"),
             to: port(vca, "in"),
@@ -262,33 +248,30 @@ mod tests {
         assert_eq!(patch.macros()[0], None);
         assert_eq!(patch.macro_of(vca, "gain"), Some(1));
 
-        // Dedans : oscillateur et filtre, reliés aux frontières.
+        // Dedans : oscillateur et filtre ; leurs prises reliées à
+        // l'extérieur deviennent les connecteurs du groupe.
         let inner = patch.subpatch(&[group]).unwrap();
         let kinds: Vec<ModuleKind> = inner.nodes().iter().map(|n| n.kind).collect();
-        assert_eq!(
-            kinds,
-            [
-                ModuleKind::Oscillator,
-                ModuleKind::Filter,
-                ModuleKind::SubInput,
-                ModuleKind::SubOutput
-            ]
-        );
-        let (inputs, outputs) = (inner.nodes()[2].id, inner.nodes()[3].id);
+        assert_eq!(kinds, [ModuleKind::Oscillator, ModuleKind::Filter]);
         assert_eq!(
             inner.cables(),
+            [Cable {
+                from: port(osc, "out"),
+                to: port(filter, "in"),
+            }]
+        );
+        assert_eq!(
+            inner.connectors(),
             [
-                Cable {
-                    from: port(inputs, "out1"),
-                    to: port(osc, "pitch"),
+                Connector {
+                    id: "in1".into(),
+                    port: port(osc, "pitch"),
+                    input: true,
                 },
-                Cable {
-                    from: port(osc, "out"),
-                    to: port(filter, "in"),
-                },
-                Cable {
-                    from: port(filter, "out"),
-                    to: port(outputs, "in1"),
+                Connector {
+                    id: "out1".into(),
+                    port: port(filter, "out"),
+                    input: false,
                 },
             ]
         );
@@ -300,12 +283,12 @@ mod tests {
             .collect();
         all.sort();
         all.dedup();
-        assert_eq!(all.len(), 9);
+        assert_eq!(all.len(), 7);
         assert_eq!(Patch::from_json(&patch.to_json()).unwrap(), patch);
     }
 
     #[test]
-    fn one_source_feeding_several_grouped_modules_uses_one_input() {
+    fn each_grouped_jack_reached_by_a_cable_gets_its_own_connector() {
         let mut patch = Patch::new();
         let keyboard = patch.add_node(ModuleKind::Keyboard, [0.0, 0.0]);
         let a = patch.add_node(ModuleKind::Oscillator, [200.0, 0.0]);
@@ -323,7 +306,8 @@ mod tests {
             .iter()
             .filter(|c| c.to.node == group)
             .collect();
-        assert_eq!(entering.len(), 1, "une seule entrée pour la hauteur");
+        assert_eq!(entering.len(), 2, "une entrée par oscillateur");
+        assert!(entering.iter().all(|c| c.from == port(keyboard, "pitch")));
         let leaving = patch
             .cables()
             .iter()
@@ -346,8 +330,10 @@ mod tests {
         // bouclerait sur lui-même.
         assert_eq!(patch.group(&[ids[0], ids[2]]), Err(PatchError::Cycle));
         assert_eq!(patch, original);
+    }
 
-        // Plus de quatre sources extérieures distinctes.
+    #[test]
+    fn a_group_has_as_many_connectors_as_crossing_jacks() {
         let mut patch = Patch::new();
         let mixer = patch.add_node(ModuleKind::Mixer, [0.0, 0.0]);
         let math = patch.add_node(ModuleKind::Math, [0.0, 0.0]);
@@ -357,9 +343,50 @@ mod tests {
         }
         let lfo = patch.add_node(ModuleKind::Lfo, [0.0, 0.0]);
         patch.connect(port(lfo, "out"), port(math, "a")).unwrap();
-        let original = patch.clone();
-        assert_eq!(patch.group(&[mixer, math]), Err(PatchError::TooManyPorts));
-        assert_eq!(patch, original);
+        patch
+            .connect(port(lfo, "out"), port(mixer, "param:level1"))
+            .unwrap();
+        let group = patch.group(&[mixer, math]).unwrap();
+        let node = patch.node(group).unwrap();
+        assert_eq!(node.input_count(), 6);
+        // Le type et le nom de chaque port viennent de la prise montrée.
+        let jack = node.input(5).unwrap();
+        assert_eq!(jack.kind, SignalKind::Control);
+        assert_eq!(jack.label, "Mixeur · Niveau 1");
+        assert_eq!(node.input(0).unwrap().kind, SignalKind::Audio);
+    }
+
+    #[test]
+    fn a_hidden_connector_takes_its_cables_with_it() {
+        let mut patch = Patch::default_synth();
+        let ids: Vec<NodeId> = patch.nodes().iter().map(|n| n.id).collect();
+        let (osc, filter) = (ids[0], ids[1]);
+        let group = patch.group(&[osc, filter]).unwrap();
+        let before = patch.cables().len();
+
+        // Une prise de plus : rien n'y est encore branché dehors.
+        let inner = patch.subpatch_mut(&[group]).unwrap();
+        let id = inner.expose(port(filter, "param:cutoff"), true).unwrap();
+        assert_eq!(id, "in2");
+        assert_eq!(inner.expose(port(filter, "param:cutoff"), true), Ok(id));
+        assert!(inner.expose(port(filter, "nothing"), true).is_err());
+        assert!(!patch.prune_connectors());
+
+        // Retirer un connecteur, ou le module qu'il montre, débranche le
+        // groupe au prochain ménage.
+        let inner = patch.subpatch_mut(&[group]).unwrap();
+        assert!(inner.unexpose(&port(osc, "pitch"), true));
+        assert!(patch.prune_connectors());
+        assert_eq!(patch.cables().len(), before - 1);
+        patch
+            .subpatch_mut(&[group])
+            .unwrap()
+            .remove_node(filter)
+            .unwrap();
+        assert!(patch.prune_connectors());
+        assert_eq!(patch.cables().len(), before - 2);
+        assert_eq!(patch.node(group).unwrap().input_count(), 0);
+        assert_eq!(patch.validate(), Ok(()));
     }
 
     #[test]
@@ -450,10 +477,11 @@ mod tests {
         assert_eq!(target.node, ids[1]);
     }
 
-    #[test]
-    fn an_imported_group_whose_ids_clash_can_be_ungrouped() {
-        // Le contenu vient d'ailleurs : ses identifiants recouvrent ceux du
-        // patch.
+    /// Patch à l'ancienne : un groupe dont les modules « Entrées » et
+    /// « Sorties » font passer l'entrée 1 dans un VCA et directement vers la
+    /// sortie 1, et le VCA vers la sortie 2. Ses identifiants recouvrent
+    /// ceux du patch.
+    fn old_group() -> (Patch, NodeId) {
         let mut patch = Patch::default_synth();
         let mut inner = Patch::new();
         let input = inner.add_node(ModuleKind::SubInput, [0.0, 0.0]);
@@ -466,20 +494,66 @@ mod tests {
         inner
             .connect(port(vca, "out"), port(output, "in2"))
             .unwrap();
-        let group = patch.add_subpatch(inner, None, [0.0, 600.0]);
+        let group = patch.add_node(ModuleKind::SubPatch, [0.0, 600.0]);
+        patch.node_mut(group).unwrap().inner = Some(Box::new(inner));
         let osc = patch.nodes()[0].id;
         let out = patch.nodes()[3].id;
-        patch.connect(port(osc, "out"), port(group, "in1")).unwrap();
-        patch
-            .connect(port(group, "out1"), port(out, "right"))
-            .unwrap();
-        patch
-            .connect(port(group, "out2"), port(out, "right"))
-            .unwrap();
+        for (from, to) in [
+            (port(osc, "out"), port(group, "in1")),
+            (port(group, "out1"), port(out, "right")),
+            (port(group, "out2"), port(out, "right")),
+        ] {
+            patch.cables.push(Cable { from, to });
+        }
+        (patch, group)
+    }
+
+    #[test]
+    fn an_old_group_gets_connectors_when_it_is_read() {
+        let (old, group) = old_group();
+        let patch = Patch::from_json(&old.to_json()).unwrap();
+        let (osc, out) = (patch.nodes()[0].id, patch.nodes()[3].id);
+        let inner = patch.subpatch(&[group]).unwrap();
+        assert!(inner.nodes().iter().all(|n| !n.kind.is_boundary()));
+        let vca = inner.nodes()[0].id;
+        assert_eq!(
+            inner.connectors(),
+            [
+                Connector {
+                    id: "in1".into(),
+                    port: port(vca, "in"),
+                    input: true,
+                },
+                Connector {
+                    id: "out2".into(),
+                    port: port(vca, "out"),
+                    input: false,
+                },
+            ]
+        );
+        for cable in [
+            (port(osc, "out"), port(group, "in1")),
+            (port(group, "out2"), port(out, "right")),
+            // L'entrée passait tout droit vers la sortie 1.
+            (port(osc, "out"), port(out, "right")),
+        ] {
+            let cable = Cable {
+                from: cable.0,
+                to: cable.1,
+            };
+            assert!(patch.cables().contains(&cable), "{cable:?}");
+        }
+    }
+
+    #[test]
+    fn an_imported_group_whose_ids_clash_can_be_ungrouped() {
+        let (old, group) = old_group();
+        let mut patch = Patch::from_json(&old.to_json()).unwrap();
+        let osc = patch.nodes()[0].id;
+        let out = patch.nodes()[3].id;
 
         patch.ungroup(group).unwrap();
         assert_eq!(patch.validate(), Ok(()));
-        // Le câble qui traversait le groupe relie maintenant ses deux bouts.
         assert!(patch.cables().contains(&Cable {
             from: port(osc, "out"),
             to: port(out, "right"),
@@ -487,6 +561,10 @@ mod tests {
         let vca = patch.nodes().last().unwrap();
         assert_eq!(vca.kind, ModuleKind::Vca);
         assert_eq!(vca.position, [0.0, 600.0]);
+        assert!(patch.cables().contains(&Cable {
+            from: port(osc, "out"),
+            to: port(vca.id, "in"),
+        }));
         assert!(patch.cables().contains(&Cable {
             from: port(vca.id, "out"),
             to: port(out, "right"),
@@ -496,6 +574,28 @@ mod tests {
             Err(PatchError::InvalidSubPatch(osc)),
             "pas un groupe"
         );
+    }
+
+    #[test]
+    fn grouping_inside_a_group_keeps_its_connectors() {
+        let mut patch = Patch::default_synth();
+        let ids: Vec<NodeId> = patch.nodes().iter().map(|n| n.id).collect();
+        let outer = patch.group(&[ids[0], ids[1], ids[2]]).unwrap();
+        let inner = patch.subpatch_mut(&[outer]).unwrap();
+        let before: Vec<String> = inner.connectors().iter().map(|c| c.id.clone()).collect();
+        let nested = inner.group(&[ids[0], ids[1]]).unwrap();
+        assert_eq!(inner.validate(), Ok(()));
+        // Le connecteur de la hauteur passe maintenant par le groupe
+        // imbriqué.
+        let after: Vec<String> = inner.connectors().iter().map(|c| c.id.clone()).collect();
+        assert_eq!(before, after);
+        assert!(inner.connectors().iter().any(|c| c.port.node == nested));
+        assert_eq!(patch.validate(), Ok(()));
+
+        let inner = patch.subpatch_mut(&[outer]).unwrap();
+        inner.ungroup(nested).unwrap();
+        assert!(inner.connectors().iter().all(|c| c.port.node != nested));
+        assert_eq!(patch.validate(), Ok(()));
     }
 
     #[test]

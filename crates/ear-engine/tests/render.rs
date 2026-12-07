@@ -350,13 +350,29 @@ fn grouping_modules_into_a_subpatch_does_not_change_the_sound() {
 fn an_empty_or_unconnected_subpatch_is_silent_and_harmless() {
     let mut patch = Patch::default_synth();
     let out = patch.nodes()[3].id;
-    let sub = patch.add_node(ModuleKind::SubPatch, [0.0, 0.0]);
+    patch.add_node(ModuleKind::SubPatch, [0.0, 0.0]);
+    // Un groupe dont la sortie montre un VCA que rien n'alimente.
+    let mut inner = Patch::new();
+    let vca = inner.add_node(ModuleKind::Vca, [0.0, 0.0]);
+    let port = inner.expose(PortRef::new(vca, "out"), false).unwrap();
+    let sub = patch.add_subpatch(inner, None, [0.0, 200.0]);
     patch
-        .connect(PortRef::new(sub, "out2"), PortRef::new(out, "in"))
+        .connect(PortRef::new(sub, &port), PortRef::new(out, "in"))
         .unwrap();
     let events = reference_events();
     let expected = render(&Patch::default_synth(), SR, 1.0, &events).unwrap();
     assert_eq!(render(&patch, SR, 1.0, &events).unwrap(), expected);
+}
+
+#[test]
+fn a_muted_group_output_lets_no_sound_through() {
+    let mut patch = Patch::default_synth();
+    let ids: Vec<_> = patch.nodes().iter().map(|n| n.id).collect();
+    let group = patch.group(&[ids[0], ids[1]]).unwrap();
+    let events = reference_events();
+    assert!(peak(&render(&patch, SR, 1.0, &events).unwrap()) > 0.01);
+    patch.set_muted(group, "out1", true).unwrap();
+    assert_eq!(peak(&render(&patch, SR, 1.0, &events).unwrap()), 0.0);
 }
 
 #[test]

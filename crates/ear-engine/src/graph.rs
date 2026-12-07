@@ -1,7 +1,7 @@
 //! Compilation d'un patch en graphe exécutable.
 
 use ear_patch::{
-    KEYBOARD_VOICES, MACRO_COUNT, ModuleKind, Node, NodeId, Param, Patch, PatchError,
+    KEYBOARD_VOICES, MACRO_COUNT, MAX_VOICES, ModuleKind, Node, NodeId, Param, Patch, PatchError,
     SEQUENCER_CHORDS,
 };
 
@@ -62,6 +62,19 @@ struct GraphNode {
     /// a un quand même, et la sortie générale deux (gauche et droite, qu'elle
     /// envoie au mix final).
     buffer_count: usize,
+    /// Le nœud mène à une sortie, un enregistreur, un oscilloscope ou règle
+    /// le tempo. Sinon, il n'est pas calculé.
+    alive: bool,
+    /// Le nœud fait partie d'une chaîne jouée par les notes : ses voix
+    /// s'endorment quand elles se taisent.
+    chain: bool,
+    /// Nœud d'une chaîne dont le signal en sort : c'est lui qu'on écoute
+    /// pour savoir si la voix se tait.
+    exit: bool,
+    /// Pour une source de notes : rang de sa sortie « Gate ».
+    gate: Option<usize>,
+    /// Sorties coupées : leur tampon reste muet.
+    muted: [bool; MAX_OUTPUTS],
 }
 
 /// Graphe prêt à être exécuté par le thread audio : nœuds en ordre
@@ -91,6 +104,67 @@ pub struct CompiledGraph {
     macros: [Option<(usize, usize, &'static Param)>; MACRO_COUNT],
     /// Niveau crête récent de chaque sortie mesurée, qui retombe lentement.
     peaks: Vec<f32>,
+    /// Voix endormies : les chaînes jouées par les notes n'y sont pas
+    /// calculées.
+    asleep: [bool; MAX_VOICES],
+    /// Nombre de blocs de suite où chaque voix s'est tue.
+    quiet: [u32; MAX_VOICES],
+    /// Nombre de traitements exécutés au dernier bloc.
+    work: usize,
+}
+
+/// Une voix s'endort après ce nombre de blocs de silence, gate fermé
+/// (une vingtaine de millisecondes).
+const SLEEP_BLOCKS: u32 = 16;
+/// En dessous de ce niveau (-100 dB), une voix est tenue pour muette.
+const SILENCE: f32 = 1e-5;
+
+/// Modules qui donnent les notes : leur gate réveille les voix.
+fn note_source(kind: ModuleKind) -> bool {
+    matches!(
+        kind,
+        ModuleKind::Keyboard | ModuleKind::Sequencer | ModuleKind::PianoRoll
+    )
+}
+
+/// Modules qui comptent même sans câble en sortie : on les entend, on les
+/// voit, ou ils règlent le tempo.
+fn sink(kind: ModuleKind) -> bool {
+    matches!(
+        kind,
+        ModuleKind::Output | ModuleKind::Recorder | ModuleKind::Scope | ModuleKind::Tempo
+    )
+}
+
+/// Rôle de chaque nœud mis à plat, dans l'ordre : vivant, dans une chaîne
+/// jouée par les notes, sortie d'une telle chaîne.
+fn roles(flat: &[FlatNode<'_>]) -> Vec<(bool, bool, bool)> {
+    let count = flat.len();
+    let feeds = |i: usize| flat[i].sources.iter().flatten().map(|&(source, _)| source);
+    let kind = |i: usize| flat[i].node.kind;
+    // Les sources précèdent toujours leurs nœuds.
+    let mut chain = vec![false; count];
+    for i in 0..count {
+        chain[i] = per_voice(kind(i))
+            && !note_source(kind(i))
+            && feeds(i).any(|s| note_source(kind(s)) || chain[s]);
+    }
+    let mut alive = vec![false; count];
+    for i in (0..count).rev() {
+        alive[i] |= sink(kind(i));
+        if alive[i] {
+            for source in feeds(i) {
+                alive[source] = true;
+            }
+        }
+    }
+    let mut exit = vec![false; count];
+    for i in (0..count).filter(|&i| !chain[i]) {
+        for source in feeds(i) {
+            exit[source] |= chain[source];
+        }
+    }
+    (0..count).map(|i| (alive[i], chain[i], exit[i])).collect()
 }
 
 /// Facteur de retombée des niveaux crête, par bloc.
@@ -178,7 +252,8 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
     let mut meter_total = 0;
     let mut scope_total = 0;
     let mut record_total = 0;
-    for flat_node in &flat {
+    let roles = roles(&flat);
+    for (flat_node, &(alive, chain, exit)) in flat.iter().zip(&roles) {
         let node = flat_node.node;
         assert!(node.kind.inputs().len() <= MAX_INPUTS);
         assert!(node.kind.outputs().len() <= MAX_OUTPUTS);
@@ -256,6 +331,18 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
             first_meter: meter_total,
             outputs: node.kind.outputs().len(),
             buffer_count,
+            alive,
+            chain,
+            exit,
+            gate: note_source(node.kind)
+                .then(|| node.kind.output_index("gate"))
+                .flatten(),
+            muted: std::array::from_fn(|output| {
+                node.kind
+                    .outputs()
+                    .get(output)
+                    .is_some_and(|port| node.is_muted(port.id))
+            }),
         });
         buffer_total += buffer_count * node_voices;
         meter_total += node.kind.outputs().len();
@@ -289,6 +376,9 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
         legato,
         macros,
         peaks: vec![0.0; meter_total.min(METER_SLOTS)],
+        asleep: [false; MAX_VOICES],
+        quiet: [0; MAX_VOICES],
+        work: 0,
     })
 }
 
@@ -311,6 +401,17 @@ impl GraphNode {
 }
 
 impl CompiledGraph {
+    /// Nombre de traitements exécutés au dernier bloc : une voix endormie
+    /// ou un module sans effet n'en comptent pas.
+    pub fn work(&self) -> usize {
+        self.work
+    }
+
+    /// Nombre de traitements d'un bloc où tout serait calculé.
+    pub fn full_work(&self) -> usize {
+        self.nodes.iter().map(|node| node.processors.len()).sum()
+    }
+
     /// Nombre de voix entre lesquelles répartir les notes jouées au clavier
     /// (1 : monophonique).
     pub fn voices(&self) -> usize {
@@ -417,11 +518,28 @@ impl CompiledGraph {
         let len = left.len();
         debug_assert_eq!(len, right.len());
         debug_assert!(len <= MAX_BLOCK);
+        // Voix dont un gate s'ouvre, et voix qu'on entend, dans ce bloc.
+        let mut gate_open = [false; MAX_VOICES];
+        let mut loud = [false; MAX_VOICES];
+        self.work = 0;
         for node in &mut self.nodes {
+            if !node.alive {
+                // Ses tampons sont restés muets depuis la compilation.
+                continue;
+            }
             // L'ordre topologique garantit que les sources précèdent le nœud.
             let (sources, rest) = self.buffers.split_at_mut(node.first_buffer);
             let polyphonic = node.processors.len() > 1;
             for (voice, processor) in node.processors.iter_mut().enumerate() {
+                let first = voice * node.buffer_count;
+                if node.chain && self.asleep[voice] && !gate_open[voice] {
+                    // Voix endormie : rien à calculer, rien à entendre.
+                    for buffer in &mut rest[first..first + node.buffer_count] {
+                        buffer[..len].fill(0.0);
+                    }
+                    continue;
+                }
+                self.work += 1;
                 let mut inputs = [[0.0; MAX_BLOCK]; MAX_INPUTS];
                 let mut connected = [false; MAX_INPUTS];
                 for (port, cables) in node.inputs.iter().enumerate() {
@@ -464,9 +582,37 @@ impl CompiledGraph {
                     transport,
                     meters,
                 };
-                let first = voice * node.buffer_count;
                 let outputs = &mut rest[first..first + node.buffer_count];
                 processor.process(&ctx, &inputs, connected, outputs, len);
+                for (buffer, _) in outputs.iter_mut().zip(node.muted).filter(|(_, m)| *m) {
+                    buffer[..len].fill(0.0);
+                }
+                if let Some(gate) = node.gate
+                    && outputs[gate][..len].iter().any(|&x| x != 0.0)
+                {
+                    // Une source à une voix joue dans toutes les voix.
+                    if polyphonic {
+                        gate_open[voice] = true;
+                    } else {
+                        gate_open = [true; MAX_VOICES];
+                    }
+                }
+                if node.exit && !loud[voice] {
+                    loud[voice] = outputs
+                        .iter()
+                        .any(|buffer| buffer[..len].iter().any(|x| x.abs() > SILENCE));
+                }
+            }
+        }
+        // Une voix se tait quand aucun gate ne s'ouvre et qu'on ne l'entend
+        // plus : passé un court délai, elle s'endort.
+        for voice in 0..MAX_VOICES {
+            if gate_open[voice] || loud[voice] {
+                self.quiet[voice] = 0;
+                self.asleep[voice] = false;
+            } else {
+                self.quiet[voice] = self.quiet[voice].saturating_add(1);
+                self.asleep[voice] = self.quiet[voice] >= SLEEP_BLOCKS;
             }
         }
         if let Some(meters) = meters {

@@ -77,6 +77,8 @@ fn act(
         recorder_requests: &mut editor.recorder_requests,
         pick_folder: &mut None,
         jacks: &mut editor.jacks,
+        selected: &[],
+        pin_menu: &mut editor.pin_menu,
     };
     gesture(&mut viewer, &mut editor.snarl);
     viewer.apply_removal(&mut editor.snarl);
@@ -157,18 +159,83 @@ fn wiring_goes_through_the_patch_which_can_refuse() {
 }
 
 #[test]
-fn clearing_a_pin_removes_all_its_cables() {
+fn a_right_click_on_a_pin_opens_its_menu_which_can_unplug_it() {
     let mut patch = Patch::default_synth();
-    let vca = patch.nodes()[2].id;
+    let (vca, env) = (patch.nodes()[2].id, patch.nodes()[4].id);
     let mut editor = editor(&patch);
-    let pin = out_pin(&editor, patch.nodes()[4].id, 0);
+    let pin = out_pin(&editor, env, 0);
     assert_eq!(pin.remotes.len(), 1);
+    // Le clic droit ouvre le menu sans rien débrancher.
     act(&mut editor, &mut patch, |v, s| v.drop_outputs(&pin, s));
+    assert_eq!(patch.cables().len(), 6);
+    let menu = editor.pin_menu.clone().unwrap();
+    assert_eq!((menu.port, menu.input), (PortRef::new(env, "out"), false));
+
+    let changes = editor.unplug_pin(&PortRef::new(env, "out"), false, &mut patch);
+    assert_eq!(changes, [Change::Structure]);
     assert_eq!(patch.cables().len(), 5);
     let pin = in_pin(&editor, vca, 0);
     act(&mut editor, &mut patch, |v, s| v.drop_inputs(&pin, s));
+    assert!(editor.pin_menu.as_ref().unwrap().input);
+    editor.unplug_pin(&PortRef::new(vca, "in"), true, &mut patch);
     assert_eq!(patch.cables().len(), 4);
     assert_eq!(editor.snarl.wires().count(), 4);
+}
+
+#[test]
+fn a_jack_inside_a_group_can_be_shown_on_the_group() {
+    let mut patch = Patch::default_synth();
+    let ids: Vec<NodeId> = patch.nodes().iter().map(|n| n.id).collect();
+    let (osc, filter) = (ids[0], ids[1]);
+    let mut editor = editor(&patch);
+    // Clic droit sur l'oscillateur, sélectionné avec le filtre : « Grouper ».
+    assert_eq!(
+        editor.group(&[osc, filter], &mut patch),
+        [Change::Structure]
+    );
+    let group = patch
+        .nodes()
+        .iter()
+        .find(|n| n.kind == ModuleKind::SubPatch)
+        .unwrap()
+        .id;
+    let node = patch.node(group).unwrap();
+    assert_eq!((node.input_count(), node.output_count()), (1, 1));
+    assert_eq!(node.input(0).unwrap().label, "Oscillateur · Hauteur");
+
+    // Dans le groupe, la fréquence du filtre devient un connecteur.
+    editor.open_subpatch(group, &patch);
+    let cutoff = PortRef::new(filter, "param:cutoff");
+    assert_eq!(
+        editor.toggle_connector(&cutoff, true, &mut patch),
+        [Change::Structure]
+    );
+    let node = patch.node(group).unwrap();
+    assert_eq!(node.input_count(), 2);
+    assert_eq!(node.input(1).unwrap().kind, ear_patch::SignalKind::Control);
+    // Dedans, la prise montrée porte un T ; dehors, l'entrée de contrôle
+    // est une prise dans le bas du groupe. Les deux se dessinent.
+    let ctx = egui::Context::default();
+    frame(&ctx, &mut editor, &mut patch);
+    frame(&ctx, &mut editor, &mut patch);
+
+    // Dehors, on la câble ; la retirer emporte le câble.
+    editor.close_to(0, &patch);
+    frame(&ctx, &mut editor, &mut patch);
+    frame(&ctx, &mut editor, &mut patch);
+    assert!(
+        editor.jacks.spot(group, 1).is_some(),
+        "prise dans le bas du groupe"
+    );
+    let lfo = patch.add_node(ModuleKind::Lfo, [0.0, 0.0]);
+    patch
+        .connect(PortRef::new(lfo, "out"), PortRef::new(group, "in2"))
+        .unwrap();
+    editor.open_subpatch(group, &patch);
+    editor.toggle_connector(&cutoff, true, &mut patch);
+    patch.prune_connectors();
+    assert!(patch.cables().iter().all(|c| c.from.node != lfo));
+    assert_eq!(patch.validate(), Ok(()));
 }
 
 #[test]
@@ -358,10 +425,11 @@ fn modules_can_be_grouped_then_opened_and_edited_inside() {
     assert_eq!(editor.snarl.wires().count(), patch.cables().len());
     frame(&ctx, &mut editor, &mut patch);
 
-    // On entre : la vue montre le contenu, avec ses frontières.
+    // On entre : la vue montre le contenu ; ses prises reliées dehors
+    // sont des connecteurs.
     editor.open_subpatch(group, &patch);
     assert_eq!(editor.path(), [group]);
-    assert_eq!(editor.snarl.node_ids().count(), 4);
+    assert_eq!(editor.snarl.node_ids().count(), 2);
     assert_eq!(frame(&ctx, &mut editor, &mut patch), []);
 
     // Un réglage fait à l'intérieur recompile le patch.
@@ -1014,4 +1082,61 @@ fn a_cable_plugged_into_a_jack_modulates_the_setting() {
     );
     // La vue rebâtie depuis le patch retrouve le câble sur la prise.
     assert_eq!(build_snarl(&patch).wires().count(), 1);
+}
+
+/// Dessine une image de l'éditeur avec ces événements.
+fn frame_with(
+    ctx: &egui::Context,
+    editor: &mut PatchEditor,
+    patch: &mut Patch,
+    events: Vec<egui::Event>,
+) -> Vec<Change> {
+    let mut changes = Vec::new();
+    let input = egui::RawInput {
+        events,
+        ..Default::default()
+    };
+    let _ = ctx.run(input, |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            changes = editor.show(ui, patch);
+        });
+    });
+    changes
+}
+
+#[test]
+fn a_click_on_an_audio_output_mutes_it_and_another_brings_it_back() {
+    let mut patch = Patch::new();
+    let osc = patch.add_node(ModuleKind::Oscillator, [0.0, 0.0]);
+    let lfo = patch.add_node(ModuleKind::Lfo, [0.0, 300.0]);
+    let mut editor = editor(&patch);
+    let ctx = egui::Context::default();
+    for _ in 0..2 {
+        frame(&ctx, &mut editor, &mut patch);
+    }
+    // Les sorties audio ont un bouton, pas les sorties de contrôle.
+    let place = editor.jacks.speaker(osc, 0).expect("bouton son");
+    assert!(place.is_positive());
+    assert!(editor.jacks.speaker(lfo, 0).is_none());
+
+    let click = |pressed| egui::Event::PointerButton {
+        pos: place.center(),
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let mut toggle = |patch: &mut Patch| {
+        frame_with(
+            &ctx,
+            &mut editor,
+            patch,
+            vec![egui::Event::PointerMoved(place.center()), click(true)],
+        );
+        frame_with(&ctx, &mut editor, patch, vec![click(false)]);
+        frame(&ctx, &mut editor, patch)
+    };
+    toggle(&mut patch);
+    assert!(patch.node(osc).unwrap().is_muted("out"), "coupé");
+    toggle(&mut patch);
+    assert!(!patch.node(osc).unwrap().is_muted("out"), "rétabli");
 }
