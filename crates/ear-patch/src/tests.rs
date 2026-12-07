@@ -680,3 +680,31 @@ fn the_first_tempo_module_of_the_main_patch_sets_the_tempo() {
     assert_eq!(patch.node(first).unwrap().param("bpm"), Some(300.0));
     assert_eq!(ModuleKind::from_id("tempo"), Some(ModuleKind::Tempo));
 }
+
+#[test]
+fn a_tempo_program_is_checked_and_saved() {
+    let mut patch = Patch::new();
+    let tempo = patch.add_node(ModuleKind::Tempo, [0.0, 0.0]);
+    let osc = patch.add_node(ModuleKind::Oscillator, [0.0, 0.0]);
+    let step = |seconds, bpm, ramp| TempoStep { seconds, bpm, ramp };
+    let program = vec![
+        step(20.0, 60.0, false),
+        step(10.0, 120.0, false),
+        step(5.0, 40.0, true),
+    ];
+    patch.set_program(tempo, program.clone()).unwrap();
+    // Un tempo hors plage, une durée nulle ou un autre module : refusés.
+    for bad in [step(1.0, 500.0, false), step(0.0, 60.0, false)] {
+        assert_eq!(
+            patch.set_program(tempo, vec![bad]),
+            Err(PatchError::InvalidProgram(tempo))
+        );
+    }
+    assert_eq!(
+        patch.set_program(osc, program.clone()),
+        Err(PatchError::InvalidProgram(osc))
+    );
+    let restored = Patch::from_json(&patch.to_json()).unwrap();
+    assert_eq!(restored.node(tempo).unwrap().program(), program.as_slice());
+    assert_eq!(restored.node(tempo).unwrap().param("loop"), Some(1.0));
+}

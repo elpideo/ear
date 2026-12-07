@@ -9,7 +9,7 @@ use std::f32::consts::{PI, TAU};
 use ear_patch::{
     ClipNote, KEYBOARD_OCTAVE_CENTER, KEYBOARD_VOICES, ModuleKind, PIANO_ROLL_BARS,
     SCOPE_DECIMATIONS, SEQUENCER_CHORDS, SEQUENCER_FIRST_STEP_PARAM, SEQUENCER_RATES,
-    SEQUENCER_STEPS,
+    SEQUENCER_STEPS, TempoStep,
 };
 
 use crate::effects::{Delay, Distortion, Math, Mixer, Module, Noise, Reverb, SampleData, Sampler};
@@ -512,19 +512,118 @@ pub(crate) struct Recorder {
 
 /// Module « Tempo » : son réglage cadence le patch (le moteur le lit), et
 /// il sort une impulsion à chaque temps et à chaque mesure, d'après la
-/// position de lecture.
+/// position de lecture. Avec un programme, le tempo suit ses segments depuis
+/// le début de la lecture.
 #[derive(Clone, Debug)]
 pub(crate) struct Tempo {
-    /// Tempo réglé, en battements par minute.
+    /// Tempo réglé, en battements par minute : celui du patch sans
+    /// programme, et le départ de la première rampe avec.
     pub bpm: f32,
+    /// Le programme recommence quand il est fini, au lieu de garder son
+    /// dernier tempo.
+    pub looping: bool,
+    program: Vec<TempoStep>,
+    /// Échantillons écoulés depuis le début de la lecture : compter en
+    /// entiers garde les changements de segment exacts.
+    elapsed: u64,
+    /// Fréquence d'échantillonnage du dernier bloc.
+    sample_rate: f64,
+    /// La lecture était lancée au bloc précédent.
+    was_playing: bool,
 }
 
 /// Temps par mesure, pour la sortie « Mesure ».
 const BEATS_PER_BAR: f64 = 4.0;
 
 impl Tempo {
-    fn process(&self, ctx: &Context, beat: &mut [f32], bar: &mut [f32]) {
+    pub fn new(program: &[TempoStep]) -> Self {
+        Self {
+            bpm: 120.0,
+            looping: true,
+            program: program.to_vec(),
+            elapsed: 0,
+            sample_rate: 0.0,
+            was_playing: false,
+        }
+    }
+
+    /// Secondes écoulées depuis le début de la lecture.
+    fn seconds(&self) -> f64 {
+        if self.sample_rate > 0.0 {
+            self.elapsed as f64 / self.sample_rate
+        } else {
+            0.0
+        }
+    }
+
+    /// Durée totale du programme, en secondes.
+    fn length(&self) -> f64 {
+        self.program.iter().map(|s| f64::from(s.seconds)).sum()
+    }
+
+    /// Tempo du programme `seconds` après le début de la lecture ; le
+    /// réglage s'il n'y a pas de programme.
+    pub fn tempo_at(&self, seconds: f64) -> f64 {
+        let length = self.length();
+        if self.program.is_empty() || length <= 0.0 {
+            return f64::from(self.bpm);
+        }
+        let mut time = if self.looping {
+            seconds.rem_euclid(length)
+        } else {
+            seconds
+        };
+        let mut previous = f64::from(self.bpm);
+        for step in &self.program {
+            let duration = f64::from(step.seconds);
+            let target = f64::from(step.bpm);
+            if time < duration {
+                return if step.ramp {
+                    previous + (target - previous) * time / duration
+                } else {
+                    target
+                };
+            }
+            time -= duration;
+            previous = target;
+        }
+        previous
+    }
+
+    /// Tempo du prochain bloc. Arrêté, ou au premier bloc d'une lecture :
+    /// celui du début du programme.
+    pub fn tempo(&self, playing: bool) -> f64 {
+        if playing && self.was_playing {
+            self.tempo_at(self.seconds())
+        } else {
+            self.tempo_at(0.0)
+        }
+    }
+
+    /// Position dans le programme, en secondes depuis son début (boucle
+    /// comprise) ; `None` sans programme ou à l'arrêt.
+    pub fn position(&self) -> Option<f64> {
+        let length = self.length();
+        if self.program.is_empty() || !self.was_playing {
+            return None;
+        }
+        Some(if self.looping {
+            self.seconds().rem_euclid(length)
+        } else {
+            self.seconds().min(length)
+        })
+    }
+
+    fn process(&mut self, ctx: &Context, beat: &mut [f32], bar: &mut [f32]) {
         let transport = ctx.transport;
+        self.sample_rate = f64::from(ctx.sample_rate);
+        if transport.playing && !self.was_playing {
+            self.elapsed = 0;
+        }
+        if transport.playing {
+            self.elapsed += beat.len() as u64;
+        }
+        self.was_playing = transport.playing;
         let beats_per_sample = transport.tempo / 60.0 / f64::from(ctx.sample_rate);
         for (i, (beat, bar)) in beat.iter_mut().zip(bar.iter_mut()).enumerate() {
             let position = transport.beats + beats_per_sample * i as f64;
@@ -610,7 +709,7 @@ impl Processor {
             Some(params.get(index)?.round() as usize)
         };
         let mut processor = match kind {
-            ModuleKind::Tempo => Processor::Tempo(Tempo { bpm: 120.0 }),
+            ModuleKind::Tempo => Processor::Tempo(Tempo::new(&[])),
             ModuleKind::Keyboard => Processor::Keyboard(Keyboard {
                 octave: 0.0,
                 seen_trigger: None,
@@ -694,6 +793,13 @@ impl Processor {
     }
 
     /// Règle un paramètre, désigné par son rang dans [`ModuleKind::params`].
+    /// Donne son programme à un module « Tempo » ; sans effet ailleurs.
+    pub fn set_program(&mut self, program: &[TempoStep]) {
+        if let Processor::Tempo(tempo) = self {
+            tempo.program = program.to_vec();
+        }
+    }
+
     pub fn set_param(&mut self, index: usize, value: f32) {
         with_module!(self, module => return module.set_param(index, value), _ => {});
         if let Processor::Sequencer(sequencer) = self {
@@ -727,6 +833,7 @@ impl Processor {
                 roll.length = 4.0 * bars.unwrap_or(1) as f64;
             }
             (Processor::Tempo(tempo), 0) => tempo.bpm = value,
+            (Processor::Tempo(tempo), 1) => tempo.looping = value >= 0.5,
             (Processor::Keyboard(k), 0) => k.octave = value - KEYBOARD_OCTAVE_CENTER,
             (Processor::Oscillator(o), 0) => o.waveform = Waveform::from_param(value),
             (Processor::Oscillator(o), 1) => {
@@ -810,6 +917,12 @@ impl Processor {
                 new.seen_trigger = old.seen_trigger;
                 new.held = old.held;
             }
+            (Processor::Tempo(new), Processor::Tempo(old)) => {
+                // Le programme a pu changer : la lecture y reste où elle en est.
+                new.elapsed = old.elapsed;
+                new.sample_rate = old.sample_rate;
+                new.was_playing = old.was_playing;
+            }
             (Processor::PianoRoll(new), Processor::PianoRoll(old)) => {
                 // Les notes ont pu changer : seule la hauteur tenue se reprend.
                 new.pitch = old.pitch;
@@ -859,6 +972,10 @@ impl Processor {
                 e.gate = false;
             }
             Processor::Lfo(l) => l.phase = 0.0,
+            Processor::Tempo(tempo) => {
+                tempo.elapsed = 0;
+                tempo.was_playing = false;
+            }
             Processor::PianoRoll(roll) => {
                 roll.playing = None;
                 roll.pitch = 0.0;

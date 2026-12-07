@@ -52,6 +52,11 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   premier temps de chaque mesure de quatre, pendant la lecture. Seul le
   premier module « Tempo » du patch principal règle le tempo ; dans un hôte,
   la position de lecture reste celle de l'hôte.
+- Son programme enchaîne des segments dès la lecture : chacun a une durée en
+  secondes, un tempo, et y saute d'un coup ou y mène par une rampe. À la fin,
+  il recommence ou garde son dernier tempo (réglage « Boucle »). Pendant la
+  lecture, le segment joué est marqué ▶ et la barre du haut montre le tempo
+  joué.
 - Clic droit sur un potentiomètre : le confier à l'une des huit macros, que
   l'hôte peut automatiser. Cela vaut aussi à l'intérieur d'un sous-patch.
 - Le module « Piano roll » joue en boucle une mélodie dessinée sur sa
@@ -135,6 +140,9 @@ macro 1 = filtre.cutoff
 - Un groupe s'écrit `nom = sub_patch "Titre" { … }`. À l'intérieur,
   `expose in1 = module.port` montre une prise sur le groupe sous le nom
   `in1` ; dehors, on la câble comme `nom.in1`.
+- Le programme d'un module « Tempo » s'écrit
+  `tempo(program=[20:60, 10:120, 5:40:ramp])` : durée en secondes, tempo,
+  et `:ramp` pour y arriver progressivement.
 - Une macro s'écrit `macro 1 = module.réglage`, toujours au niveau principal ;
   pour un module rangé dans un sous-patch, `macro 1 = groupe.module.réglage`.
 - Les erreurs sont signalées avec leur numéro de ligne, et un script fautif

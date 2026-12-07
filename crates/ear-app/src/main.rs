@@ -322,10 +322,22 @@ impl EarApp {
                 && let Some(id) = module
                 && let Ok(value) = self.patch.set_param(id, "bpm", self.tempo as f32)
             {
-                // Seul réglage du module : rang 0.
+                // Le tempo est le premier réglage du module : rang 0.
                 self.resync |= self.handle.lock().set_param(id, 0, value).is_err();
             }
             changed |= field.changed();
+            // Pendant un programme de tempo, le tempo joué à côté du réglage.
+            let reading = {
+                let handle = self.handle.lock();
+                let meters = handle.meters();
+                meters
+                    .program_position()
+                    .map(|position| (meters.tempo(), position))
+            };
+            if let Some((tempo, position)) = reading {
+                ui.label(format!("▶ {tempo:.0} bpm"))
+                    .on_hover_text(format!("Programme de tempo : {position:.1} s."));
+            }
             if changed {
                 let _ = self.handle.lock().set_playback(self.playing, self.tempo);
             }

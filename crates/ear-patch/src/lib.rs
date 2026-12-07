@@ -38,7 +38,8 @@ pub use script::{ScriptError, from_script, to_script};
 ///   repliés.
 /// - 7 : prises de réglage, sorties coupées, connecteurs de groupe à la
 ///   place des modules « Entrées » et « Sorties ».
-pub const FORMAT_VERSION: u32 = 7;
+/// - 8 : programme de tempo.
+pub const FORMAT_VERSION: u32 = 8;
 
 /// Identifiant stable d'un nœud : jamais réutilisé au sein d'un patch.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -61,6 +62,10 @@ pub struct Node {
     /// Notes d'un piano roll, triées par début.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     notes: Vec<ClipNote>,
+    /// Programme d'un module « Tempo » : segments joués l'un après l'autre
+    /// depuis le début de la lecture.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    program: Vec<TempoStep>,
     /// Nom donné à un sous-patch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
@@ -94,6 +99,31 @@ pub struct ClipNote {
     pub note: u8,
 }
 
+/// Segment du programme d'un module « Tempo ». Pendant `seconds` secondes,
+/// le tempo vaut `bpm` ; avec `ramp`, il y arrive progressivement depuis
+/// celui du segment précédent (le réglage du module pour le premier) au lieu
+/// d'y sauter d'un coup.
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TempoStep {
+    pub seconds: f32,
+    pub bpm: f32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ramp: bool,
+}
+
+impl TempoStep {
+    /// Durée maximale d'un segment, en secondes.
+    pub const MAX_SECONDS: f32 = 3600.0;
+
+    fn is_valid(&self) -> bool {
+        let (min, max) = TEMPO_RANGE;
+        self.seconds.is_finite()
+            && self.seconds > 0.0
+            && self.seconds <= Self::MAX_SECONDS
+            && (min..=max).contains(&self.bpm)
+    }
+}
+
 impl MacroTarget {
     /// Module du patch principal dont dépend la cible : elle-même, ou le
     /// premier sous-patch qui la contient.
@@ -121,6 +151,7 @@ impl Node {
             params: BTreeMap::new(),
             sample: None,
             notes: Vec::new(),
+            program: Vec::new(),
             label: None,
             inner: (kind == ModuleKind::SubPatch).then(|| Box::new(Patch::new())),
             device: None,
@@ -154,6 +185,11 @@ impl Node {
     /// Notes d'un piano roll, triées par début.
     pub fn notes(&self) -> &[ClipNote] {
         &self.notes
+    }
+
+    /// Programme d'un module « Tempo » ; vide pour les autres modules.
+    pub fn program(&self) -> &[TempoStep] {
+        &self.program
     }
 
     /// Indique si la sortie `port` est coupée.
@@ -596,6 +632,16 @@ impl Patch {
         Ok(())
     }
 
+    /// Remplace le programme d'un module « Tempo » (vide : pas de programme).
+    pub fn set_program(&mut self, id: NodeId, program: Vec<TempoStep>) -> Result<(), PatchError> {
+        let node = self.node_mut(id)?;
+        if node.kind != ModuleKind::Tempo || program.iter().any(|s| !s.is_valid()) {
+            return Err(PatchError::InvalidProgram(id));
+        }
+        node.program = program;
+        Ok(())
+    }
+
     /// Vérifie qu'un câble relie deux ports existants et compatibles.
     fn check_cable(&self, cable: &Cable) -> Result<(), PatchError> {
         let from = self
@@ -861,6 +907,10 @@ impl Patch {
             let allowed = node.kind == ModuleKind::PianoRoll || node.notes.is_empty();
             if !allowed || !sorted || node.notes.iter().any(|n| !n.is_valid()) {
                 return Err(PatchError::InvalidNotes(node.id));
+            }
+            let allowed = node.kind == ModuleKind::Tempo || node.program.is_empty();
+            if !allowed || node.program.iter().any(|s| !s.is_valid()) {
+                return Err(PatchError::InvalidProgram(node.id));
             }
             for (name, &value) in &node.params {
                 let Some(param) = node.kind.params().iter().find(|p| p.id == name) else {

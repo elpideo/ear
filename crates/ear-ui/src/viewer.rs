@@ -3,7 +3,7 @@
 
 use ear_patch::{
     Cable, MACRO_COUNT, MacroTarget, ModuleKind, NodeId, PIANO_ROLL_BARS, Param, Patch, PortInfo,
-    PortRef, SEQUENCER_FIRST_STEP_PARAM, SEQUENCER_STEPS, SignalKind,
+    PortRef, SEQUENCER_FIRST_STEP_PARAM, SEQUENCER_STEPS, SignalKind, TEMPO_RANGE, TempoStep,
 };
 use egui::{Align, Color32, Layout, Painter, Pos2, Rect, Style, Ui, Vec2, pos2, vec2};
 use egui_snarl::ui::{AnyPins, PinInfo, PinWireInfo, SnarlPin, SnarlStyle, SnarlViewer};
@@ -349,6 +349,8 @@ pub(crate) struct Viewer<'a> {
     pub pressed: &'a mut Option<(NodeId, u8)>,
     /// Touches que le moteur tient, un bit par note MIDI.
     pub held_notes: u128,
+    /// Programme de tempo en cours : tempo joué et position, en secondes.
+    pub program_reading: Option<(f64, f64)>,
     /// Position de chaque macro chez l'hôte, si elle est connue : un
     /// potentiomètre piloté par une macro la suit.
     pub macro_values: Option<[f32; MACRO_COUNT]>,
@@ -837,6 +839,121 @@ impl Viewer<'_> {
         }
     }
 
+    /// Programme d'un module « Tempo » : une ligne par segment (durée,
+    /// tempo, saut ou rampe), et pendant la lecture le segment joué.
+    fn show_program(&mut self, id: NodeId, ui: &mut Ui, scale: f32) {
+        let Some(node) = self.patch.node(id) else {
+            return;
+        };
+        let mut program = node.program().to_vec();
+        let start = node.param("bpm").unwrap_or(120.0);
+        // Seul le premier module « Tempo » du patch principal règle le tempo.
+        let master = self.path.is_empty() && self.patch.tempo_module() == Some(id);
+        let reading = self.program_reading.filter(|_| master);
+        let current = reading.and_then(|(_, position)| {
+            let mut end = 0.0;
+            program.iter().position(|step| {
+                end += f64::from(step.seconds);
+                position < end
+            })
+        });
+        let small = |text: String| egui::RichText::new(text).small();
+        ui.add_space(4.0 * scale);
+        ui.horizontal(|ui| {
+            ui.label(small("Programme".to_owned()).strong());
+            if let Some((tempo, position)) = reading {
+                let total: f32 = program.iter().map(|s| s.seconds).sum();
+                ui.label(small(format!(
+                    "▶ {tempo:.0} bpm · {position:.1} / {total} s"
+                )));
+            }
+        });
+        let mut edited = false;
+        let mut commit = false;
+        let mut removed = None;
+        let (min, max) = TEMPO_RANGE;
+        for (index, step) in program.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                let marker = if current == Some(index) { "▶" } else { "" };
+                ui.add_sized(
+                    vec2(12.0 * scale, 0.0),
+                    egui::Label::new(small(marker.into())),
+                );
+                let seconds = ui
+                    .add(
+                        egui::DragValue::new(&mut step.seconds)
+                            .range(0.1..=TempoStep::MAX_SECONDS)
+                            .speed(0.1)
+                            .max_decimals(1)
+                            .suffix(" s"),
+                    )
+                    .on_hover_text("Durée du segment.");
+                let bpm = ui
+                    .add(
+                        egui::DragValue::new(&mut step.bpm)
+                            .range(min..=max)
+                            .speed(0.5)
+                            .max_decimals(1)
+                            .suffix(" bpm"),
+                    )
+                    .on_hover_text("Tempo du segment.");
+                for response in [seconds, bpm] {
+                    edited |= response.changed();
+                    commit |=
+                        response.drag_stopped() || (response.changed() && !response.dragged());
+                }
+                let (label, tip) = if step.ramp {
+                    ("rampe", "Le tempo y arrive progressivement. Clic : saut.")
+                } else {
+                    ("saut", "Le tempo y saute d'un coup. Clic : rampe.")
+                };
+                if ui.button(small(label.into())).on_hover_text(tip).clicked() {
+                    step.ramp = !step.ramp;
+                    edited = true;
+                    commit = true;
+                }
+                if ui
+                    .button(small("×".into()))
+                    .on_hover_text("Retirer ce segment.")
+                    .clicked()
+                {
+                    removed = Some(index);
+                }
+            });
+        }
+        if let Some(index) = removed {
+            program.remove(index);
+            edited = true;
+            commit = true;
+        }
+        let add = ui
+            .button(small("+ Segment".into()))
+            .on_hover_text(if program.is_empty() {
+                "Le tempo suivra les segments, l'un après l'autre, dès la lecture. \
+                 Sans programme, il reste celui du réglage."
+            } else {
+                "Ajouter un segment à la fin."
+            });
+        if add.clicked() {
+            let bpm = program.last().map_or(start, |s| s.bpm);
+            program.push(TempoStep {
+                seconds: 10.0,
+                bpm,
+                ramp: false,
+            });
+            edited = true;
+            commit = true;
+        }
+        if edited && self.patch.set_program(id, program).is_err() {
+            return;
+        }
+        // Le moteur ne reprend le programme qu'au relâcher d'une valeur
+        // glissée, pas à chaque image.
+        if commit {
+            self.changes.push(Change::Structure);
+        }
+    }
+
     /// Champ de saisie du fichier d'un échantillonneur. Le chemin n'est
     /// appliqué qu'à la validation (Entrée ou clic ailleurs), pour ne pas
     /// relire un fichier à chaque caractère.
@@ -1286,6 +1403,9 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
                 self.show_params(id, kind, after_steps..kind.params().len(), ui, scale);
             } else {
                 self.show_params(id, kind, 0..kind.params().len(), ui, scale);
+            }
+            if kind == ModuleKind::Tempo {
+                self.show_program(id, ui, scale);
             }
         });
     }

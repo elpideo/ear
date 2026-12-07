@@ -5,7 +5,7 @@ use ear_patch::{
     SEQUENCER_CHORDS,
 };
 
-use crate::dsp::{Context, MAX_BLOCK, MAX_INPUTS, MAX_OUTPUTS, Processor, Voice};
+use crate::dsp::{Context, MAX_BLOCK, MAX_INPUTS, MAX_OUTPUTS, Processor, Tempo, Voice};
 use crate::engine::Transport;
 use crate::flatten::{FlatId, FlatNode, flat_id_at, flatten};
 use crate::meters::{METER_SLOTS, MeterBank, RECORD_SLOTS, SCOPE_SLOTS};
@@ -315,14 +315,16 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
             id: flat_node.id,
             processors: (0..node_voices)
                 .map(|voice| {
-                    Processor::new(
+                    let mut processor = Processor::new(
                         node.kind,
                         node.param_values(),
                         voice,
                         sample.clone(),
                         node.notes(),
                         scope,
-                    )
+                    );
+                    processor.set_program(node.program());
+                    processor
                 })
                 .collect(),
             inputs,
@@ -426,11 +428,21 @@ impl CompiledGraph {
 
     /// Tempo réglé par le module « Tempo » du patch, s'il y en a un :
     /// il remplace celui de l'hôte. Une modulation prend effet au bloc
-    /// suivant.
-    pub(crate) fn tempo(&self) -> Option<f64> {
+    /// suivant ; un programme le fait varier pendant la lecture.
+    pub(crate) fn tempo(&self, playing: bool) -> Option<f64> {
+        self.tempo_module().map(|tempo| tempo.tempo(playing))
+    }
+
+    /// Position dans le programme du module « Tempo », en secondes ; `None`
+    /// sans programme ou à l'arrêt.
+    pub(crate) fn program_position(&self) -> Option<f64> {
+        self.tempo_module()?.position()
+    }
+
+    fn tempo_module(&self) -> Option<&Tempo> {
         let node = &self.nodes[self.tempo?];
         match node.processors.first()? {
-            Processor::Tempo(tempo) => Some(f64::from(tempo.bpm)),
+            Processor::Tempo(tempo) => Some(tempo),
             _ => None,
         }
     }

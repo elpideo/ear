@@ -484,15 +484,19 @@ const TEMPO_OUTPUTS: &[Port] = &[
 ];
 /// Plage du tempo, en battements par minute.
 pub const TEMPO_RANGE: (f32, f32) = (20.0, 300.0);
-const TEMPO_PARAMS: &[Param] = &[Param::continuous(
-    "bpm",
-    "Tempo",
-    TEMPO_RANGE.0,
-    TEMPO_RANGE.1,
-    120.0,
-    "bpm",
-    Linear,
-)];
+const TEMPO_PARAMS: &[Param] = &[
+    Param::continuous(
+        "bpm",
+        "Tempo",
+        TEMPO_RANGE.0,
+        TEMPO_RANGE.1,
+        120.0,
+        "bpm",
+        Linear,
+    ),
+    // Fin du programme : il recommence, ou garde son dernier tempo.
+    Param::choice("loop", "Boucle", &["Non", "Oui"], 1),
+];
 
 /// Durée d'un rendu hors ligne de l'enregistreur, en secondes.
 const RECORDER_PARAMS: &[Param] =

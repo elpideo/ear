@@ -22,7 +22,13 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
              les mesures. Il remplace le tempo de la barre du haut, qui le reprend ; sa \
              prise permet de faire varier le tempo. Seul le premier module « Tempo » du \
              patch principal règle le tempo ; dans un hôte, la position de lecture reste \
-             celle de l'hôte.",
+             celle de l'hôte.\n\n\
+             Programme : « + Segment » ajoute une ligne (durée en secondes, tempo, saut ou \
+             rampe). Dès la lecture, le tempo suit les segments l'un après l'autre : un \
+             saut change le tempo d'un coup au début du segment, une rampe y mène \
+             progressivement pendant le segment, depuis le tempo du segment précédent (le \
+             réglage pour le premier). À la fin, le programme recommence ou garde son \
+             dernier tempo, selon « Boucle ». Le segment joué est marqué ▶.",
             "« Temps » vaut 1 pendant la première moitié de chaque temps, « Mesure » \
              pendant celle du premier temps de chaque mesure de quatre temps, lecture \
              lancée : branchez-les sur le gate d'une enveloppe ou d'un échantillonneur \
@@ -269,7 +275,13 @@ pub(crate) fn param_help(kind: ModuleKind, param: &str) -> Option<&'static str> 
         }
     }
     let text = match (kind, param) {
-        (ModuleKind::Tempo, "bpm") => "Battements par minute de tout le patch.",
+        (ModuleKind::Tempo, "bpm") => {
+            "Battements par minute de tout le patch. Avec un programme, tempo de départ \
+             de la première rampe."
+        }
+        (ModuleKind::Tempo, "loop") => {
+            "Fin du programme : « Oui » le fait recommencer, « Non » garde son dernier tempo."
+        }
         (ModuleKind::Keyboard, "octave") => "Décale toutes les notes d'une à trois octaves.",
         (ModuleKind::Keyboard | ModuleKind::PianoRoll, "voices") => {
             "Nombre de notes jouées à la fois. Au-delà de 1, les modules qui suivent sont \

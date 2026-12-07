@@ -60,6 +60,7 @@ fn act(
         removal: &mut removal,
         pressed: &mut editor.pressed,
         held_notes: editor.held_notes,
+        program_reading: None,
         macro_values: editor.macro_values,
         macros: &macros,
         path: &editor.path,
@@ -1139,4 +1140,22 @@ fn a_click_on_an_audio_output_mutes_it_and_another_brings_it_back() {
     assert!(patch.node(osc).unwrap().is_muted("out"), "coupé");
     toggle(&mut patch);
     assert!(!patch.node(osc).unwrap().is_muted("out"), "rétabli");
+}
+
+#[test]
+fn drawing_a_tempo_program_changes_nothing_by_itself() {
+    let mut patch = Patch::new();
+    let tempo = patch.add_node(ModuleKind::Tempo, [0.0, 0.0]);
+    let step = |seconds, bpm, ramp| ear_patch::TempoStep { seconds, bpm, ramp };
+    patch
+        .set_program(tempo, vec![step(20.0, 60.0, false), step(5.0, 40.0, true)])
+        .unwrap();
+    let original = patch.clone();
+    let mut editor = editor(&patch);
+    editor.set_program_reading(Some((52.0, 22.0)));
+    let ctx = egui::Context::default();
+    for _ in 0..3 {
+        assert_eq!(frame(&ctx, &mut editor, &mut patch), []);
+    }
+    assert_eq!(patch, original);
 }

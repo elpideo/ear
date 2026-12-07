@@ -14,7 +14,9 @@
 
 use std::fmt;
 
-use crate::{ClipNote, MACRO_COUNT, ModuleKind, NodeId, PARAM_PORT_PREFIX, Param, Patch, PortRef};
+use crate::{
+    ClipNote, MACRO_COUNT, ModuleKind, NodeId, PARAM_PORT_PREFIX, Param, Patch, PortRef, TempoStep,
+};
 
 /// Erreur de lecture d'un script, avec la ligne fautive.
 #[derive(Clone, Debug, PartialEq)]
@@ -428,6 +430,12 @@ impl Parser {
                     .set_notes(id, notes)
                     .or_else(|e| error(line, e.to_string()));
             }
+            (ModuleKind::Tempo, "program") => {
+                let program = self.program()?;
+                return patch
+                    .set_program(id, program)
+                    .or_else(|e| error(line, e.to_string()));
+            }
             _ => {}
         }
         let Some(param) = kind.params().iter().find(|p| p.id == name) else {
@@ -524,6 +532,35 @@ impl Parser {
             }
         }
         Ok(notes)
+    }
+
+    /// `[secondes:bpm, secondes:bpm:ramp, …]` : `ramp` amène le tempo
+    /// progressivement, sinon il saute.
+    fn program(&mut self) -> Result<Vec<TempoStep>> {
+        self.symbol('[')?;
+        let mut program = Vec::new();
+        while !self.accept(']') {
+            let seconds = self.number("la durée d'un segment, en secondes")?;
+            self.symbol(':')?;
+            let bpm = self.number("le tempo d'un segment")?;
+            let ramp = if self.accept(':') {
+                let line = self.line();
+                match self.word("« ramp » ou « jump »")?.as_str() {
+                    "ramp" => true,
+                    "jump" => false,
+                    other => {
+                        return error(line, format!("« {other} » : « ramp » ou « jump » attendu"));
+                    }
+                }
+            } else {
+                false
+            };
+            program.push(TempoStep { seconds, bpm, ramp });
+            if !self.accept(',') && self.peek() != Some(&Token::Symbol(']')) {
+                return self.unexpected("« , » ou « ] »");
+            }
+        }
+        Ok(program)
     }
 
     /// `module` ou `module.port`.
@@ -718,6 +755,17 @@ fn write_level(patch: &Patch, indent: usize, out: &mut String) {
                     .collect();
                 settings.push(format!("notes=[{}]", notes.join(", ")));
             }
+            if !node.program().is_empty() {
+                let steps: Vec<String> = node
+                    .program()
+                    .iter()
+                    .map(|s| {
+                        let ramp = if s.ramp { ":ramp" } else { "" };
+                        format!("{}:{}{ramp}", s.seconds, s.bpm)
+                    })
+                    .collect();
+                settings.push(format!("program=[{}]", steps.join(", ")));
+            }
             out.push_str(&format!("({})", settings.join(", ")));
         }
         out.push_str(&format!(" @ {}, {}\n", node.position[0], node.position[1]));
@@ -866,6 +914,25 @@ mod tests {
             assert_eq!(read, patch, "{name}\n{script}");
             assert_eq!(to_script(&read), script, "{name}");
         }
+    }
+
+    #[test]
+    fn a_tempo_program_survives_the_round_trip() {
+        let script = "t = tempo(loop=\"Non\", program=[20:60, 10:120, 5:40:ramp])\n";
+        let patch = from_script(script).unwrap();
+        let tempo = &patch.nodes()[0];
+        let ramps: Vec<bool> = tempo.program().iter().map(|s| s.ramp).collect();
+        assert_eq!(ramps, [false, false, true]);
+        assert_eq!(tempo.program()[1].bpm, 120.0);
+        assert_eq!(tempo.param("loop"), Some(0.0));
+        let written = to_script(&patch);
+        assert!(
+            written.contains("program=[20:60, 10:120, 5:40:ramp]"),
+            "{written}"
+        );
+        assert_eq!(from_script(&written).unwrap().to_json(), patch.to_json());
+        let error = from_script("t = tempo(program=[5:40:slide])\n").unwrap_err();
+        assert!(error.message.contains("ramp"), "{}", error.message);
     }
 
     #[test]

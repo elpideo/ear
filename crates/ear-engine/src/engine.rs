@@ -503,7 +503,11 @@ impl Engine {
         let fade_len = self.fade_len();
         let mut transport = self.transport;
         // Un module « Tempo » dans le patch remplace le tempo de l'hôte.
-        if let Some(tempo) = self.current.as_ref().and_then(|graph| graph.tempo()) {
+        if let Some(tempo) = self
+            .current
+            .as_ref()
+            .and_then(|graph| graph.tempo(transport.playing))
+        {
             transport.tempo = tempo;
         }
         if transport.playing {
@@ -527,6 +531,8 @@ impl Engine {
                 right.fill(0.0);
             }
         }
+        let program = self.current.as_ref().and_then(|g| g.program_position());
+        self.meters.set_tempo(transport.tempo, program);
         if !self.fading {
             return;
         }
@@ -558,7 +564,7 @@ impl Engine {
 
 #[cfg(test)]
 mod tests {
-    use ear_patch::{ModuleKind, PortRef};
+    use ear_patch::{ModuleKind, PortRef, TempoStep};
 
     use super::*;
     use crate::graph::compile;
@@ -818,6 +824,72 @@ mod tests {
         handle.set_playback(true, 60.0).unwrap();
         engine.process(&mut [0.0; 48_000]);
         assert!((engine.transport.beats - 1.0).abs() < 1e-9);
+    }
+
+    /// Patch dont le module « Tempo » suit `program`, en boucle ou non.
+    fn tempo_program(program: Vec<TempoStep>, looping: bool) -> Patch {
+        let mut patch = Patch::new();
+        let tempo = patch.add_node(ModuleKind::Tempo, [0.0, 0.0]);
+        patch.set_program(tempo, program).unwrap();
+        patch
+            .set_param(tempo, "loop", f32::from(u8::from(looping)))
+            .unwrap();
+        patch
+    }
+
+    fn step(seconds: f32, bpm: f32, ramp: bool) -> TempoStep {
+        TempoStep { seconds, bpm, ramp }
+    }
+
+    #[test]
+    fn the_tempo_follows_its_program_from_the_start_of_playback() {
+        let program = vec![
+            step(1.0, 60.0, false),
+            step(1.0, 120.0, false),
+            step(1.0, 40.0, true),
+        ];
+        let (mut handle, mut engine) = engine(48_000.0);
+        engine.install(compile(&tempo_program(program, true)).unwrap());
+        handle.set_playback(true, 90.0).unwrap();
+        engine.process(&mut [0.0; 48_000]);
+        assert!(
+            (engine.transport.beats - 1.0).abs() < 1e-9,
+            "une seconde à 60"
+        );
+        assert_eq!(handle.meters().tempo(), 60.0);
+        engine.process(&mut [0.0; 24_000]);
+        assert_eq!(handle.meters().tempo(), 120.0, "saut à 120");
+        engine.process(&mut [0.0; 24_000]);
+        assert!(
+            (engine.transport.beats - 3.0).abs() < 1e-9,
+            "une seconde à 120"
+        );
+        // Rampe de 120 à 40 : 80 bpm en moyenne, un tiers de temps en plus.
+        engine.process(&mut [0.0; 48_000]);
+        let ramp = engine.transport.beats - 3.0;
+        assert!((ramp - 4.0 / 3.0).abs() < 0.01, "{ramp}");
+        // En boucle, le programme recommence.
+        engine.process(&mut [0.0; 24_000]);
+        assert_eq!(handle.meters().tempo(), 60.0);
+        let position = handle.meters().program_position().unwrap();
+        assert!((position - 0.5).abs() < 0.01, "{position}");
+    }
+
+    #[test]
+    fn a_program_without_loop_keeps_its_last_tempo_and_restarts_with_playback() {
+        let program = vec![step(0.5, 200.0, false), step(0.5, 50.0, false)];
+        let (mut handle, mut engine) = engine(48_000.0);
+        engine.install(compile(&tempo_program(program, false)).unwrap());
+        handle.set_playback(true, 90.0).unwrap();
+        engine.process(&mut [0.0; 96_000]);
+        assert_eq!(handle.meters().tempo(), 50.0, "dernier tempo gardé");
+        handle.set_playback(false, 90.0).unwrap();
+        engine.process(&mut [0.0; 64]);
+        assert_eq!(handle.meters().program_position(), None, "à l'arrêt");
+        // Relancée, la lecture reprend le programme au début.
+        handle.set_playback(true, 90.0).unwrap();
+        engine.process(&mut [0.0; 64]);
+        assert_eq!(handle.meters().tempo(), 200.0);
     }
 
     #[test]

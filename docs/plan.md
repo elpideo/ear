@@ -157,6 +157,12 @@ autonome »).
   d'un lancement à l'autre
 - [x] Module « Tempo » : tempo du patch, modulable, repris par la barre du
   haut ; sorties « Temps » et « Mesure »
+- [x] Programme de tempo : segments (durée, tempo, saut ou rampe) joués dès
+  la lecture, en boucle ou non
+- [ ] Horloges multiples : plusieurs modules « Tempo », une prise
+  « Horloge » sur le séquenceur et le piano roll
+- [ ] Module « Courbe » : points et rampes pour piloter n'importe quel
+  réglage, une prise pouvant remplacer la valeur du potentiomètre
 - [x] Module « Sortie » : choix de la sortie audio, ouverte à sa fréquence
   propre ; retour à la sortie du système si elle disparaît
 - [x] Module « Clavier » : choix du clavier MIDI écouté (tous par défaut),
