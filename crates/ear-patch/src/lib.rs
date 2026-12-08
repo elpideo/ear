@@ -25,7 +25,7 @@ pub use module::{
     SEQUENCER_CHORDS, SEQUENCER_FIRST_STEP_PARAM, SEQUENCER_RATES, SEQUENCER_STEPS, Scale,
     SignalKind, TEMPO_RANGE, WAVEFORMS, WAVETABLES,
 };
-pub use pattern::{MAX_CYCLES, Pattern, PatternNote, parse_pattern};
+pub use pattern::{MAX_CYCLES, Pattern, PatternNote, RANDOM_CYCLES, parse_pattern};
 
 pub use program::{BEATS_PER_BAR, ProgramError, Segment, Unit, parse_program, write_program};
 pub use script::{ScriptError, from_script, to_script};
@@ -183,7 +183,10 @@ impl Node {
     /// est vérifié quand il est donné : il se relit toujours.
     pub fn pattern(&self) -> Pattern {
         match self.kind {
-            ModuleKind::Pattern => parse_pattern(&self.program).unwrap_or_default(),
+            ModuleKind::Pattern => {
+                let seed = self.param("seed").unwrap_or(0.0).max(0.0) as u64;
+                parse_pattern(&self.program, seed).unwrap_or_default()
+            }
             _ => Pattern::default(),
         }
     }
@@ -988,7 +991,7 @@ fn check_program(kind: ModuleKind, program: &str) -> Result<(), String> {
 /// ([`parse_pattern`]). L'erreur dit où le texte pèche.
 pub fn read_program(kind: ModuleKind, text: &str) -> Result<(), ProgramError> {
     if kind == ModuleKind::Pattern {
-        return parse_pattern(text).map(|_| ());
+        return parse_pattern(text, 0).map(|_| ());
     }
     match kind.program_range() {
         Some(range) => parse_program(text, range).map(|_| ()),

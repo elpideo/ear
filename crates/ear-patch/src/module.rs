@@ -518,10 +518,14 @@ const CURVE_INPUTS: &[Port] = &[port("trigger", "Déclencheur", Control)];
 const CURVE_PARAMS: &[Param] = &[Param::choice("loop", "Boucle", &["Non", "Oui"], 1)];
 
 /// Réglages du module « Motif » : la part de chaque note pendant laquelle
-/// le gate reste ouvert, et une transposition.
+/// le gate reste ouvert, une transposition, et la graine du hasard (une
+/// autre valeur, un autre tirage).
 const PATTERN_PARAMS: &[Param] = &[
     Param::continuous("gate", "Durée", 0.05, 1.0, 1.0, "", Linear),
     Param::continuous("transpose", "Transposition", -24.0, 24.0, 0.0, "dt", Linear).stepped(),
+    Param::continuous("seed", "Hasard", 0.0, 999.0, 0.0, "", Linear)
+        .stepped()
+        .structural(),
 ];
 
 /// Durée d'un rendu hors ligne de l'enregistreur, en secondes.

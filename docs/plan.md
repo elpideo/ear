@@ -169,7 +169,8 @@ autonome »).
 - [x] Module « Motif » : séquenceur écrit dans la mini-notation de Strudel
   (suites, groupes, alternances, accords, `*`, `/`, `!`, `@`, `_`, rythmes
   euclidiens), voix selon les accords, notes jouées allumées dans le texte
-- [ ] Motif : hasard (`?`, `|`), polymétrie (`{ }`), poids dans `< >`
+- [x] Motif : hasard (`?`, `?0.3`, `|`) tiré d'une graine réglable et
+  répété tous les 16 cycles, polymétrie (`{ }`, `%n`), poids dans `< >`
 - [ ] Segment joué allumé dans le texte des courbes et des horloges autres
   que le tempo du patch
 - [x] Module « Sortie » : choix de la sortie audio, ouverte à sa fréquence

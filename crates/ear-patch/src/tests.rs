@@ -725,6 +725,19 @@ fn a_pattern_is_checked_saved_and_scripted() {
 }
 
 #[test]
+fn the_seed_of_a_pattern_changes_its_draw() {
+    let mut patch = Patch::new();
+    let pattern = patch.add_node(ModuleKind::Pattern, [0.0, 0.0]);
+    patch
+        .set_program(pattern, "c3*8? [e3 | g3]".to_owned())
+        .unwrap();
+    let first = patch.node(pattern).unwrap().pattern();
+    assert_eq!(patch.node(pattern).unwrap().pattern(), first);
+    patch.set_param(pattern, "seed", 5.0).unwrap();
+    assert_ne!(patch.node(pattern).unwrap().pattern(), first);
+}
+
+#[test]
 fn a_version_8_program_is_read_as_text() {
     let json = json_with(|value| {
         value["version"] = 8.into();

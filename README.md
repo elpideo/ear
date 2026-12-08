@@ -52,10 +52,16 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   un pas, `<c3 eb3>` en prend une par cycle, `[c3,e3,g3]` joue un accord,
   `c3*2` double un pas, `c3/2` ne le joue qu'un cycle sur deux, `c3!3` le
   répète, `c3@3` (ou `c3 _ _`) l'allonge, `c2(3,8)` répartit trois coups sur
-  huit pas. Les notes s'écrivent `c3`, `eb4`, `f#2` (octave 3 par défaut) ou
+  huit pas. `<c3@3 e3>` tient c3 trois cycles, `{c3 e3 g3, c2 g2}` joue la
+  seconde couche au pas de la première (polymétrie, `%4` pour quatre pas
+  par cycle). Hasard : `c3?` ne joue qu'une fois sur deux (`c3?0.2` saute
+  une fois sur cinq), `[c3 | e3]` tire l'un ou l'autre à chaque cycle ; le
+  tirage se répète tous les 16 cycles, et le réglage « Hasard » en donne un
+  autre. Les notes s'écrivent `c3`, `eb4`, `f#2` (octave 3 par défaut) ou
   par leur numéro MIDI. Le motif boucle dès qu'il se répète, prend autant de
   voix que de notes jouées ensemble, et ses notes jouées s'allument dans le
-  texte. Ses réglages : la durée du gate et une transposition.
+  texte. Ses réglages : la durée du gate, une transposition et la graine du
+  hasard.
 - Le module « Tempo » règle le tempo du patch : il remplace celui de la barre
   du haut, qui le reprend et le modifie, et sa prise permet de le faire
   varier. Ses sorties « Temps » et « Mesure » battent chaque temps et le

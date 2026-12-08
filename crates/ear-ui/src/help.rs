@@ -78,7 +78,12 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
              silence. « [e3 g3] » met deux notes dans un pas, « <c3 eb3> » en prend une \
              par cycle, « [c3,e3,g3] » joue un accord, « c3*2 » double un pas, « c3/2 » \
              ne le joue qu'un cycle sur deux, « c3!3 » le répète, « c3@3 » (ou « c3 _ _ ») \
-             l'allonge, « c2(3,8) » répartit trois coups sur huit pas. Une note s'écrit \
+             l'allonge, « c2(3,8) » répartit trois coups sur huit pas. « <c3@3 e3> » tient \
+             c3 trois cycles ; « {c3 e3 g3, c2 g2} » joue la seconde couche au pas de \
+             la première (polymétrie), « {…}%4 » à quatre pas par cycle. Hasard : « c3? \
+             » ne joue qu'une fois sur deux (« c3?0.2 » : saute une fois sur cinq), \
+             « [c3 | e3] » tire l'un ou l'autre à chaque cycle ; le tirage se répète \
+             tous les 16 cycles, et le réglage « Hasard » en donne un autre. Une note s'écrit \
              « c3 », « eb4 », « f#2 » (octave 3 par défaut) ou par son numéro MIDI. Le \
              motif boucle dès qu'il se répète, et les notes jouées s'allument dans le \
              texte. Il a autant de voix que de notes jouées ensemble.",
@@ -361,6 +366,10 @@ pub(crate) fn param_help(kind: ModuleKind, param: &str) -> Option<&'static str> 
              touchent."
         }
         (ModuleKind::Pattern, "transpose") => "Transpose tout le motif, en demi-tons.",
+        (ModuleKind::Pattern, "seed") => {
+            "Graine du hasard (« ? », « | ») : chaque valeur donne un autre tirage, \
+             toujours le même pour une valeur donnée."
+        }
         (ModuleKind::PianoRoll, "bars") => "Longueur de la boucle, en mesures de quatre temps.",
         (ModuleKind::Oscillator | ModuleKind::Lfo, "waveform") => "Forme de l'onde.",
         (ModuleKind::Oscillator, "fm") => "Profondeur de la modulation reçue sur l'entrée « FM ».",

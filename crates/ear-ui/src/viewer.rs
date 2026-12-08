@@ -1602,6 +1602,8 @@ const PATTERN_SYNTAX: &str = "Un cycle dure une mesure ; ses pas le partagent à
     [c3,e3,g3] : un accord ; c3*2 : deux fois ; c3/2 : un cycle sur deux\n\
     c3!3 : répété trois fois ; c3@3 ou c3 _ _ : trois pas de long\n\
     c2(3,8) : rythme euclidien, 3 coups sur 8 pas\n\
+    <c3@3 e3> : c3 tenu trois cycles ; {c3 e3 g3, c2 g2} : polymétrie\n\
+    c3? : une fois sur deux, au hasard ; [c3 | e3] : l'un ou l'autre\n\
     // commentaire\n\
     Ctrl+Entrée (⌘+Entrée) ou un clic ailleurs : appliquer";
 

@@ -14,8 +14,14 @@
 //! - `~` ou `-` : un silence ;
 //! - les pas d'une suite se partagent le cycle à parts égales ;
 //! - `[ … ]` : une suite jouée dans un seul pas ;
-//! - `< … >` : un élément par cycle, à tour de rôle ;
-//! - `a, b` (dans `[ ]`, `< >` ou au premier niveau) : joués ensemble ;
+//! - `< … >` : un élément par cycle, à tour de rôle ; `<a@3 b>` tient `a`
+//!   trois cycles ;
+//! - `{ … }` : polymétrie, chaque couche au pas de la première ; `{ … }%4` :
+//!   quatre pas par cycle ;
+//! - `a, b` (dans `[ ]`, `< >`, `{ }` ou au premier niveau) : joués
+//!   ensemble ; `a | b` : l'un des deux, tiré au sort à chaque cycle ;
+//! - `?` : la note joue une fois sur deux, au hasard ; `?0.3` : elle saute
+//!   avec une probabilité de 0,3 ;
 //! - `*2` : deux fois plus vite ; `/2` : deux fois plus lent ;
 //! - `!3` : répète le pas trois fois ; `!` seul : une fois de plus ;
 //! - `@3` : le pas compte pour trois ; `_` : le pas d'avant s'allonge
@@ -24,7 +30,8 @@
 //! - `//` : commentaire jusqu'à la fin de la ligne.
 //!
 //! Le motif boucle sur le plus petit nombre de cycles au bout duquel il se
-//! répète.
+//! répète. Avec du hasard, il se déroule sur au moins [`RANDOM_CYCLES`]
+//! cycles, puis le même tirage recommence ; la graine en donne un autre.
 
 use std::ops::Range;
 
@@ -123,20 +130,29 @@ impl Pattern {
     }
 }
 
+/// Nombre de cycles sur lesquels se déroule un motif qui contient du
+/// hasard : le tirage se répète ensuite.
+pub const RANDOM_CYCLES: u64 = 16;
+
 /// Lit un motif et le déroule. Un texte vide (ou fait de commentaires)
-/// donne un motif muet d'un cycle.
-pub fn parse_pattern(text: &str) -> Result<Pattern, ProgramError> {
+/// donne un motif muet d'un cycle. `seed` fixe le tirage du hasard (`?`,
+/// `|`) : une autre graine donne un autre tirage.
+pub fn parse_pattern(text: &str, seed: u64) -> Result<Pattern, ProgramError> {
     let mut parser = Parser {
         text,
         position: 0,
         depth: 0,
+        draws: 0,
     };
-    let term = parser.layers(None, false)?;
+    let term = parser.group(None)?;
     let whole = || {
         let start = text.len() - text.trim_start().len();
         start..text.trim_end().len().max(start)
     };
-    let cycles = term.period();
+    let mut cycles = term.period();
+    if term.is_random() {
+        cycles = lcm(cycles, RANDOM_CYCLES);
+    }
     if cycles > MAX_CYCLES {
         return Err(ProgramError {
             span: whole(),
@@ -145,16 +161,20 @@ pub fn parse_pattern(text: &str) -> Result<Pattern, ProgramError> {
             ),
         });
     }
-    let mut events = Vec::new();
-    let mut work = 0;
-    if !term.query(0.0, cycles as f64, &mut events, &mut work) {
+    let mut query = Query {
+        out: Vec::new(),
+        work: 0,
+        seed,
+    };
+    if !term.query(0.0, cycles as f64, &mut query) {
         return Err(ProgramError {
             span: whole(),
             message: format!("motif trop dense : plus de {MAX_NOTES} notes par boucle"),
         });
     }
     let beats = f64::from(BEATS_PER_BAR);
-    let mut notes: Vec<PatternNote> = events
+    let mut notes: Vec<PatternNote> = query
+        .out
         .into_iter()
         .map(|e| PatternNote {
             start: e.start * beats,
@@ -168,6 +188,21 @@ pub fn parse_pattern(text: &str) -> Result<Pattern, ProgramError> {
     Ok(Pattern { notes, cycles })
 }
 
+/// Suite de pas ; un pas seul est l'élément même, sans être coupé à la fin
+/// du cycle.
+fn sequence(mut steps: Vec<(Term, f64)>) -> Term {
+    if steps.len() == 1 {
+        steps.pop().map_or(Term::Rest, |(term, _)| term)
+    } else {
+        Term::Sequence(steps)
+    }
+}
+
+/// Somme des poids des pas.
+fn total_weight(steps: &[(Term, f64)]) -> f64 {
+    steps.iter().map(|(_, w)| w).sum()
+}
+
 /// Note trouvée en parcourant le motif, en cycles.
 #[derive(Clone, Debug)]
 struct Event {
@@ -175,6 +210,22 @@ struct Event {
     end: f64,
     note: u8,
     span: Range<usize>,
+}
+
+/// État du déroulement : les notes trouvées, le travail fait, la graine du
+/// hasard.
+struct Query {
+    out: Vec<Event>,
+    work: usize,
+    seed: u64,
+}
+
+impl Query {
+    /// Compte une unité de travail ; `false` au-delà du maximum.
+    fn tick(&mut self) -> bool {
+        self.work += 1;
+        self.work <= MAX_WORK
+    }
 }
 
 /// Motif lu, avant d'être déroulé. Le temps de chaque élément se compte en
@@ -185,12 +236,15 @@ enum Term {
     Rest,
     /// Pas joués l'un après l'autre dans le cycle, avec leur poids.
     Sequence(Vec<(Term, f64)>),
-    /// Un élément par cycle, à tour de rôle.
-    Alternation(Vec<Term>),
     /// Éléments joués ensemble.
     Stack(Vec<Term>),
     /// Temps accéléré par `numerator / denominator`.
     Speed(Box<Term>, u64, u64),
+    /// Chaque note est retirée avec la probabilité donnée ; le dernier
+    /// nombre distingue les tirages.
+    Degrade(Box<Term>, f64, u64),
+    /// Un élément tiré au sort à chaque cycle.
+    Choice(Vec<Term>, u64),
 }
 
 fn gcd(a: u64, b: u64) -> u64 {
@@ -202,19 +256,47 @@ fn lcm(a: u64, b: u64) -> u64 {
     (a / gcd(a, b)).saturating_mul(b).min(MAX_CYCLES + 1)
 }
 
+/// `value` en fraction `(numérateur, dénominateur)` réduite ; les poids
+/// sont des sommes de fractions de petits dénominateurs.
+fn fraction(value: f64) -> (u64, u64) {
+    for denominator in 1..=4096u64 {
+        let numerator = value * denominator as f64;
+        if (numerator - numerator.round()).abs() < 1e-6 {
+            let numerator = numerator.round().max(1.0) as u64;
+            let divisor = gcd(numerator, denominator);
+            return (numerator / divisor, denominator / divisor);
+        }
+    }
+    (value.round().max(1.0) as u64, 1)
+}
+
+/// Brassage de 64 bits (splitmix64).
+fn mix(mut x: u64) -> u64 {
+    x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    x ^ (x >> 31)
+}
+
+/// Nombre pseudo-aléatoire de [0, 1), toujours le même pour une graine, un
+/// tirage et un instant donnés.
+fn random(seed: u64, draw: u64, time: f64) -> f64 {
+    let time = (time * 1e6).round() as i64 as u64;
+    let hash = mix(seed ^ mix(draw ^ mix(time)));
+    (hash >> 11) as f64 / (1u64 << 53) as f64
+}
+
 impl Term {
-    /// Nombre de cycles au bout duquel l'élément se répète.
+    /// Nombre de cycles au bout duquel l'élément se répète, hasard mis à
+    /// part.
     fn period(&self) -> u64 {
         match self {
             Term::Note(..) | Term::Rest => 1,
             Term::Sequence(steps) => steps.iter().map(|(t, _)| t.period()).fold(1, lcm),
-            Term::Stack(terms) => terms.iter().map(Term::period).fold(1, lcm),
-            Term::Alternation(terms) => {
-                let inner = terms.iter().map(Term::period).fold(1, lcm);
-                (terms.len() as u64)
-                    .saturating_mul(inner)
-                    .min(MAX_CYCLES + 1)
+            Term::Stack(terms) | Term::Choice(terms, _) => {
+                terms.iter().map(Term::period).fold(1, lcm)
             }
+            Term::Degrade(term, ..) => term.period(),
             // L'élément accéléré par a/b se répète au bout de p de ses
             // cycles : il faut P cycles avec P·a/b multiple de p.
             Term::Speed(term, numerator, denominator) => {
@@ -224,9 +306,20 @@ impl Term {
         }
     }
 
-    /// Ajoute à `out` les notes qui commencent dans `[begin, end)`. Renvoie
+    /// L'élément contient du hasard.
+    fn is_random(&self) -> bool {
+        match self {
+            Term::Note(..) | Term::Rest => false,
+            Term::Degrade(..) | Term::Choice(..) => true,
+            Term::Sequence(steps) => steps.iter().any(|(t, _)| t.is_random()),
+            Term::Stack(terms) => terms.iter().any(Term::is_random),
+            Term::Speed(term, ..) => term.is_random(),
+        }
+    }
+
+    /// Ajoute les notes qui commencent dans `[begin, end)`. Renvoie
     /// `false` si le motif est trop dense.
-    fn query(&self, begin: f64, end: f64, out: &mut Vec<Event>, work: &mut usize) -> bool {
+    fn query(&self, begin: f64, end: f64, query: &mut Query) -> bool {
         let cycles = (begin.floor() as i64)..(end.ceil() as i64);
         match self {
             Term::Rest => true,
@@ -234,10 +327,10 @@ impl Term {
                 for cycle in cycles {
                     let at = cycle as f64;
                     if at >= begin - EPSILON && at < end - EPSILON {
-                        if out.len() >= MAX_NOTES {
+                        if query.out.len() >= MAX_NOTES {
                             return false;
                         }
-                        out.push(Event {
+                        query.out.push(Event {
                             start: at,
                             end: at + 1.0,
                             note: *note,
@@ -253,8 +346,7 @@ impl Term {
                     let c = cycle as f64;
                     let mut offset = 0.0;
                     for (term, weight) in steps {
-                        *work += 1;
-                        if *work > MAX_WORK {
+                        if !query.tick() {
                             return false;
                         }
                         let width = weight / total;
@@ -265,12 +357,12 @@ impl Term {
                         if hi - lo <= EPSILON {
                             continue;
                         }
-                        let from = out.len();
+                        let from = query.out.len();
                         let inner = (c + (lo - start) / width, c + (hi - start) / width);
-                        if !term.query(inner.0, inner.1, out, work) {
+                        if !term.query(inner.0, inner.1, query) {
                             return false;
                         }
-                        for event in &mut out[from..] {
+                        for event in &mut query.out[from..] {
                             event.start = start + (event.start - c) * width;
                             event.end = (start + (event.end - c) * width).min(stop);
                         }
@@ -278,11 +370,9 @@ impl Term {
                 }
                 true
             }
-            Term::Alternation(terms) => {
-                let count = terms.len() as i64;
+            Term::Choice(terms, draw) => {
                 for cycle in cycles {
-                    *work += 1;
-                    if *work > MAX_WORK {
+                    if !query.tick() {
                         return false;
                     }
                     let c = cycle as f64;
@@ -290,28 +380,36 @@ impl Term {
                     if hi - lo <= EPSILON {
                         continue;
                     }
-                    // Chaque élément ne voit passer que ses propres cycles.
-                    let own = cycle.div_euclid(count) as f64;
-                    let term = &terms[cycle.rem_euclid(count) as usize];
-                    let from = out.len();
-                    if !term.query(own + lo - c, own + hi - c, out, work) {
+                    let pick = random(query.seed, *draw, c) * terms.len() as f64;
+                    let term = &terms[(pick as usize).min(terms.len() - 1)];
+                    if !term.query(lo, hi, query) {
                         return false;
-                    }
-                    for event in &mut out[from..] {
-                        event.start += c - own;
-                        event.end += c - own;
                     }
                 }
                 true
             }
-            Term::Stack(terms) => terms.iter().all(|t| t.query(begin, end, out, work)),
-            Term::Speed(term, numerator, denominator) => {
-                let factor = *numerator as f64 / *denominator as f64;
-                let from = out.len();
-                if !term.query(begin * factor, end * factor, out, work) {
+            Term::Degrade(term, probability, draw) => {
+                let from = query.out.len();
+                if !term.query(begin, end, query) {
                     return false;
                 }
-                for event in &mut out[from..] {
+                let seed = query.seed;
+                let mut index = 0;
+                query.out.retain(|event| {
+                    let keep = index < from || random(seed, *draw, event.start) >= *probability;
+                    index += 1;
+                    keep
+                });
+                true
+            }
+            Term::Stack(terms) => terms.iter().all(|t| t.query(begin, end, query)),
+            Term::Speed(term, numerator, denominator) => {
+                let factor = *numerator as f64 / *denominator as f64;
+                let from = query.out.len();
+                if !term.query(begin * factor, end * factor, query) {
+                    return false;
+                }
+                for event in &mut query.out[from..] {
                     event.start /= factor;
                     event.end /= factor;
                 }
@@ -325,6 +423,19 @@ struct Parser<'a> {
     text: &'a str,
     position: usize,
     depth: usize,
+    /// Nombre de tirages au sort (`?`, `|`) déjà lus : chacun a le sien.
+    draws: u64,
+}
+
+/// Façon de jouer les pas d'un groupe, d'après ses délimiteurs.
+#[derive(Copy, Clone, PartialEq)]
+enum Bracket {
+    /// `[ ]`, ou le premier niveau : les pas partagent le cycle.
+    Square,
+    /// `< >` : un pas par cycle.
+    Angle,
+    /// `{ }` : les couches gardent le pas de la première.
+    Curly,
 }
 
 impl<'a> Parser<'a> {
@@ -355,7 +466,7 @@ impl<'a> Parser<'a> {
         let rest = self.rest();
         let first = rest.chars().next().map_or(0, char::len_utf8);
         let length = rest
-            .find(|c: char| c.is_whitespace() || "[]<>,".contains(c))
+            .find(|c: char| c.is_whitespace() || "[]<>{},|".contains(c))
             .unwrap_or(rest.len())
             .max(first);
         self.position..self.position + length
@@ -376,20 +487,36 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Couches séparées par des virgules, jusqu'à `close` (ou la fin du
-    /// texte) ; chacune est une suite, ou une alternance si `alternate`.
-    fn layers(&mut self, close: Option<char>, alternate: bool) -> Result<Term, ProgramError> {
+    /// Contenu d'un groupe jusqu'à `close` (ou la fin du texte), son
+    /// ouvrant déjà lu : des couches séparées par des virgules (jouées
+    /// ensemble) ou par des barres (une tirée au sort à chaque cycle).
+    fn group(&mut self, close: Option<char>) -> Result<Term, ProgramError> {
+        let bracket = match close {
+            Some('>') => Bracket::Angle,
+            Some('}') => Bracket::Curly,
+            _ => Bracket::Square,
+        };
         let mut layers = Vec::new();
+        let mut separator = None;
         loop {
-            let steps = self.steps(close)?;
-            layers.push(if alternate {
-                Term::Alternation(steps.into_iter().map(|(term, _)| term).collect())
-            } else {
-                Term::Sequence(steps)
-            });
+            layers.push(self.steps(close)?);
             self.skip();
             match self.peek() {
-                Some(',') => self.position += 1,
+                Some(c @ (',' | '|')) => {
+                    if separator.is_some_and(|s| s != c) {
+                        let span = self.position..self.position + 1;
+                        return Err(self.error(
+                            span,
+                            "« , » et « | » ne se mélangent pas dans un même groupe",
+                        ));
+                    }
+                    if c == '|' && bracket == Bracket::Curly {
+                        let span = self.position..self.position + 1;
+                        return Err(self.error(span, "« | » n'a pas de sens dans « { } »"));
+                    }
+                    separator = Some(c);
+                    self.position += 1;
+                }
                 found if found == close => {
                     if close.is_some() {
                         self.position += 1;
@@ -408,10 +535,44 @@ impl<'a> Parser<'a> {
                 }
             }
         }
-        Ok(if layers.len() == 1 {
-            layers.pop().unwrap_or(Term::Rest)
-        } else {
-            Term::Stack(layers)
+        let mut terms: Vec<Term> = match bracket {
+            Bracket::Square => layers.into_iter().map(sequence).collect(),
+            // Une alternance est la suite ralentie de son nombre de pas :
+            // `<a@3 b>` tient a trois cycles.
+            Bracket::Angle => layers
+                .into_iter()
+                .map(|steps| {
+                    let (numerator, denominator) = fraction(total_weight(&steps));
+                    Term::Speed(Box::new(sequence(steps)), denominator, numerator)
+                })
+                .collect(),
+            Bracket::Curly => {
+                let steps = match self.peek() {
+                    Some('%') => {
+                        self.position += 1;
+                        self.ratio()?
+                    }
+                    _ => fraction(total_weight(&layers[0])),
+                };
+                layers
+                    .into_iter()
+                    .map(|layer| {
+                        let (numerator, denominator) = fraction(total_weight(&layer));
+                        let factor = (steps.0 * denominator, steps.1 * numerator);
+                        let divisor = gcd(factor.0, factor.1).max(1);
+                        let sequence = Box::new(sequence(layer));
+                        Term::Speed(sequence, factor.0 / divisor, factor.1 / divisor)
+                    })
+                    .collect()
+            }
+        };
+        Ok(match separator {
+            _ if terms.len() == 1 => terms.pop().unwrap_or(Term::Rest),
+            Some('|') => {
+                self.draws += 1;
+                Term::Choice(terms, self.draws)
+            }
+            _ => Term::Stack(terms),
         })
     }
 
@@ -422,7 +583,7 @@ impl<'a> Parser<'a> {
             self.skip();
             let at = self.position;
             match self.peek() {
-                None | Some(',' | ']' | '>') => break,
+                None | Some(',' | '|' | ']' | '>' | '}') => break,
                 Some(c) if Some(c) == close => break,
                 Some('_') => {
                     self.position += 1;
@@ -496,7 +657,20 @@ impl<'a> Parser<'a> {
                     term = self.euclid(term, at)?;
                 }
                 Some('?') => {
-                    return Err(self.error(at..at + 1, "« ? » (hasard) n'est pas pris en charge"));
+                    self.position += 1;
+                    let probability = if self.peek().is_some_and(|c| c.is_ascii_digit()) {
+                        let (numerator, denominator) = self.ratio()?;
+                        let probability = numerator as f64 / denominator as f64;
+                        if probability > 1.0 {
+                            let span = at..self.position;
+                            return Err(self.error(span, "une probabilité va de 0 à 1"));
+                        }
+                        probability
+                    } else {
+                        0.5
+                    };
+                    self.draws += 1;
+                    term = Term::Degrade(Box::new(term), probability, self.draws);
                 }
                 _ => break,
             }
@@ -508,13 +682,14 @@ impl<'a> Parser<'a> {
     fn term(&mut self) -> Result<Term, ProgramError> {
         let at = self.position;
         match self.peek() {
-            Some('[') => {
+            Some(open @ ('[' | '<' | '{')) => {
                 self.position += 1;
-                self.nested(|parser| parser.layers(Some(']'), false))
-            }
-            Some('<') => {
-                self.position += 1;
-                self.nested(|parser| parser.layers(Some('>'), true))
+                let close = match open {
+                    '[' => ']',
+                    '<' => '>',
+                    _ => '}',
+                };
+                self.nested(|parser| parser.group(Some(close)))
             }
             Some('~' | '-') => {
                 self.position += 1;
@@ -705,7 +880,7 @@ mod tests {
 
     /// (début, durée, note) de chaque note, en temps.
     fn notes(text: &str) -> Vec<(f64, f64, u8)> {
-        let pattern = parse_pattern(text).unwrap();
+        let pattern = parse_pattern(text, 0).unwrap();
         pattern
             .notes
             .iter()
@@ -738,7 +913,7 @@ mod tests {
 
     #[test]
     fn alternation_takes_one_element_per_cycle() {
-        let pattern = parse_pattern("c3 <e3 g3>").unwrap();
+        let pattern = parse_pattern("c3 <e3 g3>", 0).unwrap();
         assert_eq!(pattern.cycles, 2);
         assert_eq!(
             notes("c3 <e3 g3>"),
@@ -778,21 +953,21 @@ mod tests {
         assert_eq!(notes("c3 _ _ e3"), [(0.0, 3.0, 48), (3.0, 1.0, 52)]);
         // Ralentie de moitié, une note ne joue qu'un cycle sur deux, coupée
         // à la fin de son pas.
-        let pattern = parse_pattern("c3/2 e3").unwrap();
+        let pattern = parse_pattern("c3/2 e3", 0).unwrap();
         assert_eq!(pattern.cycles, 2);
         assert_eq!(
             notes("c3/2 e3"),
             [(0.0, 2.0, 48), (2.0, 2.0, 52), (6.0, 2.0, 52)]
         );
         // Un facteur décimal : trois notes sur deux cycles.
-        let pattern = parse_pattern("c3*1.5").unwrap();
+        let pattern = parse_pattern("c3*1.5", 0).unwrap();
         assert_eq!(pattern.cycles, 2);
         assert_eq!(pattern.notes.len(), 3);
     }
 
     #[test]
     fn chords_and_euclidean_rhythms() {
-        let pattern = parse_pattern("[c3,e3,g3] ~").unwrap();
+        let pattern = parse_pattern("[c3,e3,g3] ~", 0).unwrap();
         assert_eq!(pattern.voices(), 3);
         assert_eq!(
             notes("[c3,e3,g3] ~"),
@@ -807,12 +982,74 @@ mod tests {
     }
 
     #[test]
+    fn weights_inside_an_alternation_hold_for_several_cycles() {
+        let pattern = parse_pattern("<c3@3 e3>", 0).unwrap();
+        assert_eq!(pattern.cycles, 4);
+        assert_eq!(notes("<c3@3 e3>"), [(0.0, 12.0, 48), (12.0, 4.0, 52)]);
+        let melody: Vec<u8> = notes("<c3 _ e3>").iter().map(|n| n.2).collect();
+        assert_eq!(melody, [48, 52]);
+    }
+
+    #[test]
+    fn polymeters_keep_the_step_of_their_first_layer() {
+        // Trois pas par cycle : la seconde couche, de deux pas, se décale.
+        let pattern = parse_pattern("{c3 e3 g3, c2 g2}", 0).unwrap();
+        assert_eq!(pattern.cycles, 2);
+        let bass: Vec<(f64, u8)> = pattern
+            .notes
+            .iter()
+            .filter(|n| n.note < 48)
+            .map(|n| (n.start, n.note))
+            .collect();
+        assert_eq!(bass.len(), 6);
+        let bass_notes: Vec<u8> = bass.iter().map(|b| b.1).collect();
+        assert_eq!(bass_notes, [36, 43, 36, 43, 36, 43]);
+        assert!((bass[1].0 - 4.0 / 3.0).abs() < 1e-9);
+        // `%4` : quatre pas par cycle.
+        let pattern = parse_pattern("{c3 e3 g3}%4", 0).unwrap();
+        assert_eq!(pattern.cycles, 3);
+        let first: Vec<u8> = pattern.notes.iter().take(4).map(|n| n.note).collect();
+        assert_eq!(first, [48, 52, 55, 48]);
+    }
+
+    #[test]
+    fn chance_drops_notes_and_picks_layers_the_same_way_every_time() {
+        let pattern = parse_pattern("c3*8?", 0).unwrap();
+        assert_eq!(pattern.cycles, RANDOM_CYCLES);
+        let kept = pattern.notes.len();
+        assert!((32..96).contains(&kept), "{kept} notes sur 128");
+        assert_eq!(
+            parse_pattern("c3*8?", 0).unwrap(),
+            pattern,
+            "même graine, même tirage"
+        );
+        assert_ne!(parse_pattern("c3*8?", 7).unwrap(), pattern, "autre graine");
+        // Probabilité : rien ne reste à 1, presque tout à 0.1.
+        assert!(parse_pattern("c3*8?1", 0).unwrap().notes.is_empty());
+        let many = parse_pattern("c3*8?0.1", 0).unwrap().notes.len();
+        assert!(many > 100, "{many}");
+        // Deux `?` d'une même suite tirent chacun le leur.
+        let pair = parse_pattern("c3? e3?", 0).unwrap();
+        let firsts = pair.notes.iter().filter(|n| n.note == 48).count();
+        let seconds = pair.notes.iter().filter(|n| n.note == 52).count();
+        assert!(firsts > 0 && seconds > 0 && firsts + seconds < 32);
+
+        let pattern = parse_pattern("[c3 | e3 | g3]", 0).unwrap();
+        assert_eq!(pattern.cycles, RANDOM_CYCLES);
+        assert_eq!(pattern.notes.len(), 16, "une note par cycle");
+        let mut seen: Vec<u8> = pattern.notes.iter().map(|n| n.note).collect();
+        seen.sort_unstable();
+        seen.dedup();
+        assert!(seen.len() >= 2, "le tirage varie d'un cycle à l'autre");
+    }
+
+    #[test]
     fn comments_and_empty_text() {
         assert_eq!(
             notes("c3 // la tonique\ne3"),
             [(0.0, 2.0, 48), (2.0, 2.0, 52)]
         );
-        let empty = parse_pattern("  // rien\n").unwrap();
+        let empty = parse_pattern("  // rien\n", 0).unwrap();
         assert!(empty.notes.is_empty());
         assert_eq!(empty.cycles, 1);
     }
@@ -820,7 +1057,7 @@ mod tests {
     #[test]
     fn the_playing_notes_are_found_in_the_text() {
         let text = "c3 [e3 g3]";
-        let pattern = parse_pattern(text).unwrap();
+        let pattern = parse_pattern(text, 0).unwrap();
         assert_eq!(pattern.playing(0.5), vec![0..2]);
         assert_eq!(pattern.playing(3.5), vec![7..9]);
         assert_eq!(pattern.playing(4.5), vec![0..2], "la boucle recommence");
@@ -834,7 +1071,7 @@ mod tests {
 
     #[test]
     fn mistakes_are_pointed_at() {
-        let error = |text: &str| parse_pattern(text).unwrap_err();
+        let error = |text: &str| parse_pattern(text, 0).unwrap_err();
         let e = error("c3 h3");
         assert_eq!(
             (e.span, e.message.as_str()),
@@ -857,5 +1094,13 @@ mod tests {
                 .starts_with("motif trop long")
         );
         assert!(error("_ c3").message.contains("pas d'avant"));
+        assert!(
+            error("[c3, e3 | g3]")
+                .message
+                .contains("ne se mélangent pas")
+        );
+        assert!(error("{c3 | e3}").message.contains("{ }"));
+        assert_eq!(error("c3?2").message, "une probabilité va de 0 à 1");
+        assert_eq!(error("{c3 e3").message, "« } » manquant");
     }
 }
