@@ -61,6 +61,7 @@ fn act(
         pressed: &mut editor.pressed,
         held_notes: editor.held_notes,
         program_reading: None,
+        pattern_positions: &editor.pattern_positions,
         macro_values: editor.macro_values,
         macros: &macros,
         path: &editor.path,
@@ -1160,12 +1161,30 @@ fn drawing_a_tempo_program_changes_nothing_by_itself() {
 }
 
 #[test]
+fn drawing_a_playing_pattern_changes_nothing_by_itself() {
+    let mut patch = Patch::new();
+    let pattern = patch.add_node(ModuleKind::Pattern, [0.0, 0.0]);
+    patch
+        .set_program(pattern, "c3 [e3,g3] <a3 b3>".to_owned())
+        .unwrap();
+    let original = patch.clone();
+    let mut editor = editor(&patch);
+    editor.set_pattern_positions(std::collections::HashMap::from([(pattern, 1.5)]));
+    let ctx = egui::Context::default();
+    for _ in 0..3 {
+        assert_eq!(frame(&ctx, &mut editor, &mut patch), []);
+    }
+    assert_eq!(patch, original);
+}
+
+#[test]
 fn a_program_is_laid_out_with_its_comment_lit_segment_and_error() {
     let ctx = egui::Context::default();
     let _ = ctx.run(egui::RawInput::default(), |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
             let text = "60@1s // ok\n500";
-            let job = crate::viewer::program_job(ui, text, Some(0..5), Some(12..15), 1.0);
+            let lit = [std::ops::Range { start: 0, end: 5 }];
+            let job = crate::viewer::program_job(ui, text, &lit, Some(12..15), 1.0);
             let pieces: Vec<&str> = job
                 .sections
                 .iter()

@@ -838,3 +838,66 @@ fn a_curve_follows_playback_or_its_trigger() {
     let at = |t: f32| triggered[(t * SR as f32) as usize];
     assert!(at(0.45) > at(0.55), "relancée au deuxième temps");
 }
+
+/// Patch où la sortie `output` d'un module « Motif » est rendue audible.
+fn pattern_patch(text: &str, output: &str) -> (Patch, ear_patch::NodeId) {
+    let mut patch = Patch::new();
+    let pattern = patch.add_node(ModuleKind::Pattern, [0.0, 0.0]);
+    patch.set_program(pattern, text.to_owned()).unwrap();
+    let math = patch.add_node(ModuleKind::Math, [0.0, 0.0]);
+    let out = patch.add_node(ModuleKind::Output, [0.0, 0.0]);
+    patch.set_param(out, "volume", 1.0).unwrap();
+    patch
+        .connect(PortRef::new(pattern, output), PortRef::new(math, "a"))
+        .unwrap();
+    patch
+        .connect(PortRef::new(math, "out"), PortRef::new(out, "in"))
+        .unwrap();
+    (patch, pattern)
+}
+
+#[test]
+fn a_pattern_plays_its_notes_cycle_after_cycle() {
+    let playing = Transport {
+        playing: true,
+        tempo: 120.0,
+        beats: 0.0,
+    };
+    // À 120 bpm, un cycle (une mesure) dure deux secondes : quatre pas
+    // d'une demi-seconde.
+    let (mut patch, pattern) = pattern_patch("c4 ~ e4 <g4 c5>", "pitch");
+    let pitch = render_with(&patch, SR, 4.0, &[], playing).unwrap();
+    let at = |t: f64| pitch[(t * f64::from(SR)) as usize];
+    assert!(at(0.25).abs() < 1e-6);
+    assert!((at(1.25) - 4.0 / 12.0).abs() < 1e-6);
+    assert!((at(1.75) - 7.0 / 12.0).abs() < 1e-6, "premier cycle : sol");
+    assert!((at(3.75) - 1.0).abs() < 1e-6, "second cycle : do aigu");
+    patch.set_param(pattern, "transpose", 12.0).unwrap();
+    let pitch = render_with(&patch, SR, 1.0, &[], playing).unwrap();
+    assert!(
+        (pitch[SR as usize / 4] - 1.0).abs() < 1e-6,
+        "transposé d'une octave"
+    );
+
+    let (patch, _) = pattern_patch("c4 ~ e4 <g4 c5>", "gate");
+    let gate = render_with(&patch, SR, 2.0, &[], playing).unwrap();
+    assert_eq!(peak(seconds(&gate, 0.05, 0.45)), 1.0);
+    assert_eq!(peak(seconds(&gate, 0.55, 0.95)), 0.0, "le silence");
+    // Arrêté, le motif se tait.
+    let stopped = render_with(&patch, SR, 1.0, &[], Transport::default()).unwrap();
+    assert_eq!(peak(&stopped), 0.0);
+}
+
+#[test]
+fn a_pattern_chord_takes_one_voice_per_note() {
+    let playing = Transport {
+        playing: true,
+        tempo: 120.0,
+        beats: 0.0,
+    };
+    // La sortie reçoit la somme des voix : trois gates ouverts ensemble.
+    let (patch, _) = pattern_patch("[c4,e4,g4] c4", "gate");
+    let gate = render_with(&patch, SR, 2.0, &[], playing).unwrap();
+    assert_eq!(peak(seconds(&gate, 0.1, 0.9)), 3.0);
+    assert_eq!(peak(seconds(&gate, 1.1, 1.9)), 1.0);
+}

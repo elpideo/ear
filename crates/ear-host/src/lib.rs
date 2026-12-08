@@ -48,8 +48,8 @@ pub fn forward_changes(
 }
 
 /// Lit les mesures du moteur pour le niveau que l'éditeur affiche : le
-/// niveau de chaque sortie, la trace de chaque oscilloscope et les touches
-/// tenues.
+/// niveau de chaque sortie, la trace de chaque oscilloscope, la position
+/// de chaque motif et les touches tenues.
 pub fn read_meters(handle: &EngineHandle, patch: &Patch, editor: &mut PatchEditor) {
     let (Ok(layout), Some(level)) = (meter_layout(patch), patch.subpatch(editor.path())) else {
         return;
@@ -62,6 +62,7 @@ pub fn read_meters(handle: &EngineHandle, patch: &Patch, editor: &mut PatchEdito
     editor.set_program_reading(reading);
     let mut levels = HashMap::new();
     let mut scopes = HashMap::new();
+    let mut patterns = HashMap::new();
     for node in level.nodes() {
         let id = flat_id_at(editor.path(), node.id);
         for output in 0..node.kind.outputs().len() {
@@ -72,8 +73,15 @@ pub fn read_meters(handle: &EngineHandle, patch: &Patch, editor: &mut PatchEdito
         if let Some(slot) = layout.scope_slot(id) {
             scopes.insert(node.id, meters.scope(slot));
         }
+        if let Some(position) = layout
+            .pattern_slot(id)
+            .and_then(|slot| meters.pattern_position(slot))
+        {
+            patterns.insert(node.id, position);
+        }
     }
     editor.set_meters(levels, scopes);
+    editor.set_pattern_positions(patterns);
 }
 
 #[cfg(test)]

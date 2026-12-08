@@ -430,7 +430,7 @@ impl Parser {
                     .set_notes(id, notes)
                     .or_else(|e| error(line, e.to_string()));
             }
-            (_, "program") if kind.program_range().is_some() => {
+            (_, "program") if kind.has_program() => {
                 let Some(Token::Text(text)) = self.next() else {
                     return error(line, "« program » s'écrit entre guillemets");
                 };

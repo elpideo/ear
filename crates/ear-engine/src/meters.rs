@@ -18,6 +18,8 @@ pub const METER_SLOTS: usize = 512;
 pub const SCOPE_SLOTS: usize = 4;
 /// Nombre de points d'une trace d'oscilloscope.
 pub const SCOPE_POINTS: usize = 256;
+/// Nombre de modules « Motif » dont la position de lecture est publiée.
+pub const PATTERN_SLOTS: usize = 16;
 /// Nombre d'enregistreurs servis.
 pub const RECORD_SLOTS: usize = 4;
 /// Nombre d'images stéréo gardées pour chaque enregistreur, le temps que le
@@ -41,6 +43,9 @@ pub struct MeterBank {
     tempo: AtomicU64,
     /// Segment joué du programme de tempo, plus un (0 : aucun).
     program: AtomicUsize,
+    /// Position de lecture de chaque motif, en temps depuis le début de sa
+    /// boucle (bits d'un `f64` ; NaN à l'arrêt).
+    patterns: Vec<AtomicU64>,
 }
 
 impl Default for MeterBank {
@@ -55,6 +60,9 @@ impl Default for MeterBank {
             record_heads: (0..RECORD_SLOTS).map(|_| AtomicU64::new(0)).collect(),
             tempo: AtomicU64::new(120f64.to_bits()),
             program: AtomicUsize::new(0),
+            patterns: (0..PATTERN_SLOTS)
+                .map(|_| AtomicU64::new(f64::NAN.to_bits()))
+                .collect(),
         }
     }
 }
@@ -75,6 +83,20 @@ impl MeterBank {
     /// programme ou à l'arrêt.
     pub fn program_segment(&self) -> Option<usize> {
         self.program.load(Ordering::Relaxed).checked_sub(1)
+    }
+
+    pub(crate) fn set_pattern_position(&self, slot: usize, position: Option<f64>) {
+        if let Some(cell) = self.patterns.get(slot) {
+            let position = position.unwrap_or(f64::NAN);
+            cell.store(position.to_bits(), Ordering::Relaxed);
+        }
+    }
+
+    /// Position de lecture du motif `slot`, en temps depuis le début de sa
+    /// boucle ; `None` à l'arrêt.
+    pub fn pattern_position(&self, slot: usize) -> Option<f64> {
+        let cell = self.patterns.get(slot)?;
+        Some(f64::from_bits(cell.load(Ordering::Relaxed))).filter(|p| p.is_finite())
     }
 
     pub(crate) fn set_level(&self, slot: usize, level: f32) {
@@ -188,6 +210,8 @@ pub struct MeterLayout {
     scopes: HashMap<FlatId, usize>,
     /// Rang de chaque module « Enregistreur ».
     records: HashMap<FlatId, usize>,
+    /// Rang de chaque module « Motif ».
+    patterns: HashMap<FlatId, usize>,
 }
 
 impl MeterLayout {
@@ -199,6 +223,11 @@ impl MeterLayout {
     /// Rang de l'oscilloscope du module `id`.
     pub fn scope_slot(&self, id: FlatId) -> Option<usize> {
         self.scopes.get(&id).copied()
+    }
+
+    /// Rang du motif `id`.
+    pub fn pattern_slot(&self, id: FlatId) -> Option<usize> {
+        self.patterns.get(&id).copied()
     }
 
     /// Rang de l'enregistreur `id`.
@@ -214,7 +243,14 @@ pub fn meter_layout(patch: &Patch) -> Result<MeterLayout, PatchError> {
     let mut next_level = 0;
     let mut next_scope = 0;
     let mut next_record = 0;
+    let mut next_pattern = 0;
     for node in flatten(patch)? {
+        if node.node.kind == ModuleKind::Pattern {
+            if next_pattern < PATTERN_SLOTS {
+                layout.patterns.insert(node.id, next_pattern);
+            }
+            next_pattern += 1;
+        }
         if node.node.kind == ModuleKind::Recorder {
             if next_record < RECORD_SLOTS {
                 layout.records.insert(node.id, next_record);

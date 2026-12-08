@@ -3,7 +3,7 @@
 
 use ear_patch::{
     Cable, MACRO_COUNT, MacroTarget, ModuleKind, NodeId, PIANO_ROLL_BARS, Param, Patch, PortInfo,
-    PortRef, SEQUENCER_FIRST_STEP_PARAM, SEQUENCER_STEPS, SignalKind, parse_program,
+    PortRef, SEQUENCER_FIRST_STEP_PARAM, SEQUENCER_STEPS, SignalKind, read_program,
 };
 use egui::{Align, Color32, Layout, Painter, Pos2, Rect, Style, Ui, Vec2, pos2, vec2};
 use egui_snarl::ui::{AnyPins, PinInfo, PinWireInfo, SnarlPin, SnarlStyle, SnarlViewer};
@@ -351,6 +351,9 @@ pub(crate) struct Viewer<'a> {
     pub held_notes: u128,
     /// Programme de tempo en cours : tempo joué et segment joué.
     pub program_reading: Option<(f64, usize)>,
+    /// Position de lecture de chaque motif, en temps depuis le début de sa
+    /// boucle.
+    pub pattern_positions: &'a HashMap<NodeId, f64>,
     /// Position de chaque macro chez l'hôte, si elle est connue : un
     /// potentiomètre piloté par une macro la suit.
     pub macro_values: Option<[f32; MACRO_COUNT]>,
@@ -839,17 +842,19 @@ impl Viewer<'_> {
         }
     }
 
-    /// Programme d'un module, en texte (voir [`ear_patch::parse_program`]).
-    /// Le texte s'applique à Ctrl+Entrée (⌘+Entrée) ou en quittant le
-    /// champ ; un texte illisible est gardé, souligné, sans être appliqué.
-    /// Pendant la lecture, le segment joué s'allume.
+    /// Programme d'un module, en texte : des valeurs (voir
+    /// [`ear_patch::parse_program`]) ou un motif de notes (voir
+    /// [`ear_patch::parse_pattern`]). Le texte s'applique à Ctrl+Entrée
+    /// (⌘+Entrée) ou en quittant le champ ; un texte illisible est gardé,
+    /// souligné, sans être appliqué. Pendant la lecture, le segment ou les
+    /// notes joués s'allument.
     fn show_program(&mut self, id: NodeId, ui: &mut Ui, scale: f32) {
         let Some(node) = self.patch.node(id) else {
             return;
         };
-        let Some(range) = node.kind.program_range() else {
+        if !node.kind.has_program() {
             return;
-        };
+        }
         let applied = node.program().to_owned();
         // Seul le premier module « Tempo » du patch principal règle le tempo.
         let master = self.path.is_empty() && self.patch.tempo_module() == Some(id);
@@ -859,15 +864,28 @@ impl Viewer<'_> {
         let mut draft = ui
             .data(|d| d.get_temp::<String>(memory))
             .unwrap_or_else(|| applied.clone());
-        let error = parse_program(&draft, range).err();
-        let lit = reading
-            .filter(|_| draft == applied)
-            .and_then(|(_, index)| node.segments().get(index).map(|s| s.span.clone()));
+        let error = read_program(node.kind, &draft).err();
+        let lit: Vec<std::ops::Range<usize>> = if draft != applied {
+            Vec::new()
+        } else if node.kind == ModuleKind::Pattern {
+            self.pattern_positions
+                .get(&id)
+                .map(|&position| node.pattern().playing(position))
+                .unwrap_or_default()
+        } else {
+            reading
+                .and_then(|(_, index)| node.segments().get(index).map(|s| s.span.clone()))
+                .into_iter()
+                .collect()
+        };
         let small = |text: &str| egui::RichText::new(text).small();
         ui.add_space(4.0 * scale);
         ui.horizontal(|ui| {
-            ui.label(small("Programme").strong())
-                .on_hover_text(PROGRAM_SYNTAX);
+            let (title, syntax) = match node.kind {
+                ModuleKind::Pattern => ("Motif", PATTERN_SYNTAX),
+                _ => ("Programme", PROGRAM_SYNTAX),
+            };
+            ui.label(small(title).strong()).on_hover_text(syntax);
             if let Some((tempo, _)) = reading {
                 ui.label(small(&format!("▶ {tempo:.0} bpm")));
             }
@@ -876,7 +894,7 @@ impl Viewer<'_> {
             && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter));
         let error_span = error.as_ref().map(|e| e.span.clone());
         let mut layouter = |ui: &Ui, text: &str, wrap_width: f32| {
-            let mut job = program_job(ui, text, lit.clone(), error_span.clone(), scale);
+            let mut job = program_job(ui, text, &lit, error_span.clone(), scale);
             job.wrap.max_width = wrap_width;
             ui.fonts(|f| f.layout_job(job))
         };
@@ -891,6 +909,7 @@ impl Viewer<'_> {
                 .desired_width(PROGRAM_WIDTH * scale)
                 .hint_text(match node.kind {
                     ModuleKind::Tempo => "60@20s 120@10s >40@5s",
+                    ModuleKind::Pattern => "c3 [e3 g3] <a3 b3> ~",
                     _ => "0..1@2s 1@1m >0@4t",
                 })
                 .layouter(&mut layouter),
@@ -1369,7 +1388,7 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
             } else {
                 self.show_params(id, kind, 0..kind.params().len(), ui, scale);
             }
-            if kind.program_range().is_some() {
+            if kind.has_program() {
                 self.show_program(id, ui, scale);
             }
         });
@@ -1577,6 +1596,15 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
 const PROGRAM_WIDTH: f32 = 230.0;
 
 /// Aide du langage des programmes.
+const PATTERN_SYNTAX: &str = "Un cycle dure une mesure ; ses pas le partagent à parts égales.\n\
+    c3 eb4 f#2 60 : des notes (octave 3 par défaut) ; ~ : un silence\n\
+    [e3 g3] : deux notes dans un pas ; <c3 e3> : une par cycle\n\
+    [c3,e3,g3] : un accord ; c3*2 : deux fois ; c3/2 : un cycle sur deux\n\
+    c3!3 : répété trois fois ; c3@3 ou c3 _ _ : trois pas de long\n\
+    c2(3,8) : rythme euclidien, 3 coups sur 8 pas\n\
+    // commentaire\n\
+    Ctrl+Entrée (⌘+Entrée) ou un clic ailleurs : appliquer";
+
 const PROGRAM_SYNTAX: &str = "60 : une valeur tenue une mesure\n\
     60@20s, 60@8t, 60@2m : pendant 20 secondes, 8 temps, 2 mesures\n\
     >40@5s : rampe jusqu'à 40 en 5 secondes\n\
@@ -1590,7 +1618,7 @@ const PROGRAM_SYNTAX: &str = "60 : une valeur tenue une mesure\n\
 pub(crate) fn program_job(
     ui: &Ui,
     text: &str,
-    lit: Option<std::ops::Range<usize>>,
+    lit: &[std::ops::Range<usize>],
     error: Option<std::ops::Range<usize>>,
     scale: f32,
 ) -> egui::text::LayoutJob {
@@ -1608,7 +1636,7 @@ pub(crate) fn program_job(
         ranges
     };
     let mut cuts = vec![0, text.len()];
-    for range in comments.iter().chain(&lit).chain(&error) {
+    for range in comments.iter().chain(lit).chain(&error) {
         cuts.push(range.start.min(text.len()));
         cuts.push(range.end.min(text.len()));
     }
@@ -1625,7 +1653,7 @@ pub(crate) fn program_job(
         if inside(&comments, start) {
             format.color = visuals.weak_text_color();
         }
-        if inside(lit.as_slice(), start) {
+        if inside(lit, start) {
             format.background = visuals.selection.bg_fill;
             format.color = visuals.selection.stroke.color;
         }

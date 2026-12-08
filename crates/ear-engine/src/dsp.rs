@@ -449,6 +449,13 @@ pub(crate) struct PianoRoll {
     /// Dernière hauteur jouée, tenue pendant les silences.
     pitch: f32,
     clock: ClockReader,
+    /// Part de chaque note pendant laquelle le gate reste ouvert.
+    gate: f64,
+    /// Transposition, en demi-tons.
+    transpose: f32,
+    /// Rang du module « Motif » dans la banque de mesures, où il publie sa
+    /// position de lecture.
+    slot: Option<usize>,
 }
 
 impl PianoRoll {
@@ -466,6 +473,9 @@ impl PianoRoll {
             playing: None,
             pitch: 0.0,
             clock: ClockReader::default(),
+            gate: 1.0,
+            transpose: 0.0,
+            slot: None,
         }
     }
 
@@ -495,22 +505,24 @@ impl PianoRoll {
     ) {
         let transport = ctx.transport;
         let beats_per_sample = transport.tempo / 60.0 / f64::from(ctx.sample_rate);
+        let mut position = 0.0;
         for (i, (pitch, gate)) in pitch.iter_mut().zip(gate.iter_mut()).enumerate() {
             let beats = match clock {
                 Some(clock) => self.clock.beats(clock[i], transport.playing),
                 None => transport.beats + beats_per_sample * i as f64,
             };
-            let position = beats.rem_euclid(self.length);
+            position = beats.rem_euclid(self.length);
             let current = if transport.playing {
                 self.notes.iter().rposition(|note| {
                     let start = f64::from(note.start);
-                    start <= position && position < start + f64::from(note.length)
+                    start <= position && position < start + f64::from(note.length) * self.gate
                 })
             } else {
                 None
             };
             if let Some(index) = current {
-                self.pitch = (f32::from(self.notes[index].note) - REFERENCE_NOTE) / 12.0;
+                let note = f32::from(self.notes[index].note) + self.transpose;
+                self.pitch = (note - REFERENCE_NOTE) / 12.0;
             }
             // Deux notes qui s'enchaînent : le gate retombe un échantillon
             // pour redéclencher les enveloppes.
@@ -522,6 +534,9 @@ impl PianoRoll {
             };
             *pitch = self.pitch;
             self.playing = current;
+        }
+        if let (Some(slot), Some(meters)) = (self.slot, ctx.meters) {
+            meters.set_pattern_position(slot, transport.playing.then_some(position));
         }
     }
 }
@@ -712,6 +727,8 @@ pub(crate) enum Processor {
     Keyboard(Keyboard),
     Sequencer(Sequencer),
     PianoRoll(PianoRoll),
+    /// Module « Motif » : un piano roll dont les notes viennent du texte.
+    Pattern(PianoRoll),
     Scope(Scope),
     Recorder(Recorder),
     Oscillator(Oscillator),
@@ -832,6 +849,11 @@ impl Processor {
                 let voices = choice("voices").and_then(|c| KEYBOARD_VOICES.get(c).copied());
                 Processor::PianoRoll(PianoRoll::new(notes, voice, voices.unwrap_or(1)))
             }
+            ModuleKind::Pattern => {
+                let mut roll = PianoRoll::new(&[], voice, 1);
+                roll.slot = scope;
+                Processor::Pattern(roll)
+            }
             ModuleKind::Scope => Processor::Scope(Scope {
                 slot: scope,
                 decimation: 4,
@@ -884,6 +906,17 @@ impl Processor {
         *current = timeline;
     }
 
+    /// Donne ses notes à un module « Motif » (`notes` trié par début, sur
+    /// une boucle de `length` temps, réparties entre `voices` voix) ; sans
+    /// effet ailleurs.
+    pub fn set_pattern(&mut self, notes: &[ClipNote], length: f64, voices: usize, voice: usize) {
+        if let Processor::Pattern(roll) = self {
+            let fresh = PianoRoll::new(notes, voice, voices);
+            roll.notes = fresh.notes;
+            roll.length = length.max(f64::EPSILON);
+        }
+    }
+
     pub fn set_param(&mut self, index: usize, value: f32) {
         with_module!(self, module => return module.set_param(index, value), _ => {});
         if let Processor::Sequencer(sequencer) = self {
@@ -916,6 +949,8 @@ impl Processor {
                 let bars = PIANO_ROLL_BARS.get(value.round() as usize).copied();
                 roll.length = 4.0 * bars.unwrap_or(1) as f64;
             }
+            (Processor::Pattern(roll), 0) => roll.gate = f64::from(value).clamp(0.0, 1.0),
+            (Processor::Pattern(roll), 1) => roll.transpose = value.round(),
             (Processor::Tempo(tempo), 0) => tempo.timeline.start = value,
             (Processor::Tempo(tempo), 1) => tempo.timeline.looping = value >= 0.5,
             (Processor::Curve(curve), 0) => curve.timeline.looping = value >= 0.5,
@@ -962,6 +997,7 @@ impl Processor {
             | Processor::Tempo(_)
             | Processor::Sequencer(_)
             | Processor::PianoRoll(_)
+            | Processor::Pattern(_)
             | Processor::Scope(_)
             | Processor::Recorder(_)
             | Processor::Envelope(_) => {}
@@ -1014,7 +1050,8 @@ impl Processor {
                 new.was_playing = old.was_playing;
                 new.beats = old.beats;
             }
-            (Processor::PianoRoll(new), Processor::PianoRoll(old)) => {
+            (Processor::PianoRoll(new), Processor::PianoRoll(old))
+            | (Processor::Pattern(new), Processor::Pattern(old)) => {
                 // Les notes ont pu changer : seule la hauteur tenue se reprend.
                 new.pitch = old.pitch;
                 new.clock = old.clock.clone();
@@ -1076,7 +1113,7 @@ impl Processor {
                 curve.running = false;
                 curve.was_playing = false;
             }
-            Processor::PianoRoll(roll) => {
+            Processor::PianoRoll(roll) | Processor::Pattern(roll) => {
                 roll.playing = None;
                 roll.pitch = 0.0;
             }
@@ -1112,7 +1149,10 @@ impl Processor {
         // Modules à deux sorties : hauteur et gate.
         if matches!(
             self,
-            Processor::Keyboard(_) | Processor::Sequencer(_) | Processor::PianoRoll(_)
+            Processor::Keyboard(_)
+                | Processor::Sequencer(_)
+                | Processor::PianoRoll(_)
+                | Processor::Pattern(_)
         ) {
             let [pitch, gate, ..] = outputs else {
                 return;
@@ -1122,7 +1162,9 @@ impl Processor {
             match self {
                 Processor::Keyboard(keyboard) => keyboard.process(ctx, pitch, gate),
                 Processor::Sequencer(sequencer) => sequencer.process(ctx, clock, pitch, gate),
-                Processor::PianoRoll(roll) => roll.process(ctx, clock, pitch, gate),
+                Processor::PianoRoll(roll) | Processor::Pattern(roll) => {
+                    roll.process(ctx, clock, pitch, gate);
+                }
                 _ => {}
             }
             return;

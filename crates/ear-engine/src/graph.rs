@@ -8,7 +8,7 @@ use ear_patch::{
 use crate::dsp::{Context, MAX_BLOCK, MAX_INPUTS, MAX_OUTPUTS, Processor, Tempo, Voice};
 use crate::engine::Transport;
 use crate::flatten::{FlatId, FlatNode, flat_id_at, flatten};
-use crate::meters::{METER_SLOTS, MeterBank, RECORD_SLOTS, SCOPE_SLOTS};
+use crate::meters::{METER_SLOTS, MeterBank, PATTERN_SLOTS, RECORD_SLOTS, SCOPE_SLOTS};
 use crate::samples::SampleCache;
 
 /// Sortie d'un nœud, vue depuis une entrée qu'elle alimente.
@@ -129,7 +129,7 @@ const SILENCE: f32 = 1e-5;
 fn note_source(kind: ModuleKind) -> bool {
     matches!(
         kind,
-        ModuleKind::Keyboard | ModuleKind::Sequencer | ModuleKind::PianoRoll
+        ModuleKind::Keyboard | ModuleKind::Sequencer | ModuleKind::PianoRoll | ModuleKind::Pattern
     )
 }
 
@@ -201,6 +201,8 @@ fn own_voices(node: &Node) -> usize {
             KEYBOARD_VOICES.get(choice("voices")).copied().unwrap_or(1)
         }
         ModuleKind::Sequencer => SEQUENCER_CHORDS.get(choice("chord")).map_or(1, |c| c.len()),
+        // Autant de voix que de notes jouées ensemble.
+        ModuleKind::Pattern => node.pattern().voices().min(MAX_VOICES),
         _ => 1,
     }
 }
@@ -258,6 +260,7 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
     let mut meter_total = 0;
     let mut scope_total = 0;
     let mut record_total = 0;
+    let mut pattern_total = 0;
     let roles = roles(&flat);
     for (flat_node, &(alive, chain, exit)) in flat.iter().zip(&roles) {
         let node = flat_node.node;
@@ -319,9 +322,15 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
                 record_total += 1;
                 (record_total <= RECORD_SLOTS).then_some(record_total - 1)
             }
+            ModuleKind::Pattern => {
+                pattern_total += 1;
+                (pattern_total <= PATTERN_SLOTS).then_some(pattern_total - 1)
+            }
             _ => scope,
         };
         let segments = node.segments();
+        let pattern = node.pattern();
+        let pattern_notes = pattern.clip_notes();
         nodes.push(GraphNode {
             id: flat_node.id,
             processors: (0..node_voices)
@@ -335,6 +344,12 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
                         scope,
                     );
                     processor.set_program(&segments);
+                    processor.set_pattern(
+                        &pattern_notes,
+                        pattern.length(),
+                        pattern.voices(),
+                        voice,
+                    );
                     processor
                 })
                 .collect(),

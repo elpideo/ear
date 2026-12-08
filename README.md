@@ -46,6 +46,16 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
 - Le module « Séquenceur » joue huit pas, calés sur le tempo de l'hôte ; il
   ne joue que pendant la lecture. Son réglage « Accord » fait jouer un accord
   sur chaque pas.
+- Le module « Motif » est un séquenceur écrit en texte, dans la
+  mini-notation de Strudel. Un cycle dure une mesure, que ses pas partagent :
+  `c3 e3 g3 ~` joue trois notes et un silence. `[e3 g3]` met deux notes dans
+  un pas, `<c3 eb3>` en prend une par cycle, `[c3,e3,g3]` joue un accord,
+  `c3*2` double un pas, `c3/2` ne le joue qu'un cycle sur deux, `c3!3` le
+  répète, `c3@3` (ou `c3 _ _`) l'allonge, `c2(3,8)` répartit trois coups sur
+  huit pas. Les notes s'écrivent `c3`, `eb4`, `f#2` (octave 3 par défaut) ou
+  par leur numéro MIDI. Le motif boucle dès qu'il se répète, prend autant de
+  voix que de notes jouées ensemble, et ses notes jouées s'allument dans le
+  texte. Ses réglages : la durée du gate et une transposition.
 - Le module « Tempo » règle le tempo du patch : il remplace celui de la barre
   du haut, qui le reprend et le modifie, et sa prise permet de le faire
   varier. Ses sorties « Temps » et « Mesure » battent chaque temps et le

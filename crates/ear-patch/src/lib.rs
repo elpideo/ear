@@ -8,6 +8,7 @@ mod error;
 mod factory;
 mod group;
 mod module;
+mod pattern;
 mod program;
 mod script;
 
@@ -24,6 +25,8 @@ pub use module::{
     SEQUENCER_CHORDS, SEQUENCER_FIRST_STEP_PARAM, SEQUENCER_RATES, SEQUENCER_STEPS, Scale,
     SignalKind, TEMPO_RANGE, WAVEFORMS, WAVETABLES,
 };
+pub use pattern::{MAX_CYCLES, Pattern, PatternNote, parse_pattern};
+
 pub use program::{BEATS_PER_BAR, ProgramError, Segment, Unit, parse_program, write_program};
 pub use script::{ScriptError, from_script, to_script};
 
@@ -170,9 +173,19 @@ impl Node {
         &self.notes
     }
 
-    /// Texte du programme d'un module « Tempo » ; vide pour les autres.
+    /// Texte du programme d'un module « Tempo », « Courbe » ou « Motif » ;
+    /// vide pour les autres.
     pub fn program(&self) -> &str {
         &self.program
+    }
+
+    /// Motif déroulé d'un module « Motif » ; muet pour les autres. Le texte
+    /// est vérifié quand il est donné : il se relit toujours.
+    pub fn pattern(&self) -> Pattern {
+        match self.kind {
+            ModuleKind::Pattern => parse_pattern(&self.program).unwrap_or_default(),
+            _ => Pattern::default(),
+        }
     }
 
     /// Segments du programme ; aucun sans programme. Le texte est vérifié
@@ -967,14 +980,22 @@ mod tests;
 /// Vérifie le programme d'un module : seuls les modules qui en ont un
 /// acceptent un texte non vide, et il doit se lire.
 fn check_program(kind: ModuleKind, program: &str) -> Result<(), String> {
+    read_program(kind, program).map_err(|e| e.message)
+}
+
+/// Lit le programme `text` d'un module du type `kind`, dans le langage qui
+/// lui revient : des valeurs ([`parse_program`]) ou un motif
+/// ([`parse_pattern`]). L'erreur dit où le texte pèche.
+pub fn read_program(kind: ModuleKind, text: &str) -> Result<(), ProgramError> {
+    if kind == ModuleKind::Pattern {
+        return parse_pattern(text).map(|_| ());
+    }
     match kind.program_range() {
-        Some(range) => parse_program(program, range)
-            .map(|_| ())
-            .map_err(|e| e.message),
-        None if program.is_empty() => Ok(()),
-        None => Err(format!(
-            "le module « {} » n'a pas de programme",
-            kind.label()
-        )),
+        Some(range) => parse_program(text, range).map(|_| ()),
+        None if text.is_empty() => Ok(()),
+        None => Err(ProgramError {
+            span: 0..text.len(),
+            message: format!("le module « {} » n'a pas de programme", kind.label()),
+        }),
     }
 }

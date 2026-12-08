@@ -703,6 +703,28 @@ fn a_tempo_program_is_checked_and_saved() {
 }
 
 #[test]
+fn a_pattern_is_checked_saved_and_scripted() {
+    let mut patch = Patch::new();
+    let pattern = patch.add_node(ModuleKind::Pattern, [0.0, 0.0]);
+    let text = "c3 [e3 g3] // arpège\n<a3 [c4,e4]>".to_owned();
+    patch.set_program(pattern, text.clone()).unwrap();
+    assert!(matches!(
+        patch.set_program(pattern, "c3 h3".to_owned()),
+        Err(PatchError::InvalidProgram(id, _)) if id == pattern
+    ));
+    let restored = Patch::from_json(&patch.to_json()).unwrap();
+    let node = restored.node(pattern).unwrap();
+    assert_eq!(node.program(), text);
+    assert_eq!(node.pattern().cycles, 2);
+    assert_eq!(node.pattern().voices(), 2);
+    let script = crate::to_script(&patch);
+    assert!(script.contains("pattern("), "{script}");
+    let back = crate::from_script(&script).unwrap();
+    let node = back.nodes().iter().find(|n| n.kind == ModuleKind::Pattern);
+    assert_eq!(node.unwrap().program(), text);
+}
+
+#[test]
 fn a_version_8_program_is_read_as_text() {
     let json = json_with(|value| {
         value["version"] = 8.into();

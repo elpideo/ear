@@ -71,6 +71,21 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
             "Se branche comme un clavier : « Hauteur » vers un oscillateur, « Gate » vers \
              une enveloppe. Il ne joue que pendant la lecture.",
         ),
+        ModuleKind::Pattern => (
+            "Séquenceur écrit en texte, dans la mini-notation de Strudel, appliqué par \
+             Ctrl+Entrée (⌘+Entrée) ou en quittant le champ. Un cycle dure une mesure, et \
+             ses pas le partagent à parts égales : « c3 e3 g3 ~ » joue trois notes et un \
+             silence. « [e3 g3] » met deux notes dans un pas, « <c3 eb3> » en prend une \
+             par cycle, « [c3,e3,g3] » joue un accord, « c3*2 » double un pas, « c3/2 » \
+             ne le joue qu'un cycle sur deux, « c3!3 » le répète, « c3@3 » (ou « c3 _ _ ») \
+             l'allonge, « c2(3,8) » répartit trois coups sur huit pas. Une note s'écrit \
+             « c3 », « eb4 », « f#2 » (octave 3 par défaut) ou par son numéro MIDI. Le \
+             motif boucle dès qu'il se répète, et les notes jouées s'allument dans le \
+             texte. Il a autant de voix que de notes jouées ensemble.",
+            "Se branche comme un clavier : « Hauteur » vers un oscillateur, « Gate » vers \
+             une enveloppe. Il ne joue que pendant la lecture ; branché sur la sortie \
+             « Position » d'un module « Tempo », il joue à ce tempo.",
+        ),
         ModuleKind::Oscillator => (
             "Source sonore de base : produit une onde (sinus, scie, carré, triangle) à la \
              hauteur demandée.",
@@ -221,12 +236,22 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
 /// partagent les ports de même identifiant.
 pub(crate) fn port_help(kind: ModuleKind, port: &str, input: bool) -> Option<&'static str> {
     let specific = match (kind, port, input) {
-        (ModuleKind::Keyboard | ModuleKind::Sequencer | ModuleKind::PianoRoll, "pitch", false) => {
-            "Hauteur de la note jouée, en octaves par rapport au do central."
-        }
-        (ModuleKind::Keyboard | ModuleKind::Sequencer | ModuleKind::PianoRoll, "gate", false) => {
-            "Vaut 1 tant que la note est tenue, 0 sinon : déclenche les enveloppes."
-        }
+        (
+            ModuleKind::Keyboard
+            | ModuleKind::Sequencer
+            | ModuleKind::PianoRoll
+            | ModuleKind::Pattern,
+            "pitch",
+            false,
+        ) => "Hauteur de la note jouée, en octaves par rapport au do central.",
+        (
+            ModuleKind::Keyboard
+            | ModuleKind::Sequencer
+            | ModuleKind::PianoRoll
+            | ModuleKind::Pattern,
+            "gate",
+            false,
+        ) => "Vaut 1 tant que la note est tenue, 0 sinon : déclenche les enveloppes.",
         (ModuleKind::Tempo, "beat", false) => {
             "Vaut 1 pendant la première moitié de chaque temps, pendant la lecture."
         }
@@ -244,7 +269,7 @@ pub(crate) fn port_help(kind: ModuleKind, port: &str, input: bool) -> Option<&'s
              mesures) : branchez-la sur l'entrée « Horloge » d'un séquenceur ou d'un \
              piano roll pour le cadencer à ce tempo."
         }
-        (ModuleKind::Sequencer | ModuleKind::PianoRoll, "clock", true) => {
+        (ModuleKind::Sequencer | ModuleKind::PianoRoll | ModuleKind::Pattern, "clock", true) => {
             "Sortie « Position » d'un module « Tempo » : il joue à ce tempo. Sans câble, \
              au tempo du patch."
         }
@@ -331,6 +356,11 @@ pub(crate) fn param_help(kind: ModuleKind, param: &str) -> Option<&'static str> 
         (ModuleKind::Sequencer, "steps") => "Nombre de pas joués avant de reboucler.",
         (ModuleKind::Sequencer, "gate") => "Part du pas pendant laquelle la note est tenue.",
         (ModuleKind::Sequencer, "chord") => "Accord joué au-dessus de la note de chaque pas.",
+        (ModuleKind::Pattern, "gate") => {
+            "Part de chaque note pendant laquelle le gate reste ouvert : à 1, les notes se \
+             touchent."
+        }
+        (ModuleKind::Pattern, "transpose") => "Transpose tout le motif, en demi-tons.",
         (ModuleKind::PianoRoll, "bars") => "Longueur de la boucle, en mesures de quatre temps.",
         (ModuleKind::Oscillator | ModuleKind::Lfo, "waveform") => "Forme de l'onde.",
         (ModuleKind::Oscillator, "fm") => "Profondeur de la modulation reçue sur l'entrée « FM ».",

@@ -199,6 +199,8 @@ pub enum ModuleKind {
     Sequencer,
     /// Mélodie dessinée sur une grille, jouée en boucle au tempo de l'hôte.
     PianoRoll,
+    /// Séquenceur écrit en texte, dans la mini-notation de Strudel.
+    Pattern,
     /// Module qui contient un patch.
     SubPatch,
     /// Ancien module « Entrées » d'un groupe : remplacé, à la lecture, par
@@ -515,6 +517,13 @@ pub const CURVE_LIMIT: f32 = 1.0e6;
 const CURVE_INPUTS: &[Port] = &[port("trigger", "Déclencheur", Control)];
 const CURVE_PARAMS: &[Param] = &[Param::choice("loop", "Boucle", &["Non", "Oui"], 1)];
 
+/// Réglages du module « Motif » : la part de chaque note pendant laquelle
+/// le gate reste ouvert, et une transposition.
+const PATTERN_PARAMS: &[Param] = &[
+    Param::continuous("gate", "Durée", 0.05, 1.0, 1.0, "", Linear),
+    Param::continuous("transpose", "Transposition", -24.0, 24.0, 0.0, "dt", Linear).stepped(),
+];
+
 /// Durée d'un rendu hors ligne de l'enregistreur, en secondes.
 const RECORDER_PARAMS: &[Param] =
     &[Param::continuous("length", "Durée", 1.0, 600.0, 30.0, "s", Logarithmic).stepped()];
@@ -529,12 +538,19 @@ impl ModuleKind {
         }
     }
 
+    /// Le module a un programme écrit en texte : des valeurs dans le temps
+    /// (voir [`ModuleKind::program_range`]) ou un motif de notes.
+    pub fn has_program(self) -> bool {
+        self == ModuleKind::Pattern || self.program_range().is_some()
+    }
+
     /// Tous les modules, dans l'ordre du menu d'ajout.
-    pub const ALL: [ModuleKind; 25] = [
+    pub const ALL: [ModuleKind; 26] = [
         ModuleKind::Tempo,
         ModuleKind::Keyboard,
         ModuleKind::Sequencer,
         ModuleKind::PianoRoll,
+        ModuleKind::Pattern,
         ModuleKind::Oscillator,
         ModuleKind::Wavetable,
         ModuleKind::Noise,
@@ -559,11 +575,12 @@ impl ModuleKind {
     ];
 
     /// Tous les types de module, y compris ceux des sous-patchs.
-    pub const EVERY: [ModuleKind; 28] = [
+    pub const EVERY: [ModuleKind; 29] = [
         ModuleKind::Tempo,
         ModuleKind::Keyboard,
         ModuleKind::Sequencer,
         ModuleKind::PianoRoll,
+        ModuleKind::Pattern,
         ModuleKind::Oscillator,
         ModuleKind::Wavetable,
         ModuleKind::Noise,
@@ -614,6 +631,7 @@ impl ModuleKind {
             ModuleKind::Math => "math",
             ModuleKind::Sequencer => "sequencer",
             ModuleKind::PianoRoll => "piano_roll",
+            ModuleKind::Pattern => "pattern",
             ModuleKind::SubPatch => "sub_patch",
             ModuleKind::SubInput => "sub_input",
             ModuleKind::SubOutput => "sub_output",
@@ -653,6 +671,7 @@ impl ModuleKind {
             ModuleKind::Math => "Maths",
             ModuleKind::Sequencer => "Séquenceur",
             ModuleKind::PianoRoll => "Piano roll",
+            ModuleKind::Pattern => "Motif",
             ModuleKind::SubPatch => "Groupe",
             ModuleKind::SubInput => "Entrées",
             ModuleKind::SubOutput => "Sorties",
@@ -674,7 +693,7 @@ impl ModuleKind {
             | ModuleKind::SubPatch
             | ModuleKind::SubInput => &[],
             ModuleKind::SubOutput => BOUNDARY_INPUTS,
-            ModuleKind::Sequencer | ModuleKind::PianoRoll => CLOCK_INPUTS,
+            ModuleKind::Sequencer | ModuleKind::PianoRoll | ModuleKind::Pattern => CLOCK_INPUTS,
             ModuleKind::Curve => CURVE_INPUTS,
             ModuleKind::Scope => SCOPE_INPUTS,
             ModuleKind::Sampler => SAMPLER_INPUTS,
@@ -696,9 +715,10 @@ impl ModuleKind {
 
     pub fn outputs(self) -> &'static [Port] {
         match self {
-            ModuleKind::Keyboard | ModuleKind::Sequencer | ModuleKind::PianoRoll => {
-                KEYBOARD_OUTPUTS
-            }
+            ModuleKind::Keyboard
+            | ModuleKind::Sequencer
+            | ModuleKind::PianoRoll
+            | ModuleKind::Pattern => KEYBOARD_OUTPUTS,
             ModuleKind::Oscillator
             | ModuleKind::Filter
             | ModuleKind::Vca
@@ -746,6 +766,7 @@ impl ModuleKind {
             ModuleKind::Math => MATH_PARAMS,
             ModuleKind::Sequencer => SEQUENCER_PARAMS,
             ModuleKind::PianoRoll => PIANO_ROLL_PARAMS,
+            ModuleKind::Pattern => PATTERN_PARAMS,
             ModuleKind::SubPatch | ModuleKind::SubInput | ModuleKind::SubOutput => &[],
             ModuleKind::Scope => SCOPE_PARAMS,
             ModuleKind::Recorder => RECORDER_PARAMS,

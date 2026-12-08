@@ -77,6 +77,9 @@ pub struct PatchEditor {
     held_notes: u128,
     /// Programme de tempo en cours : tempo joué et segment joué.
     program_reading: Option<(f64, usize)>,
+    /// Position de lecture de chaque motif du niveau affiché, en temps
+    /// depuis le début de sa boucle.
+    pattern_positions: HashMap<NodeId, f64>,
     /// Position de chaque macro chez l'hôte, si elle est connue.
     macro_values: Option<[f32; MACRO_COUNT]>,
     /// Niveau de chaque sortie du niveau affiché : (module, rang de sortie).
@@ -229,6 +232,7 @@ impl PatchEditor {
             pin_menu: None,
             held_notes: 0,
             program_reading: None,
+            pattern_positions: HashMap::new(),
             macro_values: None,
         }
     }
@@ -259,6 +263,12 @@ impl PatchEditor {
     /// « Tempo », pendant la lecture d'un programme (`None` sinon).
     pub fn set_program_reading(&mut self, reading: Option<(f64, usize)>) {
         self.program_reading = reading;
+    }
+
+    /// Donne la position de lecture de chaque module « Motif » du niveau
+    /// affiché (absente à l'arrêt) : ses notes jouées s'allument.
+    pub fn set_pattern_positions(&mut self, positions: HashMap<NodeId, f64>) {
+        self.pattern_positions = positions;
     }
 
     /// Fichier du projet, s'il a été ouvert ou enregistré.
@@ -1075,6 +1085,7 @@ impl PatchEditor {
                 pressed: &mut self.pressed,
                 held_notes: self.held_notes,
                 program_reading: self.program_reading,
+                pattern_positions: &self.pattern_positions,
                 macro_values: self.macro_values,
                 macros: &macros,
                 path: &self.path,

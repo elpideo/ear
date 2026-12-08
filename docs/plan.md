@@ -166,6 +166,10 @@ autonome »).
 - [x] Module « Courbe » : valeurs dans le temps écrites dans le langage des
   programmes, lancées par la lecture ou un déclencheur ; sur la prise d'un
   réglage, elle en donne la valeur dans son unité
+- [x] Module « Motif » : séquenceur écrit dans la mini-notation de Strudel
+  (suites, groupes, alternances, accords, `*`, `/`, `!`, `@`, `_`, rythmes
+  euclidiens), voix selon les accords, notes jouées allumées dans le texte
+- [ ] Motif : hasard (`?`, `|`), polymétrie (`{ }`), poids dans `< >`
 - [ ] Segment joué allumé dans le texte des courbes et des horloges autres
   que le tempo du patch
 - [x] Module « Sortie » : choix de la sortie audio, ouverte à sa fréquence
