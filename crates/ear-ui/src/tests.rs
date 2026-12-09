@@ -1,5 +1,5 @@
 use ear_patch::{ModuleKind, PortRef};
-use egui_snarl::{InPin, InPinId, NodeId as SnarlId, OutPin, OutPinId};
+use egui_snarl::{InPin, InPinId, OutPin, OutPinId};
 
 use super::*;
 use crate::viewer::Viewer;
@@ -1083,7 +1083,7 @@ fn a_cable_plugged_into_a_jack_modulates_the_setting() {
         PortRef::new(filter, "param:resonance")
     );
     // La vue rebâtie depuis le patch retrouve le câble sur la prise.
-    assert_eq!(build_snarl(&patch).wires().count(), 1);
+    assert_eq!(build_snarl(&patch, &[]).wires().count(), 1);
 }
 
 /// Dessine une image de l'éditeur avec ces événements.
@@ -1197,4 +1197,148 @@ fn a_program_is_laid_out_with_its_comment_lit_segment_and_error() {
             assert!(job.sections[3].format.underline.width > 0.0);
         });
     });
+}
+
+/// Ce qu'une image a laissé voir : la sélection d'egui-snarl et le cadre de
+/// chaque module à l'écran.
+struct Seen {
+    selected: Vec<NodeId>,
+    frames: HashMap<NodeId, egui::Rect>,
+}
+
+/// Dessine une image de l'éditeur avec ces événements, ces touches de
+/// modification étant tenues.
+fn frame_seen(
+    ctx: &egui::Context,
+    editor: &mut PatchEditor,
+    patch: &mut Patch,
+    modifiers: Modifiers,
+    events: Vec<egui::Event>,
+) -> Seen {
+    let mut seen = Seen {
+        selected: Vec::new(),
+        frames: HashMap::new(),
+    };
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(2400.0, 1600.0),
+        )),
+        modifiers,
+        events,
+        ..Default::default()
+    };
+    let _ = ctx.run(input, |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            editor.show(ui, patch);
+            let view = ui.make_persistent_id(SNARL_ID);
+            seen.selected = Snarl::<NodeId>::get_selected_nodes(SNARL_ID, ui)
+                .into_iter()
+                .filter_map(|id| editor.snarl.get_node(id).copied())
+                .collect();
+            for (id, &node) in editor.snarl.node_ids() {
+                let frame = view.with(("snarl-node", id)).with("frame");
+                if let Some(response) = ctx.read_response(frame) {
+                    seen.frames.insert(node, response.rect);
+                }
+            }
+        });
+    });
+    seen
+}
+
+/// Bouton gauche enfoncé ou relâché à cet endroit.
+fn button(pos: egui::Pos2, pressed: bool, modifiers: Modifiers) -> egui::Event {
+    egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers,
+    }
+}
+
+#[test]
+fn grouping_modules_leaves_no_selection_on_the_others() {
+    let mut patch = Patch::new();
+    // Trois modules à regrouper, puis trois qui restent.
+    let grouped: Vec<NodeId> = (0..3u8)
+        .map(|i| patch.add_node(ModuleKind::Lfo, [0.0, 400.0 * f32::from(i)]))
+        .collect();
+    let others: Vec<NodeId> = (0..3u8)
+        .map(|i| patch.add_node(ModuleKind::Lfo, [800.0, 400.0 * f32::from(i)]))
+        .collect();
+    let mut editor = editor(&patch);
+    let ctx = egui::Context::default();
+    let none = Modifiers::NONE;
+    let mut seen = Seen {
+        selected: Vec::new(),
+        frames: HashMap::new(),
+    };
+    for _ in 0..3 {
+        seen = frame_seen(&ctx, &mut editor, &mut patch, none, Vec::new());
+    }
+    // Le coin d'un cadre : ni bouton ni broche, on y saisit le module.
+    let grip = |seen: &Seen, node: NodeId| seen.frames[&node].min + egui::vec2(4.0, 4.0);
+
+    // Maj + clic sur chacun des trois premiers.
+    for &node in &grouped {
+        let at = grip(&seen, node);
+        let shift = Modifiers::SHIFT;
+        let down = vec![egui::Event::PointerMoved(at), button(at, true, shift)];
+        frame_seen(&ctx, &mut editor, &mut patch, shift, down);
+        let up = vec![button(at, false, shift)];
+        seen = frame_seen(&ctx, &mut editor, &mut patch, shift, up);
+    }
+    assert_eq!(
+        seen.selected, grouped,
+        "les trois modules sont sélectionnés"
+    );
+
+    // ⌘G : les trois modules partent dans un groupe.
+    let key = egui::Event::Key {
+        key: Key::G,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::COMMAND,
+    };
+    frame_seen(&ctx, &mut editor, &mut patch, Modifiers::COMMAND, vec![key]);
+    assert_eq!(patch.nodes().len(), 4, "trois modules et le groupe");
+    seen = frame_seen(&ctx, &mut editor, &mut patch, none, Vec::new());
+    // Les modules qui ont pris, dans la vue, le rang des modules regroupés
+    // n'héritent pas de leur sélection.
+    assert!(
+        others.iter().all(|node| !seen.selected.contains(node)),
+        "sélection après le regroupement : {:?}",
+        seen.selected
+    );
+
+    // Un module qu'on glisse se déplace donc seul.
+    let before: Vec<[f32; 2]> = patch.nodes().iter().map(|n| n.position).collect();
+    let from = grip(&seen, others[0]);
+    let down = vec![egui::Event::PointerMoved(from), button(from, true, none)];
+    frame_seen(&ctx, &mut editor, &mut patch, none, down);
+    for step in 1..=4u8 {
+        let to = from + egui::vec2(25.0 * f32::from(step), 0.0);
+        let moved = vec![egui::Event::PointerMoved(to)];
+        frame_seen(&ctx, &mut editor, &mut patch, none, moved);
+    }
+    let to = from + egui::vec2(100.0, 0.0);
+    frame_seen(
+        &ctx,
+        &mut editor,
+        &mut patch,
+        none,
+        vec![button(to, false, none)],
+    );
+    for (node, before) in patch.nodes().iter().zip(before) {
+        if node.id == others[0] {
+            assert!(
+                node.position[0] > before[0] + 50.0,
+                "le module glissé a bougé"
+            );
+        } else {
+            assert_eq!(node.position, before, "les autres modules restent en place");
+        }
+    }
 }

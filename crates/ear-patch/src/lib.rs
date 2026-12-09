@@ -146,6 +146,10 @@ impl Node {
             muted: Vec::new(),
         };
         node.fill_defaults();
+        // Un motif neuf joue tout de suite quelque chose.
+        if kind == ModuleKind::Pattern {
+            node.program = DEFAULT_PATTERN.to_owned();
+        }
         node
     }
 
@@ -976,6 +980,9 @@ impl Patch {
         Self::try_from(raw)
     }
 }
+
+/// Motif d'un module « Motif » qu'on vient d'ajouter.
+pub const DEFAULT_PATTERN: &str = "c3 [e3 g3] <a3 b3> ~";
 
 #[cfg(test)]
 mod tests;

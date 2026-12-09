@@ -538,6 +538,9 @@ pub(crate) fn show_general_help(ui: &mut Ui) {
         "Maj + clic ou Maj + glisser sur le fond : sélectionner plusieurs modules ; clic \
          droit sur l'un d'eux, « Grouper » (ou ⌘G). Les câbles qui sortent de la sélection \
          passent par les connecteurs du groupe.",
+        "Les modules sélectionnés se déplacent ensemble. ⌘ + clic sur l'un d'eux : le \
+         retirer de la sélection ; ⌘ + clic sur le fond : tout désélectionner (un clic \
+         simple ne désélectionne pas).",
         "Tab : entrer dans le groupe sélectionné, ou en sortir.",
         "« ? » en haut d'un module : son aide. « − » / « + » : masquer ou afficher ses \
          réglages. « × » : le supprimer.",

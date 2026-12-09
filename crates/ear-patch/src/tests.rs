@@ -725,6 +725,19 @@ fn a_pattern_is_checked_saved_and_scripted() {
 }
 
 #[test]
+fn a_new_pattern_plays_something_right_away() {
+    let mut patch = Patch::new();
+    let pattern = patch.add_node(ModuleKind::Pattern, [0.0, 0.0]);
+    let node = patch.node(pattern).unwrap();
+    assert_eq!(node.program(), crate::DEFAULT_PATTERN);
+    assert!(!node.pattern().notes.is_empty());
+    // Les autres modules à programme partent vides : sans programme, le
+    // tempo reste celui du réglage.
+    let tempo = patch.add_node(ModuleKind::Tempo, [0.0, 0.0]);
+    assert_eq!(patch.node(tempo).unwrap().program(), "");
+}
+
+#[test]
 fn the_seed_of_a_pattern_changes_its_draw() {
     let mut patch = Patch::new();
     let pattern = patch.add_node(ModuleKind::Pattern, [0.0, 0.0]);

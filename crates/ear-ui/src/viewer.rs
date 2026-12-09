@@ -279,16 +279,33 @@ fn port_label(ui: &mut Ui, label: &str, scale: f32) {
 }
 
 /// Reconstruit la vue à partir du patch.
-pub(crate) fn build_snarl(patch: &Patch) -> Snarl<NodeId> {
+///
+/// egui-snarl retient la sélection par rang de nœud, dans la mémoire d'egui,
+/// et n'offre aucun moyen de la vider : `selected` donne les rangs
+/// sélectionnés dans la vue que celle-ci remplace. Aucun module ne reçoit
+/// un de ces rangs, sans quoi il hériterait de la sélection d'un autre ;
+/// laissés libres, egui-snarl les oublie au dessin suivant. Une vue rebâtie
+/// repart donc sans sélection.
+pub(crate) fn build_snarl(patch: &Patch, selected: &[SnarlId]) -> Snarl<NodeId> {
     let mut snarl = Snarl::new();
-    let ids: Vec<(NodeId, SnarlId)> = patch
-        .nodes()
-        .iter()
-        .map(|node| {
-            let position = Pos2::new(node.position[0], node.position[1]);
-            (node.id, snarl.insert_node(position, node.id))
-        })
-        .collect();
+    let mut ids: Vec<(NodeId, SnarlId)> = Vec::with_capacity(patch.nodes().len());
+    // Un nœud tombé sur un rang à éviter y reste le temps de placer les
+    // autres, pour que ce rang ne soit pas redonné, puis il est retiré.
+    let mut fillers = Vec::new();
+    for node in patch.nodes() {
+        let position = Pos2::new(node.position[0], node.position[1]);
+        let id = loop {
+            let id = snarl.insert_node(position, node.id);
+            if !selected.contains(&id) {
+                break id;
+            }
+            fillers.push(id);
+        };
+        ids.push((node.id, id));
+    }
+    for filler in fillers {
+        snarl.remove_node(filler);
+    }
     let find = |id: NodeId| ids.iter().find(|(n, _)| *n == id).map(|&(_, s)| s);
     for cable in patch.cables() {
         let (Some(from), Some(to)) = (patch.node(cable.from.node), patch.node(cable.to.node))
@@ -907,11 +924,17 @@ impl Viewer<'_> {
                 .code_editor()
                 .desired_rows(lines)
                 .desired_width(PROGRAM_WIDTH * scale)
-                .hint_text(match node.kind {
-                    ModuleKind::Tempo => "60@20s 120@10s >40@5s",
-                    ModuleKind::Pattern => "c3 [e3 g3] <a3 b3> ~",
-                    _ => "0..1@2s 1@1m >0@4t",
-                })
+                // Un exemple, nettement en retrait : vide, le champ ne joue
+                // rien, et l'exemple ne doit pas passer pour son contenu.
+                .hint_text(
+                    egui::RichText::new(match node.kind {
+                        ModuleKind::Tempo => "vide · ex. : 60@20s 120@10s >40@5s",
+                        ModuleKind::Pattern => "vide · ex. : c3 [e3 g3] <a3 b3> ~",
+                        _ => "vide · ex. : 0..1@2s 1@1m >0@4t",
+                    })
+                    .italics()
+                    .color(ui.visuals().weak_text_color().gamma_multiply(0.6)),
+                )
                 .layouter(&mut layouter),
         );
         if let Some(error) = &error {

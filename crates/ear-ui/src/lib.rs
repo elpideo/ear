@@ -20,8 +20,8 @@ use std::sync::{Arc, OnceLock};
 
 use ear_patch::{MACRO_COUNT, ModuleKind, NodeId, Patch, PortRef};
 use egui::{Key, KeyboardShortcut, Modifiers, Ui};
-use egui_snarl::Snarl;
 use egui_snarl::ui::{PinPlacement, SnarlStyle};
+use egui_snarl::{NodeId as SnarlId, Snarl};
 
 pub use history::History;
 pub use presets::{PresetError, PresetStore};
@@ -61,6 +61,10 @@ const OPEN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O)
 pub struct PatchEditor {
     /// Vue egui-snarl ; chaque nœud porte l'identifiant du nœud du patch.
     snarl: Snarl<NodeId>,
+    /// Rangs des nœuds sélectionnés dans la vue au dernier dessin :
+    /// egui-snarl les garde dans la mémoire d'egui, par rang. Une vue
+    /// rebâtie ne les redonne à aucun module.
+    selected: Vec<SnarlId>,
     /// Le patch tel que l'éditeur l'a laissé à la fin de la dernière image.
     mirror: Patch,
     history: History,
@@ -221,7 +225,8 @@ impl PatchEditor {
             recorder_requests: Vec::new(),
             project: None,
             modules: PresetStore::new(presets_dir.with_file_name("Modules")),
-            snarl: build_snarl(patch),
+            snarl: build_snarl(patch, &[]),
+            selected: Vec::new(),
             mirror: patch.clone(),
             history: History::new(patch),
             presets: PresetStore::new(presets_dir),
@@ -547,7 +552,7 @@ impl PatchEditor {
         while patch.subpatch(&self.path).is_none() {
             self.path.pop();
         }
-        self.snarl = build_snarl(patch.subpatch(&self.path).unwrap_or(patch));
+        self.snarl = build_snarl(patch.subpatch(&self.path).unwrap_or(patch), &self.selected);
     }
 
     /// Entre dans le sous-patch `id` du niveau affiché.
@@ -1122,6 +1127,7 @@ impl PatchEditor {
             };
             self.snarl.show(&mut viewer, &style, SNARL_ID, ui);
             viewer.apply_removal(&mut self.snarl);
+            self.selected = Snarl::<NodeId>::get_selected_nodes(SNARL_ID, ui);
             viewer.drop_hidden_cables(&self.snarl);
 
             // Les déplacements de modules font partie du patch.
