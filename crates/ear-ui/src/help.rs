@@ -1,5 +1,5 @@
-//! Aide intégrée : à quoi sert chaque module, comment le brancher, et ce que
-//! veulent dire les couleurs des broches.
+//! Aide intégrée : à quoi sert chaque module, comment le brancher, et, dans
+//! l'aide générale, ce que veulent dire les couleurs des broches.
 
 use ear_patch::{ModuleKind, Port, SignalKind};
 use egui::{RichText, Ui};
@@ -72,21 +72,11 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
              une enveloppe. Il ne joue que pendant la lecture.",
         ),
         ModuleKind::Pattern => (
-            "Séquenceur écrit en texte, dans la mini-notation de Strudel, appliqué par \
-             Ctrl+Entrée (⌘+Entrée) ou en quittant le champ. Un cycle dure une mesure, et \
-             ses pas le partagent à parts égales : « c3 e3 g3 ~ » joue trois notes et un \
-             silence. « [e3 g3] » met deux notes dans un pas, « <c3 eb3> » en prend une \
-             par cycle, « [c3,e3,g3] » joue un accord, « c3*2 » double un pas, « c3/2 » \
-             ne le joue qu'un cycle sur deux, « c3!3 » le répète, « c3@3 » (ou « c3 _ _ ») \
-             l'allonge, « c2(3,8) » répartit trois coups sur huit pas. « <c3@3 e3> » tient \
-             c3 trois cycles ; « {c3 e3 g3, c2 g2} » joue la seconde couche au pas de \
-             la première (polymétrie), « {…}%4 » à quatre pas par cycle. Hasard : « c3? \
-             » ne joue qu'une fois sur deux (« c3?0.2 » : saute une fois sur cinq), \
-             « [c3 | e3] » tire l'un ou l'autre à chaque cycle ; le tirage se répète \
-             tous les 16 cycles, et le réglage « Hasard » en donne un autre. Une note s'écrit \
-             « c3 », « eb4 », « f#2 » (octave 3 par défaut) ou par son numéro MIDI. Le \
-             motif boucle dès qu'il se répète, et les notes jouées s'allument dans le \
-             texte. Il a autant de voix que de notes jouées ensemble.",
+            "Séquenceur écrit en texte, dans la mini-notation de Strudel. Le texte \
+             s'applique par Ctrl+Entrée (⌘+Entrée) ou en quittant le champ. Pendant la \
+             lecture, les notes jouées s'allument dans le texte. Le motif boucle dès \
+             qu'il se répète, et il a autant de voix que de notes jouées ensemble. Les \
+             règles d'écriture sont listées plus bas.",
             "Se branche comme un clavier : « Hauteur » vers un oscillateur, « Gate » vers \
              une enveloppe. Il ne joue que pendant la lecture ; branché sur la sortie \
              « Position » d'un module « Tempo », il joue à ce tempo.",
@@ -235,6 +225,111 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
         ),
     };
     ModuleHelp { summary, wiring }
+}
+
+/// Règles d'écriture d'un module à programme, par thème : chaque règle est
+/// un exemple et ce qu'il fait.
+pub(crate) type Rules = &'static [(&'static str, &'static [(&'static str, &'static str)])];
+
+/// Règles d'écriture du module « Motif ».
+const PATTERN_RULES: Rules = &[
+    (
+        "Notes",
+        &[
+            (
+                "c3",
+                "Do de l'octave 3 : une lettre de a à g (ou de A à G), puis l'octave.",
+            ),
+            ("c", "Sans octave : octave 3."),
+            ("c#3  cs3", "Dièse : # ou s après la lettre."),
+            ("eb3", "Bémol : b après la lettre."),
+            (
+                "c##3  ebb3",
+                "Les altérations se cumulent : double dièse, double bémol.",
+            ),
+            ("60", "Une note par son numéro MIDI (60 : do central)."),
+            ("~  -", "Silence."),
+        ],
+    ),
+    (
+        "Rythme",
+        &[
+            (
+                "c3 e3 g3",
+                "Un cycle dure une mesure ; ses pas le partagent à parts égales.",
+            ),
+            ("[e3 g3]", "Plusieurs notes dans un seul pas."),
+            ("<c3 eb3>", "Une note par cycle, chacune à son tour."),
+            (
+                "c3*2",
+                "Joue le pas deux fois plus vite (deux fois dans le pas).",
+            ),
+            (
+                "c3/2",
+                "Joue le pas deux fois plus lentement : un cycle sur deux.",
+            ),
+            (
+                "c3!3",
+                "Répète le pas trois fois ; « ! » seul répète le pas précédent.",
+            ),
+            (
+                "c3@3",
+                "Donne au pas un poids de 3 : il dure trois fois plus.",
+            ),
+            (
+                "c3 _ _",
+                "Prolonge la note sur les pas suivants (comme « c3@3 »).",
+            ),
+            (
+                "<c3@3 e3>",
+                "Dans « < > », le poids compte en cycles : c3 tient trois cycles.",
+            ),
+            (
+                "c2(3,8)",
+                "Rythme euclidien : trois coups répartis sur huit pas.",
+            ),
+            ("c2(3,8,2)", "Le même, décalé de deux pas."),
+        ],
+    ),
+    (
+        "Superposer",
+        &[
+            (
+                "[c3,e3,g3]",
+                "Accord : les couches séparées par des virgules jouent ensemble.",
+            ),
+            ("c3 e3, g2", "Deux couches au niveau du motif entier."),
+            (
+                "{c3 e3 g3, c2 g2}",
+                "Polymétrie : chaque couche avance au pas de la première.",
+            ),
+            ("{c3 e3 g3}%4", "Polymétrie à quatre pas par cycle."),
+        ],
+    ),
+    (
+        "Hasard",
+        &[
+            ("c3?", "Joue la note une fois sur deux."),
+            ("c3?0.2", "Saute la note une fois sur cinq."),
+            ("[c3 | e3]", "Tire l'une ou l'autre couche à chaque cycle."),
+            (
+                "",
+                "Le tirage se répète tous les 16 cycles ; le réglage « Hasard » en donne un autre.",
+            ),
+        ],
+    ),
+    (
+        "Divers",
+        &[("// texte", "Commentaire, jusqu'à la fin de la ligne.")],
+    ),
+];
+
+/// Règles d'écriture d'un module, s'il en a.
+pub(crate) fn module_rules(kind: ModuleKind) -> Rules {
+    match kind {
+        ModuleKind::Pattern => PATTERN_RULES,
+        _ => &[],
+    }
 }
 
 /// Rôle d'un port : la description propre au module, ou à défaut celle que
@@ -476,6 +571,31 @@ pub(crate) fn color_legend(ui: &mut Ui) {
     );
 }
 
+/// Règles d'écriture, une par ligne : l'exemple en police de code, puis
+/// ce qu'il fait.
+fn rules(ui: &mut Ui, rules: Rules) {
+    if rules.is_empty() {
+        return;
+    }
+    ui.add_space(6.0);
+    ui.label(RichText::new("Écriture").strong());
+    for (index, (theme, lines)) in rules.iter().enumerate() {
+        ui.add_space(4.0);
+        ui.label(RichText::new(*theme).italics());
+        egui::Grid::new(("ear-help-rules", index))
+            .num_columns(2)
+            .spacing([12.0, 3.0])
+            .striped(true)
+            .show(ui, |ui| {
+                for (example, text) in *lines {
+                    ui.label(RichText::new(*example).monospace().strong());
+                    ui.add(egui::Label::new(*text).wrap());
+                    ui.end_row();
+                }
+            });
+    }
+}
+
 /// Contenu de la fenêtre d'aide d'un module.
 pub(crate) fn show_module_help(ui: &mut Ui, kind: ModuleKind) {
     let help = module_help(kind);
@@ -483,6 +603,7 @@ pub(crate) fn show_module_help(ui: &mut Ui, kind: ModuleKind) {
     ui.add_space(6.0);
     ui.label(RichText::new("Comment le brancher").strong());
     ui.label(help.wiring);
+    rules(ui, module_rules(kind));
     ports(ui, kind, "Entrées", kind.inputs(), true);
     ports(ui, kind, "Sorties", kind.outputs(), false);
     let params = kind.params();
@@ -511,9 +632,6 @@ pub(crate) fn show_module_help(ui: &mut Ui, kind: ModuleKind) {
             });
         }
     }
-    ui.add_space(8.0);
-    ui.separator();
-    color_legend(ui);
 }
 
 /// Aide générale : les gestes de l'éditeur et les couleurs.
@@ -541,6 +659,10 @@ pub(crate) fn show_general_help(ui: &mut Ui) {
         "Les modules sélectionnés se déplacent ensemble. ⌘ + clic sur l'un d'eux : le \
          retirer de la sélection ; ⌘ + clic sur le fond : tout désélectionner (un clic \
          simple ne désélectionne pas).",
+        "Double-clic sur le titre d'un module : le renommer (Entrée pour valider, Échap \
+         pour annuler ; un nom vide rend celui du type).",
+        "Poignée en bas à droite d'un champ de programme (Motif, Tempo, Courbe) : le \
+         glisser pour l'étirer ; double-clic : taille automatique.",
         "Tab : entrer dans le groupe sélectionné, ou en sortir.",
         "« ? » en haut d'un module : son aide. « − » / « + » : masquer ou afficher ses \
          réglages. « × » : le supprimer.",
@@ -554,6 +676,24 @@ pub(crate) fn show_general_help(ui: &mut Ui) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_example_of_the_pattern_rules_is_valid() {
+        for (_, lines) in module_rules(ModuleKind::Pattern) {
+            for (example, _) in *lines {
+                if example.is_empty() || example.starts_with("//") {
+                    continue;
+                }
+                for text in example.split("  ") {
+                    assert!(
+                        ear_patch::parse_pattern(text, 0).is_ok(),
+                        "{text}: {:?}",
+                        ear_patch::parse_pattern(text, 0).err()
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn every_port_and_setting_is_explained() {

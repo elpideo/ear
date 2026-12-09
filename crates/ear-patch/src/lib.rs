@@ -77,7 +77,7 @@ pub struct Node {
         deserialize_with = "program::deserialize"
     )]
     program: String,
-    /// Nom donné à un sous-patch.
+    /// Nom donné au module (à défaut, celui de son type).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
     /// Contenu d'un sous-patch.
@@ -95,6 +95,10 @@ pub struct Node {
     /// Réglages masqués dans l'éditeur : seuls le titre et les ports restent.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub collapsed: bool,
+    /// Taille du champ de programme dans l'éditeur (largeur, hauteur, à
+    /// l'échelle 1), quand elle a été étirée.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program_size: Option<[f32; 2]>,
     /// Sorties coupées (identifiants) : elles ne laissent passer aucun son.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub muted: Vec<String>,
@@ -143,6 +147,7 @@ impl Node {
             device: None,
             folder: None,
             collapsed: false,
+            program_size: None,
             muted: Vec::new(),
         };
         node.fill_defaults();
@@ -851,7 +856,7 @@ impl Patch {
         id
     }
 
-    /// Nomme un sous-patch.
+    /// Nomme un module ; sans nom, il reprend celui de son type.
     pub fn set_label(&mut self, id: NodeId, label: Option<String>) -> Result<(), PatchError> {
         self.node_mut(id)?.label = label.filter(|l| !l.trim().is_empty());
         Ok(())
@@ -872,6 +877,17 @@ impl Patch {
     /// Masque (`true`) ou affiche les réglages d'un module dans l'éditeur.
     pub fn set_collapsed(&mut self, id: NodeId, collapsed: bool) -> Result<(), PatchError> {
         self.node_mut(id)?.collapsed = collapsed;
+        Ok(())
+    }
+
+    /// Taille du champ de programme d'un module dans l'éditeur (`None` :
+    /// celle qui suit le texte).
+    pub fn set_program_size(
+        &mut self,
+        id: NodeId,
+        size: Option<[f32; 2]>,
+    ) -> Result<(), PatchError> {
+        self.node_mut(id)?.program_size = size;
         Ok(())
     }
 

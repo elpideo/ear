@@ -1178,6 +1178,25 @@ fn drawing_a_playing_pattern_changes_nothing_by_itself() {
 }
 
 #[test]
+fn a_renamed_module_and_a_stretched_field_are_drawn_as_they_are() {
+    let mut patch = Patch::new();
+    let pattern = patch.add_node(ModuleKind::Pattern, [0.0, 0.0]);
+    patch.set_label(pattern, Some("Basse".to_owned())).unwrap();
+    patch
+        .set_program_size(pattern, Some([400.0, 200.0]))
+        .unwrap();
+    let tempo = patch.add_node(ModuleKind::Tempo, [0.0, 400.0]);
+    patch.set_program_size(tempo, Some([150.0, 40.0])).unwrap();
+    let original = patch.clone();
+    let mut editor = editor(&patch);
+    let ctx = egui::Context::default();
+    for _ in 0..3 {
+        assert_eq!(frame(&ctx, &mut editor, &mut patch), []);
+    }
+    assert_eq!(patch, original);
+}
+
+#[test]
 fn a_program_is_laid_out_with_its_comment_lit_segment_and_error() {
     let ctx = egui::Context::default();
     let _ = ctx.run(egui::RawInput::default(), |ctx| {

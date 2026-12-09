@@ -667,6 +667,54 @@ impl Viewer<'_> {
         }
     }
 
+    /// Titre d'un module. Un double-clic l'ouvre en champ de saisie : le nom
+    /// s'applique à Entrée ou en quittant le champ, Échap l'abandonne, et un
+    /// nom vide rend celui du type.
+    fn show_title(&mut self, id: NodeId, ui: &mut Ui) {
+        let title = self.title(&id);
+        let memory = ui.id().with(("ear-title", id.0));
+        let editing = ui.data(|d| d.get_temp::<String>(memory));
+        let Some(mut text) = editing else {
+            let response = ui
+                .add(egui::Label::new(&title).sense(egui::Sense::click()))
+                .on_hover_text("Double-clic : renommer");
+            if response.double_clicked() {
+                ui.data_mut(|d| d.insert_temp(memory, title));
+            }
+            return;
+        };
+        let edit_id = memory.with("edit");
+        let width = ui.fonts(|f| {
+            f.layout_no_wrap(
+                text.clone(),
+                egui::TextStyle::Body.resolve(ui.style()),
+                egui::Color32::WHITE,
+            )
+            .size()
+            .x
+        });
+        let response = ui.add(
+            egui::TextEdit::singleline(&mut text)
+                .id(edit_id)
+                .desired_width((width + 16.0).max(60.0)),
+        );
+        if !response.has_focus() && !response.lost_focus() {
+            response.request_focus();
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            ui.data_mut(|d| d.remove::<String>(memory));
+        } else if response.lost_focus() {
+            ui.data_mut(|d| d.remove::<String>(memory));
+            let kind = self.patch.node(id).map(|n| n.kind);
+            let name = text.trim();
+            // Le nom du type n'est pas un nom donné.
+            let label = (Some(name) != kind.map(|k| k.label())).then(|| name.to_owned());
+            let _ = self.patch.set_label(id, label);
+        } else {
+            ui.data_mut(|d| d.insert_temp(memory, text));
+        }
+    }
+
     /// Corps d'un sous-patch : son nom, et les boutons pour l'ouvrir ou
     /// l'enregistrer comme module réutilisable.
     fn show_subpatch(&mut self, id: NodeId, ui: &mut Ui, scale: f32) {
@@ -916,14 +964,23 @@ impl Viewer<'_> {
             ui.fonts(|f| f.layout_job(job))
         };
         // Le corps d'un module serre ses widgets : la largeur est imposée.
-        let lines = draft.lines().count().clamp(2, 12);
-        ui.set_min_width(PROGRAM_WIDTH * scale);
+        // Étiré par sa poignée, le champ garde la taille donnée ; sinon il
+        // suit le nombre de lignes du texte.
+        let stretched = node.program_size;
+        let width = stretched.map_or(PROGRAM_WIDTH, |[w, _]| w) * scale;
+        let row_height = ui.text_style_height(&egui::TextStyle::Monospace);
+        let lines = match stretched {
+            // Le champ ajoute ses marges (4 points en haut et en bas).
+            Some([_, h]) => (((h - 8.0) * scale / row_height).round() as usize).max(1),
+            None => draft.lines().count().clamp(2, 12),
+        };
+        ui.set_min_width(width);
         let response = ui.add(
             egui::TextEdit::multiline(&mut draft)
                 .id(edit_id)
                 .code_editor()
                 .desired_rows(lines)
-                .desired_width(PROGRAM_WIDTH * scale)
+                .desired_width(width)
                 // Un exemple, nettement en retrait : vide, le champ ne joue
                 // rien, et l'exemple ne doit pas passer pour son contenu.
                 .hint_text(
@@ -937,6 +994,7 @@ impl Viewer<'_> {
                 )
                 .layouter(&mut layouter),
         );
+        self.program_grip(id, ui, response.rect, scale);
         if let Some(error) = &error {
             ui.colored_label(ui.visuals().error_fg_color, small(&error.message));
         } else if draft != applied {
@@ -959,6 +1017,54 @@ impl Viewer<'_> {
                 d.insert_temp(memory, draft);
             }
         });
+    }
+
+    /// Poignée du coin inférieur droit du champ de programme : la glisser
+    /// étire le champ ; un double-clic lui rend la taille qui suit le texte.
+    fn program_grip(&mut self, id: NodeId, ui: &mut Ui, field: egui::Rect, scale: f32) {
+        let size = egui::vec2(10.0, 10.0) * scale;
+        let rect = egui::Rect::from_min_size(field.max - size, size);
+        let response = ui
+            .interact(
+                rect,
+                ui.id().with(("ear-program-grip", id.0)),
+                egui::Sense::click_and_drag(),
+            )
+            .on_hover_cursor(egui::CursorIcon::ResizeNwSe)
+            .on_hover_text("Glisser : étirer le champ · double-clic : taille automatique");
+        let stroke = if response.hovered() || response.dragged() {
+            ui.visuals().widgets.hovered.fg_stroke
+        } else {
+            ui.visuals().widgets.noninteractive.fg_stroke
+        };
+        // Trois traits en biais, comme la poignée d'une fenêtre.
+        for step in 1..=3 {
+            let offset = rect.width() * step as f32 / 3.5;
+            ui.painter().line_segment(
+                [
+                    egui::pos2(rect.max.x - offset, rect.max.y - 1.0),
+                    egui::pos2(rect.max.x - 1.0, rect.max.y - offset),
+                ],
+                stroke,
+            );
+        }
+        if response.double_clicked() {
+            let _ = self.patch.set_program_size(id, None);
+        } else if response.dragged() {
+            let delta = response.drag_delta() / scale;
+            // La taille notée, et non celle du champ : le champ s'arrondit
+            // à des lignes entières, et des petits pas s'y perdraient.
+            let [w, h] = self
+                .patch
+                .node(id)
+                .and_then(|n| n.program_size)
+                .unwrap_or([field.width() / scale, field.height() / scale]);
+            let size = [
+                (w + delta.x).clamp(PROGRAM_WIDTH * 0.6, PROGRAM_WIDTH * 4.0),
+                (h + delta.y).clamp(30.0, 800.0),
+            ];
+            let _ = self.patch.set_program_size(id, Some(size));
+        }
     }
 
     /// Champ de saisie du fichier d'un échantillonneur. Le chemin n'est
@@ -1220,7 +1326,7 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
         snarl: &mut Snarl<NodeId>,
     ) {
         let id = snarl[node];
-        ui.label(self.title(&id));
+        self.show_title(id, ui);
         let Some(patch_node) = self.patch.node(id) else {
             return;
         };

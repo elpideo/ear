@@ -769,3 +769,26 @@ fn a_version_8_program_is_read_as_text() {
     let patch = Patch::from_json(&json).unwrap();
     assert_eq!(patch.node(NodeId(99)).unwrap().program(), "60@20s >40@5s");
 }
+
+#[test]
+fn any_module_can_be_renamed_saved_and_scripted() {
+    let mut patch = Patch::new();
+    let osc = patch.add_node(ModuleKind::Oscillator, [0.0, 0.0]);
+    patch
+        .set_label(osc, Some("Basse \"grave\"".to_owned()))
+        .unwrap();
+    let restored = Patch::from_json(&patch.to_json()).unwrap();
+    assert_eq!(
+        restored.node(osc).unwrap().label.as_deref(),
+        Some("Basse \"grave\"")
+    );
+    let back = crate::from_script(&crate::to_script(&patch)).unwrap();
+    let node = back
+        .nodes()
+        .iter()
+        .find(|n| n.kind == ModuleKind::Oscillator);
+    assert_eq!(node.unwrap().label.as_deref(), Some("Basse \"grave\""));
+    // Un nom vide rend celui du type.
+    patch.set_label(osc, Some("  ".to_owned())).unwrap();
+    assert_eq!(patch.node(osc).unwrap().label, None);
+}

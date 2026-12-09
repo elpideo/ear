@@ -430,6 +430,13 @@ impl Parser {
                     .set_notes(id, notes)
                     .or_else(|e| error(line, e.to_string()));
             }
+            (_, "label") => {
+                let Some(Token::Text(text)) = self.next() else {
+                    return error(line, "« label » s'écrit entre guillemets");
+                };
+                let _ = patch.set_label(id, Some(text));
+                return Ok(());
+            }
             (_, "program") if kind.has_program() => {
                 let Some(Token::Text(text)) = self.next() else {
                     return error(line, "« program » s'écrit entre guillemets");
@@ -715,6 +722,9 @@ fn write_level(patch: &Patch, indent: usize, out: &mut String) {
                 .filter(|(param, value)| *value != param.default)
                 .map(|(param, value)| format!("{}={}", param.id, write_value(param, value)))
                 .collect();
+            if let Some(label) = &node.label {
+                settings.push(format!("label={}", quote(label)));
+            }
             if let Some(sample) = &node.sample {
                 settings.push(format!("sample={}", quote(sample)));
             }
