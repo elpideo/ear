@@ -70,8 +70,9 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
              autonome, ou lecture de l'hôte).",
         ),
         ModuleKind::PianoRoll => (
-            "Mélodie dessinée sur une grille et jouée en boucle au tempo. Clic sur une \
-             case vide : ajouter une note ; clic sur une note : l'effacer.",
+            "Mélodie dessinée sur une grille et jouée en boucle au tempo : une ligne par \
+             demi-ton, une case par double croche. La grille montre deux octaves ; la \
+             ligne du do 3 (C3) est colorée.",
             "Se branche comme un clavier : « Hauteur » vers un oscillateur, « Gate » vers \
              une enveloppe. Il ne joue que pendant la lecture.",
         ),
@@ -356,6 +357,41 @@ const PATTERN_RULES: Rules = &[
         &[("// texte", "Commentaire, jusqu'à la fin de la ligne.")],
     ),
 ];
+
+/// Gestes propres à un module : le geste, et ce qu'il fait.
+pub(crate) fn module_gestures(kind: ModuleKind) -> &'static [(&'static str, &'static str)] {
+    match kind {
+        ModuleKind::PianoRoll => &[
+            (
+                "Clic sur une case vide",
+                "Ajouter une note d'une double croche.",
+            ),
+            (
+                "Clic sur une note",
+                "La supprimer, où qu'on clique sur sa longueur.",
+            ),
+            (
+                "Glisser depuis une case vide",
+                "Ajouter une note et l'étirer vers la droite jusqu'au pointeur.",
+            ),
+            (
+                "Glisser une note",
+                "L'étirer ou la raccourcir : sa fin suit le pointeur (une double croche au \
+                 moins).",
+            ),
+            (
+                "▲ / ▼",
+                "Montrer l'octave du dessus ou du dessous ; « C3 » revient au do 3. Une note \
+                 hors de vue est signalée par un triangle en haut ou en bas de la grille.",
+            ),
+            (
+                "Réglage « Mesures »",
+                "Longueur de la boucle ; les notes au-delà restent gardées mais ne jouent pas.",
+            ),
+        ],
+        _ => &[],
+    }
+}
 
 /// Règles d'écriture d'un module, s'il en a.
 pub(crate) fn module_rules(kind: ModuleKind) -> Rules {
@@ -692,6 +728,13 @@ pub fn describe_modules(only: Option<&str>) -> String {
                 ));
             }
         }
+        let gestures = module_gestures(kind);
+        if !gestures.is_empty() {
+            out.push_str("Gestes dans l'interface :\n");
+            for (gesture, text) in gestures {
+                out.push_str(&format!("- {gesture} : {text}\n"));
+            }
+        }
         for (theme, lines) in module_rules(kind) {
             out.push_str(&format!("Écriture, {theme} :\n"));
             for (example, text) in *lines {
@@ -710,6 +753,22 @@ pub(crate) fn show_module_help(ui: &mut Ui, kind: ModuleKind) {
     ui.add_space(6.0);
     ui.label(RichText::new("Comment le brancher").strong());
     ui.label(help.wiring);
+    let gestures = module_gestures(kind);
+    if !gestures.is_empty() {
+        ui.add_space(6.0);
+        ui.label(RichText::new("Gestes").strong());
+        egui::Grid::new("ear-help-gestures")
+            .num_columns(2)
+            .spacing([12.0, 3.0])
+            .striped(true)
+            .show(ui, |ui| {
+                for (gesture, text) in gestures {
+                    ui.label(RichText::new(*gesture).strong());
+                    ui.add(egui::Label::new(*text).wrap());
+                    ui.end_row();
+                }
+            });
+    }
     rules(ui, module_rules(kind));
     ports(ui, kind, "Entrées", kind.inputs(), true);
     ports(ui, kind, "Sorties", kind.outputs(), false);

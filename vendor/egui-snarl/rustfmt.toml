@@ -1,0 +1,2 @@
+# Copie d'un crate tiers : garder sa mise en forme d'origine.
+disable_all_formatting = true

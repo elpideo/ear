@@ -1,12 +1,16 @@
 //! Grille du piano roll, affichée dans le module du même nom.
 
 use ear_patch::ClipNote;
-use egui::{Color32, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use egui::{Align2, Color32, FontId, Rect, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
 
-/// Note MIDI de la ligne du bas (do 3).
-pub(crate) const LOWEST_NOTE: u8 = 48;
-/// Nombre de lignes : deux octaves.
+/// Do 3, le repère de la grille : la ligne du bas à l'ouverture.
+pub(crate) const MIDDLE_C: u8 = 48;
+/// Nombre de lignes affichées : deux octaves.
 pub(crate) const ROWS: usize = 24;
+/// Plus haute ligne du bas : la grille ne dépasse pas la note MIDI 119.
+pub(crate) const HIGHEST_LOW: u8 = 96;
+
+const LABEL_WIDTH: f32 = 22.0;
 /// Pas de la grille par noire (doubles croches).
 pub(crate) const STEPS_PER_BEAT: usize = 4;
 const STEP: f32 = 1.0 / STEPS_PER_BEAT as f32;
@@ -51,19 +55,32 @@ pub(crate) fn stretch(notes: &mut [ClipNote], index: usize, step: usize) {
     }
 }
 
-/// Dessine la grille. Un clic pose ou retire une note ; glisser vers la
-/// droite en posant une note l'allonge. Renvoie les notes si elles ont
+/// Nom d'une note de do, pour la colonne des octaves : « C3 » pour 48,
+/// comme dans la mini-notation du Motif.
+pub(crate) fn octave_label(note: u8) -> String {
+    format!("C{}", i32::from(note) / 12 - 1)
+}
+
+/// Dessine la grille, deux octaves à partir de la note `low`. Un clic pose
+/// ou retire une note ; glisser en posant une note l'allonge, et glisser
+/// une note posée change sa longueur. Renvoie les notes si elles ont
 /// changé.
 pub(crate) fn piano_roll(
     ui: &mut Ui,
     scale: f32,
     bars: usize,
     notes: &[ClipNote],
+    low: u8,
 ) -> Option<Vec<ClipNote>> {
     let steps = bars * 4 * STEPS_PER_BEAT;
     let cell = vec2(CELL_WIDTH, CELL_HEIGHT) * scale;
-    let size = vec2(cell.x * steps as f32, cell.y * ROWS as f32);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
+    let grid = vec2(cell.x * steps as f32, cell.y * ROWS as f32);
+    let label_width = LABEL_WIDTH * scale;
+    let (whole, _) = ui.allocate_exact_size(vec2(label_width + grid.x, grid.y), Sense::hover());
+    let labels = Rect::from_min_size(whole.min, vec2(label_width, grid.y));
+    let rect = Rect::from_min_size(pos2(labels.right(), whole.top()), grid);
+    let response = ui.interact(rect, ui.id().with("ear-roll-grid"), Sense::click_and_drag());
+    let size = grid;
 
     let cell_at = |pos: egui::Pos2| -> Option<(usize, u8)> {
         if !rect.contains(pos) {
@@ -71,7 +88,7 @@ pub(crate) fn piano_roll(
         }
         let step = ((pos.x - rect.left()) / cell.x) as usize;
         let row = ((pos.y - rect.top()) / cell.y) as usize;
-        let note = LOWEST_NOTE + (ROWS - 1 - row.min(ROWS - 1)) as u8;
+        let note = low + (ROWS - 1 - row.min(ROWS - 1)) as u8;
         Some((step.min(steps - 1), note))
     };
 
@@ -80,7 +97,15 @@ pub(crate) fn piano_roll(
     let dragging = response.id.with("ear-roll-drag");
     let mut edited: Option<Vec<ClipNote>> = None;
     let pointer = response.interact_pointer_pos();
-    if response.drag_started() || response.clicked() {
+    let grabbed = (response.drag_started())
+        .then(|| pointer.and_then(cell_at))
+        .flatten()
+        .and_then(|(step, note)| note_at(notes, step, note).map(|index| (index, note)));
+    if let Some((index, note)) = grabbed {
+        // Glisser une note posée : changer sa longueur, sans la retirer.
+        let first = (notes[index].start / STEP).round() as usize;
+        ui.data_mut(|d| d.insert_temp(dragging, (first, note)));
+    } else if response.drag_started() || response.clicked() {
         if let Some((step, note)) = pointer.and_then(cell_at) {
             let mut new = notes.to_vec();
             let placed = toggle(&mut new, step, note).is_some();
@@ -112,13 +137,37 @@ pub(crate) fn piano_roll(
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
         let accent = ui.visuals().selection.bg_fill;
+        let marker = ui.visuals().warn_fg_color;
         painter.rect_filled(rect, 0.0, Color32::from_gray(38));
         for row in 0..ROWS {
-            let note = LOWEST_NOTE + (ROWS - 1 - row) as u8;
-            if is_black(note) {
-                let top = rect.top() + row as f32 * cell.y;
-                let band = Rect::from_min_size(pos2(rect.left(), top), vec2(size.x, cell.y));
+            let note = low + (ROWS - 1 - row) as u8;
+            let top = rect.top() + row as f32 * cell.y;
+            let band = Rect::from_min_size(pos2(rect.left(), top), vec2(size.x, cell.y));
+            if note == MIDDLE_C {
+                // Le do 3, repère de la grille.
+                painter.rect_filled(band, 0.0, marker.gamma_multiply(0.18));
+            } else if is_black(note) {
                 painter.rect_filled(band, 0.0, Color32::from_gray(28));
+            }
+            if note % 12 == 0 {
+                // Chaque do : son nom, et le bas de l'octave marqué.
+                let color = if note == MIDDLE_C {
+                    marker
+                } else {
+                    Color32::from_gray(150)
+                };
+                painter.text(
+                    pos2(labels.right() - 3.0 * scale, band.center().y),
+                    Align2::RIGHT_CENTER,
+                    octave_label(note),
+                    FontId::proportional(9.0 * scale),
+                    color,
+                );
+                let width = if note == MIDDLE_C { 1.5 } else { 1.0 };
+                painter.line_segment(
+                    [pos2(labels.left(), band.bottom()), band.right_bottom()],
+                    Stroke::new(width * scale, color.gamma_multiply(0.7)),
+                );
             }
         }
         for step in 0..=steps {
@@ -135,14 +184,32 @@ pub(crate) fn piano_roll(
         }
         let shown = edited.as_deref().unwrap_or(notes);
         for note in shown {
-            let Some(row) = (LOWEST_NOTE..LOWEST_NOTE + ROWS as u8)
-                .contains(&note.note)
-                .then(|| ROWS - 1 - (note.note - LOWEST_NOTE) as usize)
-            else {
-                continue;
-            };
             let left = rect.left() + note.start / STEP * cell.x;
             let right = (left + note.length / STEP * cell.x).min(rect.right());
+            let Some(row) = (low..low + ROWS as u8)
+                .contains(&note.note)
+                .then(|| ROWS - 1 - (note.note - low) as usize)
+            else {
+                // Hors de vue : un petit triangle au bord, du côté de la
+                // note, au moment où elle joue.
+                let above = note.note >= low + ROWS as u8;
+                let x = (left + (right - left).min(cell.x) * 0.5).min(rect.right());
+                let (tip, base) = if above {
+                    (rect.top(), rect.top() + 4.0 * scale)
+                } else {
+                    (rect.bottom(), rect.bottom() - 4.0 * scale)
+                };
+                painter.add(Shape::convex_polygon(
+                    vec![
+                        pos2(x, tip),
+                        pos2(x + 3.5 * scale, base),
+                        pos2(x - 3.5 * scale, base),
+                    ],
+                    accent,
+                    Stroke::NONE,
+                ));
+                continue;
+            };
             let top = rect.top() + row as f32 * cell.y;
             let bar = Rect::from_min_max(pos2(left, top), pos2(right, top + cell.y));
             painter.rect(
@@ -155,8 +222,9 @@ pub(crate) fn piano_roll(
         }
     }
     response.on_hover_text(
-        "Cliquer pour poser ou retirer une note ; glisser vers la droite pour l'allonger.\n\
-         Deux octaves à partir du do 3, une case par double croche.",
+        "Clic sur une case vide : poser une note ; clic sur une note : la retirer.\n\
+         Glisser une note (ou en la posant) : changer sa longueur.\n\
+         Une case par double croche ; ▲ ▼ : changer d'octave.",
     );
     edited
 }
@@ -200,5 +268,12 @@ mod tests {
         stretch(&mut notes, index, 5);
         assert_eq!(toggle(&mut notes, 4, 64), None);
         assert!(notes.is_empty());
+    }
+
+    #[test]
+    fn each_c_is_named_as_in_the_pattern_notation() {
+        assert_eq!(octave_label(MIDDLE_C), "C3");
+        assert_eq!(octave_label(60), "C4");
+        assert_eq!(octave_label(0), "C-1");
     }
 }

@@ -232,6 +232,11 @@ fn a_jack_inside_a_group_can_be_shown_on_the_group() {
         editor.jacks.spot(group, 1).is_some(),
         "prise dans le bas du groupe"
     );
+    let bottom = editor.jacks.bottom(group).expect("bas du groupe mesuré");
+    assert!(
+        bottom > editor.jacks.spot(group, 1).unwrap().y,
+        "la prise se pose sur le bord, sous la place gardée dans le corps"
+    );
     let lfo = patch.add_node(ModuleKind::Lfo, [0.0, 0.0]);
     patch
         .connect(PortRef::new(lfo, "out"), PortRef::new(group, "in2"))

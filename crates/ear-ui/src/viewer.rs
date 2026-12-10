@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::keys::keyboard;
 use crate::knob::{KNOB_DIAMETER, format_value, knob};
-use crate::roll::piano_roll;
+use crate::roll::{HIGHEST_LOW, MIDDLE_C, octave_label, piano_roll};
 use crate::scope::scope;
 use crate::{Change, Devices, PresetStore, RecorderKey, RecorderRequest, RecorderStatus};
 
@@ -34,7 +34,9 @@ const JACK_SPOT: f32 = 18.0;
 /// Largeur de la place d'une entrée de contrôle d'un groupe, avant mise à
 /// l'échelle, et nombre de ces entrées par rangée.
 const GROUP_JACK_WIDTH: f32 = 30.0;
-const GROUP_JACKS_PER_ROW: usize = 7;
+/// Hauteur gardée dans le corps sous les prises du bord bas d'un groupe :
+/// la moitié haute de la broche y déborde.
+const BORDER_SPOT: f32 = 8.0;
 
 pub(crate) const AUDIO_COLOR: Color32 = Color32::from_rgb(0xE8, 0x9A, 0x3C);
 pub(crate) const CONTROL_COLOR: Color32 = Color32::from_rgb(0x4F, 0xB3, 0xD9);
@@ -106,6 +108,10 @@ pub(crate) struct Jacks {
     /// Centre de chaque prise (module, rang du paramètre ; pour un groupe,
     /// rang de l'entrée), par rapport à ce coin, avant mise à l'échelle.
     spots: HashMap<(NodeId, usize), Vec2>,
+    /// Bas du cadre de chaque module, par rapport à ce coin, avant mise à
+    /// l'échelle, mesuré à l'image précédente : les prises de contrôle d'un
+    /// groupe sont à cheval sur ce bord.
+    bottoms: HashMap<NodeId, f32>,
     /// Place de chaque bouton son (module, rang de la sortie), notée au
     /// dessin de l'image précédente.
     speakers: HashMap<(NodeId, usize), Place>,
@@ -120,6 +126,12 @@ impl Jacks {
     #[cfg(test)]
     pub fn spot(&self, node: NodeId, param: usize) -> Option<Vec2> {
         self.spots.get(&(node, param)).copied()
+    }
+
+    /// Bas du cadre du module, par rapport au coin du bloc des entrées.
+    #[cfg(test)]
+    pub fn bottom(&self, node: NodeId) -> Option<f32> {
+        self.bottoms.get(&node).copied()
     }
 
     /// Place du bouton son de la sortie `output`, notée au dernier dessin.
@@ -143,6 +155,9 @@ pub(crate) struct Jack {
     /// Prise montrée sur le groupe, vue de l'intérieur : un T pointe dans
     /// cette direction, hors du module.
     tee: Option<Vec2>,
+    /// Direction dans laquelle les câbles quittent la broche, si ce n'est
+    /// pas le côté du module : vers le bas pour une prise du bord bas.
+    direction: Option<Vec2>,
     /// Le dessin note ici où se trouve la broche, pour sa bulle d'aide.
     place: Option<Place>,
 }
@@ -155,6 +170,7 @@ impl Jack {
             hidden: false,
             speaker: None,
             tee: None,
+            direction: None,
             place: None,
         }
     }
@@ -262,7 +278,9 @@ impl SnarlPin for Jack {
         } else {
             painter.clone()
         };
-        self.info.draw(scale, snarl_style, style, rect, &painter)
+        let mut wire = self.info.draw(scale, snarl_style, style, rect, &painter);
+        wire.direction = self.direction;
+        wire
     }
 }
 
@@ -586,6 +604,18 @@ impl Viewer<'_> {
         ui.painter().circle_stroke(rect.center(), 8.5 * scale, ring);
     }
 
+    /// Réserve, à la suite de `ui`, la place en largeur d'une prise posée
+    /// sur le bord bas du module, et la retient pour la broche.
+    fn border_spot(&mut self, id: NodeId, input: usize, width: f32, ui: &mut Ui, scale: f32) {
+        let size = vec2(width, BORDER_SPOT * scale);
+        let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+        if let Some(anchor) = self.jacks.anchors.get(&id) {
+            self.jacks
+                .spots
+                .insert((id, input), (rect.center() - *anchor) / scale);
+        }
+    }
+
     /// Bouton son d'une sortie audio, dessiné à `place` à l'image
     /// précédente : un clic coupe ou rétablit le son. Renvoie l'état
     /// affiché.
@@ -867,10 +897,12 @@ impl Viewer<'_> {
                 .filter(|&input| node.input_kind(input) == Some(SignalKind::Control))
                 .collect()
         });
-        for row in controls.chunks(GROUP_JACKS_PER_ROW) {
+        // En bas, les entrées de contrôle du groupe, à cheval sur le bord :
+        // le corps ne réserve que leur place en largeur.
+        if !controls.is_empty() {
             ui.horizontal_top(|ui| {
-                for &input in row {
-                    self.jack_spot(id, Some(input), GROUP_JACK_WIDTH * scale, ui, scale);
+                for &input in &controls {
+                    self.border_spot(id, input, GROUP_JACK_WIDTH * scale, ui, scale);
                 }
             });
         }
@@ -983,7 +1015,43 @@ impl Viewer<'_> {
         };
         let choice = node.param("bars").unwrap_or(0.0) as usize;
         let bars = PIANO_ROLL_BARS.get(choice).copied().unwrap_or(1);
-        if let Some(notes) = piano_roll(ui, scale, bars, node.notes())
+        // Octave affichée : propre à chaque piano roll, gardée par egui.
+        let memory = egui::Id::new(("ear-roll-low", self.path.to_vec(), id.0));
+        let mut low = ui.data(|d| d.get_temp::<u8>(memory)).unwrap_or(MIDDLE_C);
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(low < HIGHEST_LOW, egui::Button::new("▲").small())
+                .on_hover_text("Montrer l'octave du dessus")
+                .clicked()
+            {
+                low += 12;
+            }
+            if ui
+                .add_enabled(low > 0, egui::Button::new("▼").small())
+                .on_hover_text("Montrer l'octave du dessous")
+                .clicked()
+            {
+                low -= 12;
+            }
+            ui.weak(format!("{} à B{}", octave_label(low), i32::from(low) / 12))
+                .on_hover_text(
+                    "Octaves affichées. Une note hors de vue est signalée par un triangle \
+                     en haut ou en bas de la grille.",
+                );
+            if low != MIDDLE_C
+                && ui
+                    .small_button("C3")
+                    .on_hover_text("Revenir au do 3")
+                    .clicked()
+            {
+                low = MIDDLE_C;
+            }
+        });
+        ui.data_mut(|d| d.insert_temp(memory, low));
+        let Some(node) = self.patch.node(id) else {
+            return;
+        };
+        if let Some(notes) = piano_roll(ui, scale, bars, node.notes(), low)
             && self.patch.set_notes(id, notes).is_ok()
         {
             self.changes.push(Change::Structure);
@@ -1499,13 +1567,19 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
                 Jack::port(info)
             }
             Some(spot) if open => {
-                // Dans le corps, sous le réglage.
+                // Dans le corps, sous le réglage ; pour un groupe, sur le
+                // bord bas, et ses câbles partent vers le bas.
                 let anchor = self.jacks.anchors.get(&id).copied();
-                let spot = self.jacks.spots.get(&(id, spot)).copied();
+                let mut spot = self.jacks.spots.get(&(id, spot)).copied();
+                if group {
+                    let bottom = self.jacks.bottoms.get(&id).copied();
+                    spot = spot.zip(bottom).map(|(spot, bottom)| vec2(spot.x, bottom));
+                }
                 let center = anchor.zip(spot).map(|(anchor, spot)| anchor + spot * scale);
                 Jack {
                     center: center.or(anchor),
                     hidden: center.is_none(),
+                    direction: group.then_some(vec2(0.0, 1.0)),
                     ..Jack::port(info)
                 }
             }
@@ -1561,6 +1635,22 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
         self.patch
             .node(*node)
             .is_some_and(|node| has_controls(node.kind) && !node.collapsed)
+    }
+
+    fn final_node_rect(
+        &mut self,
+        node: SnarlId,
+        ui_rect: Rect,
+        _graph_rect: Rect,
+        _ui: &mut Ui,
+        scale: f32,
+        snarl: &mut Snarl<NodeId>,
+    ) {
+        let id = snarl[node];
+        if let Some(anchor) = self.jacks.anchors.get(&id) {
+            let bottom = (ui_rect.bottom() - anchor.y) / scale;
+            self.jacks.bottoms.insert(id, bottom);
+        }
     }
 
     fn show_body(
