@@ -43,6 +43,9 @@ pub struct MeterBank {
     tempo: AtomicU64,
     /// Segment joué du programme de tempo, plus un (0 : aucun).
     program: AtomicUsize,
+    /// Position de lecture du patch, en temps (bits d'un `f64` ; NaN à
+    /// l'arrêt) : elle fait battre le métronome de l'interface.
+    beats: AtomicU64,
     /// Position de lecture de chaque motif, en temps depuis le début de sa
     /// boucle (bits d'un `f64` ; NaN à l'arrêt).
     patterns: Vec<AtomicU64>,
@@ -60,6 +63,7 @@ impl Default for MeterBank {
             record_heads: (0..RECORD_SLOTS).map(|_| AtomicU64::new(0)).collect(),
             tempo: AtomicU64::new(120f64.to_bits()),
             program: AtomicUsize::new(0),
+            beats: AtomicU64::new(f64::NAN.to_bits()),
             patterns: (0..PATTERN_SLOTS)
                 .map(|_| AtomicU64::new(f64::NAN.to_bits()))
                 .collect(),
@@ -72,6 +76,17 @@ impl MeterBank {
         self.tempo.store(tempo.to_bits(), Ordering::Relaxed);
         let segment = segment.map_or(0, |s| s + 1);
         self.program.store(segment, Ordering::Relaxed);
+    }
+
+    pub(crate) fn set_beats(&self, beats: Option<f64>) {
+        let beats = beats.unwrap_or(f64::NAN);
+        self.beats.store(beats.to_bits(), Ordering::Relaxed);
+    }
+
+    /// Position de lecture du patch, en temps depuis le début ; `None` à
+    /// l'arrêt.
+    pub fn beats(&self) -> Option<f64> {
+        Some(f64::from_bits(self.beats.load(Ordering::Relaxed))).filter(|b| b.is_finite())
     }
 
     /// Tempo joué au dernier bloc, en battements par minute.

@@ -52,6 +52,7 @@ enum Message {
         playing: bool,
         tempo: f64,
     },
+    Loop(Option<(f64, f64)>),
 }
 
 /// Erreur renvoyée par [`EngineHandle`].
@@ -93,6 +94,7 @@ pub fn engine(sample_rate: f32) -> (EngineHandle, Engine) {
         ages: [0; MAX_VOICES],
         clock: 0,
         transport: Transport::default(),
+        playback_loop: None,
         macros: [None; MACRO_COUNT],
         meters,
         held: [0; MAX_HELD_NOTES],
@@ -181,6 +183,15 @@ impl EngineHandle {
             .map_err(|_| EngineError::QueueFull)
     }
 
+    /// Boucle de lecture de l'application autonome, en temps depuis le
+    /// début : arrivée à la fin, la lecture reprend au départ, et elle part
+    /// du départ quand on la lance. `None` : pas de boucle.
+    pub fn set_loop(&mut self, region: Option<(f64, f64)>) -> Result<(), EngineError> {
+        self.messages
+            .push(Message::Loop(region))
+            .map_err(|_| EngineError::QueueFull)
+    }
+
     /// Indique si la file de messages est pleine : le moteur ne les consomme
     /// plus, et le prochain envoi échouerait.
     pub fn is_full(&self) -> bool {
@@ -206,6 +217,8 @@ pub struct Engine {
     ages: [u64; MAX_VOICES],
     clock: u64,
     transport: Transport,
+    /// Boucle de lecture (départ, fin), en temps ; jamais vide.
+    playback_loop: Option<(f64, f64)>,
     /// Dernière position reçue pour chaque macro, de 0 à 1.
     macros: [Option<f32>; MACRO_COUNT],
     /// Mesures destinées à l'interface.
@@ -450,9 +463,19 @@ impl Engine {
                 Ok(Message::AllNotesOff) => self.all_notes_off(),
                 Ok(Message::Playback { playing, tempo }) => {
                     if playing && !self.transport.playing {
-                        self.transport.beats = 0.0;
+                        self.transport.beats = self.playback_loop.map_or(0.0, |(start, _)| start);
                     }
                     self.set_host_transport(playing, Some(tempo), None);
+                }
+                Ok(Message::Loop(region)) => {
+                    self.playback_loop =
+                        region.filter(|(start, end)| start.is_finite() && end > start);
+                    // Déjà au-delà de la fin : retour au départ.
+                    if let Some((start, end)) = self.playback_loop
+                        && self.transport.beats >= end
+                    {
+                        self.transport.beats = start;
+                    }
                 }
                 Err(_) => return,
             }
@@ -501,6 +524,14 @@ impl Engine {
     fn process_chunk(&mut self, left: &mut [f32], right: &mut [f32]) {
         self.meters.set_notes(self.down);
         let fade_len = self.fade_len();
+        // Fin de la boucle atteinte pile à la fin du bloc précédent : retour
+        // au départ.
+        if self.transport.playing
+            && let Some((start, end)) = self.playback_loop
+            && self.transport.beats >= end
+        {
+            self.transport.beats = start + (self.transport.beats - end).min(end - start);
+        }
         let mut transport = self.transport;
         // Un module « Tempo » dans le patch remplace le tempo de l'hôte.
         if let Some(tempo) = self
@@ -512,6 +543,22 @@ impl Engine {
         }
         if transport.playing {
             let beats_per_sample = transport.tempo / 60.0 / f64::from(self.sample_rate);
+            // La fin de la boucle tombe dans ce bloc : il est coupé en deux,
+            // et la seconde part reprend au départ.
+            if let Some((_, end)) = self.playback_loop
+                && transport.beats < end
+            {
+                let until_end = ((end - transport.beats) / beats_per_sample).ceil() as usize;
+                if until_end < left.len() {
+                    let (left_a, left_b) = left.split_at_mut(until_end);
+                    let (right_a, right_b) = right.split_at_mut(until_end);
+                    // La première part s'arrête sur la fin ; la seconde
+                    // repart du départ, au début du bloc suivant.
+                    self.process_chunk(left_a, right_a);
+                    self.process_chunk(left_b, right_b);
+                    return;
+                }
+            }
             self.transport.beats += beats_per_sample * left.len() as f64;
         }
         match &mut self.current {
@@ -533,6 +580,8 @@ impl Engine {
         }
         let program = self.current.as_ref().and_then(|g| g.program_segment());
         self.meters.set_tempo(transport.tempo, program);
+        self.meters
+            .set_beats(transport.playing.then_some(transport.beats));
         if !self.fading {
             return;
         }
@@ -817,13 +866,46 @@ mod tests {
         handle.set_playback(true, 120.0).unwrap();
         engine.process(&mut [0.0; 24_000]);
         assert!((engine.transport.beats - 1.0).abs() < 1e-9, "une noire");
+        // L'interface lit la position, au début du dernier bloc calculé.
+        let shown = handle.meters().beats().unwrap();
+        assert!(shown > 0.9 && shown < 1.0, "{shown}");
         handle.set_playback(false, 120.0).unwrap();
         engine.process(&mut [0.0; 24_000]);
         assert!((engine.transport.beats - 1.0).abs() < 1e-9, "à l'arrêt");
+        assert_eq!(handle.meters().beats(), None);
         // Relancée, la lecture repart du début, au nouveau tempo.
         handle.set_playback(true, 60.0).unwrap();
         engine.process(&mut [0.0; 48_000]);
         assert!((engine.transport.beats - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn playback_loops_between_two_bars() {
+        let (mut handle, mut engine) = engine(48_000.0);
+        // Mesure 2 : du temps 4 au temps 8.
+        handle.set_loop(Some((4.0, 8.0))).unwrap();
+        handle.set_playback(true, 120.0).unwrap();
+        engine.process(&mut [0.0; 1]);
+        assert!(
+            (engine.transport.beats - 4.0).abs() < 1e-3,
+            "départ au début de la boucle"
+        );
+        // À 120 bpm, deux temps par seconde : 2,5 s font cinq temps, soit
+        // la fin de la boucle passée d'un temps.
+        engine.process(&mut [0.0; 120_000]);
+        assert!(
+            (engine.transport.beats - 5.0).abs() < 1e-3,
+            "{}",
+            engine.transport.beats
+        );
+        // Sans boucle, la lecture continue.
+        handle.set_loop(None).unwrap();
+        engine.process(&mut [0.0; 96_000]);
+        assert!((engine.transport.beats - 9.0).abs() < 1e-3);
+        // Une boucle posée en arrière ramène au départ.
+        handle.set_loop(Some((0.0, 4.0))).unwrap();
+        engine.process(&mut [0.0; 1]);
+        assert!(engine.transport.beats < 0.01);
     }
 
     /// Patch dont le module « Tempo » suit `program`, en boucle ou non.

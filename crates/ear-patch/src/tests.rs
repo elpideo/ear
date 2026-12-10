@@ -793,3 +793,29 @@ fn any_module_can_be_renamed_saved_and_scripted() {
     patch.set_label(osc, Some("  ".to_owned())).unwrap();
     assert_eq!(patch.node(osc).unwrap().label, None);
 }
+
+#[test]
+fn the_playback_loop_is_saved_with_the_patch() {
+    let mut patch = Patch::new();
+    assert_eq!(patch.playback_loop().beats(), None);
+    assert!(
+        !patch.to_json().contains("playback_loop"),
+        "rien d'écrit par défaut"
+    );
+    patch.set_playback_loop(crate::PlaybackLoop {
+        enabled: true,
+        start: 5,
+        end: 8,
+    });
+    // De la mesure 5 à la fin de la mesure 8 : quatre mesures.
+    assert_eq!(patch.playback_loop().beats(), Some((16.0, 32.0)));
+    let restored = Patch::from_json(&patch.to_json()).unwrap();
+    assert_eq!(restored.playback_loop(), patch.playback_loop());
+    // Des mesures à l'envers ou nulles sont remises dans l'ordre.
+    patch.set_playback_loop(crate::PlaybackLoop {
+        enabled: true,
+        start: 0,
+        end: 0,
+    });
+    assert_eq!(patch.playback_loop().beats(), Some((0.0, 4.0)));
+}

@@ -23,5 +23,8 @@ eframe = "0.31.1"
 midir = "0.9"
 parking_lot.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.9"
+
 [lints]
 workspace = true

@@ -273,6 +273,60 @@ pub struct Patch {
     /// Prises montrées sur le groupe qui contient ce patch.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     connectors: Vec<Connector>,
+    /// Boucle de lecture de l'application autonome.
+    #[serde(default, skip_serializing_if = "PlaybackLoop::is_default")]
+    playback_loop: PlaybackLoop,
+}
+
+/// Boucle de lecture : de la mesure `start` à la mesure `end` comprise
+/// (comptées à partir de 1), quand elle est active. Les mesures ont quatre
+/// temps.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlaybackLoop {
+    pub enabled: bool,
+    pub start: u32,
+    pub end: u32,
+}
+
+impl Default for PlaybackLoop {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            start: 1,
+            end: 4,
+        }
+    }
+}
+
+impl PlaybackLoop {
+    /// Plus grand numéro de mesure.
+    pub const MAX_BAR: u32 = 9999;
+
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Bornes en temps depuis le début, quand la boucle est active : du
+    /// début de la mesure `start` à la fin de la mesure `end`.
+    pub fn beats(&self) -> Option<(f64, f64)> {
+        let beats = f64::from(program::BEATS_PER_BAR);
+        self.enabled.then(|| {
+            (
+                f64::from(self.start - 1) * beats,
+                f64::from(self.end) * beats,
+            )
+        })
+    }
+
+    /// Ramène les mesures dans les limites : `1 <= start <= end`.
+    fn clamped(self) -> Self {
+        let start = self.start.clamp(1, Self::MAX_BAR);
+        Self {
+            enabled: self.enabled,
+            start,
+            end: self.end.clamp(start, Self::MAX_BAR),
+        }
+    }
 }
 
 /// Nombre de macros : des réglages exposés à l'hôte pour l'automation.
@@ -300,6 +354,8 @@ struct RawPatch {
     macros: Vec<Option<MacroTarget>>,
     #[serde(default)]
     connectors: Vec<Connector>,
+    #[serde(default)]
+    playback_loop: PlaybackLoop,
 }
 
 impl RawPatch {
@@ -369,6 +425,7 @@ impl TryFrom<RawPatch> for Patch {
             cables: raw.cables,
             macros: raw.macros,
             connectors: raw.connectors,
+            playback_loop: raw.playback_loop.clamped(),
         };
         if patch.macros.len() < MACRO_COUNT {
             patch.macros.resize(MACRO_COUNT, None);
@@ -398,7 +455,19 @@ impl Patch {
             cables: Vec::new(),
             macros: vec![None; MACRO_COUNT],
             connectors: Vec::new(),
+            playback_loop: PlaybackLoop::default(),
         }
+    }
+
+    /// Boucle de lecture.
+    pub fn playback_loop(&self) -> PlaybackLoop {
+        self.playback_loop
+    }
+
+    /// Règle la boucle de lecture ; les mesures sont ramenées dans leurs
+    /// limites (`1 <= start <= end`).
+    pub fn set_playback_loop(&mut self, playback_loop: PlaybackLoop) {
+        self.playback_loop = playback_loop.clamped();
     }
 
     /// Avant les connecteurs, un groupe recevait et rendait ses signaux par

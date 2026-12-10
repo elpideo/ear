@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use ear_engine::{EngineHandle, engine};
 use ear_host::{Recorders, forward_changes, read_meters};
-use ear_patch::{ModuleKind, Node, Patch, TEMPO_RANGE};
+use ear_patch::{ModuleKind, Node, Patch, PlaybackLoop, TEMPO_RANGE};
 use ear_ui::{Devices, PatchEditor};
 use eframe::egui;
 use parking_lot::Mutex;
@@ -26,6 +26,7 @@ const DEVICE_SCAN: Duration = Duration::from_secs(2);
 const AUTOSAVE_DELAY: Duration = Duration::from_secs(2);
 
 fn main() -> eframe::Result {
+    midi::watch_devices();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Ear")
@@ -41,6 +42,16 @@ fn main() -> eframe::Result {
             Ok(Box::new(EarApp::new()))
         }),
     )
+}
+
+/// Éclat du métronome à la position `beats` (en temps) : son intensité, de
+/// 1 au début du temps à 0 au quart du temps, et s'il s'agit du premier
+/// temps d'une mesure de quatre.
+fn beat_flash(beats: f64) -> (f32, bool) {
+    let phase = beats.rem_euclid(1.0);
+    let strength = (1.0 - phase / 0.25).max(0.0) as f32;
+    let downbeat = beats.rem_euclid(4.0) < 1.0;
+    (strength, downbeat)
 }
 
 /// Dossier des données d'Ear : presets, modules, session.
@@ -128,6 +139,8 @@ struct EarApp {
     tempo: f64,
     /// Un envoi au moteur a échoué : le patch entier est à renvoyer.
     resync: bool,
+    /// Boucle de lecture déjà donnée au moteur (`None` : rien d'envoyé).
+    sent_loop: Option<Option<(f64, f64)>>,
     /// Le patch tel qu'enregistré dans la session, et quand il a changé.
     saved: Patch,
     changed_at: Option<Instant>,
@@ -167,6 +180,7 @@ impl EarApp {
             playing: false,
             tempo: 120.0,
             resync: false,
+            sent_loop: None,
             changed_at: None,
             recorders: Recorders::new(),
         }
@@ -205,6 +219,8 @@ impl EarApp {
                 let mut shared = self.handle.lock();
                 *shared = handle;
                 let _ = shared.set_playback(self.playing, self.tempo);
+                // Moteur neuf : la boucle est à lui redonner.
+                self.sent_loop = None;
                 self.output = Some(output);
             }
             Err(error) => self.audio_problem = Some(format!("Pas de son : {error}.")),
@@ -268,6 +284,43 @@ impl EarApp {
         }
     }
 
+    /// Boucle de lecture : l'activer, et ses mesures de départ et de fin.
+    fn loop_controls(&mut self, ui: &mut egui::Ui) {
+        let mut region = self.patch.playback_loop();
+        ui.toggle_value(&mut region.enabled, "⟲ Boucle")
+            .on_hover_text(
+                "Rejoue en boucle les mesures choisies. La lecture part du début de la \
+             boucle. Le programme du module « Tempo » et les courbes, eux, suivent le temps \
+             écoulé et ne rebouclent pas.",
+            );
+        ui.add_enabled_ui(region.enabled, |ui| {
+            ui.label("mes.");
+            ui.add(
+                egui::DragValue::new(&mut region.start)
+                    .range(1..=PlaybackLoop::MAX_BAR)
+                    .speed(0.1),
+            )
+            .on_hover_text("Première mesure de la boucle.");
+            ui.label("à");
+            ui.add(
+                egui::DragValue::new(&mut region.end)
+                    .range(1..=PlaybackLoop::MAX_BAR)
+                    .speed(0.1),
+            )
+            .on_hover_text("Dernière mesure de la boucle, jouée en entier.");
+            // Durée de la boucle au tempo affiché.
+            let bars = f64::from(region.end.saturating_sub(region.start) + 1);
+            ui.weak(format!("{:.1} s", bars * 4.0 * 60.0 / self.tempo.max(1.0)));
+        });
+        // La fin ne passe pas avant le départ : elle le suit.
+        if region.end < region.start {
+            region.end = region.start;
+        }
+        if region != self.patch.playback_loop() {
+            self.patch.set_playback_loop(region);
+        }
+    }
+
     /// Barre du haut : projet, lecture, tempo, état des périphériques.
     fn transport(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
@@ -290,9 +343,23 @@ impl EarApp {
             } else {
                 "▶ Lecture"
             };
-            let toggle = ui
-                .button(label)
-                .on_hover_text("Lance ou arrête séquenceurs et piano rolls (Espace).");
+            // Métronome : le bouton s'allume à chaque temps, plus fort au
+            // premier temps de la mesure.
+            let beats = self.handle.lock().meters().beats();
+            let normal = ui.visuals().widgets.inactive.weak_bg_fill;
+            let fill = match beats.map(beat_flash) {
+                Some((strength, true)) => {
+                    normal.lerp_to_gamma(ui.visuals().warn_fg_color, strength)
+                }
+                Some((strength, false)) => {
+                    normal.lerp_to_gamma(ui.visuals().selection.bg_fill, strength)
+                }
+                None => normal,
+            };
+            let toggle = ui.add(egui::Button::new(label).fill(fill)).on_hover_text(
+                "Lance ou arrête séquenceurs et piano rolls (Espace). En lecture, il \
+                     s'allume à chaque temps, plus fort au premier de la mesure.",
+            );
             let mut changed = false;
             if toggle.clicked() || space {
                 self.playing = !self.playing;
@@ -336,6 +403,14 @@ impl EarApp {
                 ui.label(format!("▶ {tempo:.0} bpm"))
                     .on_hover_text("Tempo joué par le programme du module « Tempo ».");
             }
+            ui.separator();
+            self.loop_controls(ui);
+            // La boucle, réglée ici ou venue d'un projet ouvert, suit le
+            // patch.
+            let region = self.patch.playback_loop().beats();
+            if self.sent_loop != Some(region) && self.handle.lock().set_loop(region).is_ok() {
+                self.sent_loop = Some(region);
+            }
             if changed {
                 let _ = self.handle.lock().set_playback(self.playing, self.tempo);
             }
@@ -355,6 +430,17 @@ impl EarApp {
                 [] => ui.weak("Aucun clavier MIDI"),
                 names => ui.label(format!("MIDI : {}", names.join(", "))),
             };
+            if ui
+                .small_button("↻")
+                .on_hover_text(
+                    "Rechercher les claviers MIDI branchés et les reconnecter. Un clavier \
+                     branché est d'ordinaire trouvé tout seul en quelques secondes.",
+                )
+                .clicked()
+            {
+                self.midi.reset();
+                self.last_scan = None;
+            }
         });
     }
 }
@@ -395,6 +481,15 @@ impl Drop for EarApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_metronome_flashes_at_each_beat_and_more_on_the_first() {
+        assert_eq!(beat_flash(0.0), (1.0, true));
+        assert_eq!(beat_flash(1.0), (1.0, false));
+        assert_eq!(beat_flash(4.0), (1.0, true));
+        assert_eq!(beat_flash(2.125), (0.5, false));
+        assert_eq!(beat_flash(2.5).0, 0.0);
+    }
 
     #[test]
     fn the_window_title_names_the_project_and_marks_unsaved_changes() {

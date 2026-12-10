@@ -15,6 +15,40 @@ pub enum MidiSelection {
     Named(Vec<String>),
 }
 
+/// Fait suivre à Ear les claviers branchés ou débranchés en cours de route.
+///
+/// Sur macOS, CoreMIDI ne met à jour sa liste de claviers que sur la boucle
+/// d'événements du fil qui a ouvert la première connexion MIDI du
+/// programme, et celle de la fenêtre ne s'en charge pas : un clavier
+/// branché après le lancement n'apparaissait jamais. Un fil à part ouvre
+/// donc cette première connexion et fait tourner sa boucle. À appeler avant
+/// tout autre usage du MIDI.
+pub fn watch_devices() {
+    #[cfg(target_os = "macos")]
+    {
+        use core_foundation::runloop::{CFRunLoop, kCFRunLoopDefaultMode};
+        let (ready, opened) = std::sync::mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("ear-midi".into())
+            .spawn(move || {
+                let client = MidiInput::new("Ear (claviers)");
+                let _ = ready.send(());
+                let Ok(_client) = client else {
+                    return;
+                };
+                loop {
+                    // SAFETY: le mode par défaut est une constante de
+                    // CoreFoundation, valable tout le temps du programme.
+                    let mode = unsafe { kCFRunLoopDefaultMode };
+                    CFRunLoop::run_in_mode(mode, std::time::Duration::from_secs(1), false);
+                }
+            });
+        if spawned.is_ok() {
+            let _ = opened.recv_timeout(std::time::Duration::from_secs(2));
+        }
+    }
+}
+
 /// Noms des entrées MIDI disponibles.
 pub fn input_names() -> Vec<String> {
     let Ok(input) = MidiInput::new("Ear") else {
@@ -61,6 +95,15 @@ pub struct MidiInputs {
 }
 
 impl MidiInputs {
+    /// Ferme les claviers : le prochain [`MidiInputs::update`] les rouvre,
+    /// même si rien ne semble avoir changé (clavier rebranché entre deux
+    /// relevés).
+    pub fn reset(&mut self) {
+        self.connections.clear();
+        self.connected.clear();
+        self.state = None;
+    }
+
     /// Noms des claviers écoutés.
     pub fn connected(&self) -> &[String] {
         &self.connected
