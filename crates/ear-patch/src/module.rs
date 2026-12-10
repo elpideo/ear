@@ -234,7 +234,18 @@ const KEYBOARD_OUTPUTS: &[Port] = &[
     port("pitch", "Hauteur", Control),
     port("gate", "Gate", Control),
 ];
-const ENVELOPE_INPUTS: &[Port] = &[port("gate", "Gate", Control)];
+/// Le Motif donne aussi la vélocité de chaque note.
+const PATTERN_OUTPUTS: &[Port] = &[
+    port("pitch", "Hauteur", Control),
+    port("gate", "Gate", Control),
+    port("velocity", "Vélocité", Control),
+];
+/// L'entrée « Vélocité » règle la hauteur du pic de chaque note ; sans
+/// câble, il monte à 1.
+const ENVELOPE_INPUTS: &[Port] = &[
+    port("gate", "Gate", Control),
+    port("velocity", "Vélocité", Control),
+];
 /// L'entrée « FM » module la phase : on y branche un autre oscillateur.
 const OSCILLATOR_INPUTS: &[Port] = &[port("pitch", "Hauteur", Control), port("fm", "FM", Control)];
 const WAVETABLE_INPUTS: &[Port] = &[
@@ -719,10 +730,10 @@ impl ModuleKind {
 
     pub fn outputs(self) -> &'static [Port] {
         match self {
-            ModuleKind::Keyboard
-            | ModuleKind::Sequencer
-            | ModuleKind::PianoRoll
-            | ModuleKind::Pattern => KEYBOARD_OUTPUTS,
+            ModuleKind::Keyboard | ModuleKind::Sequencer | ModuleKind::PianoRoll => {
+                KEYBOARD_OUTPUTS
+            }
+            ModuleKind::Pattern => PATTERN_OUTPUTS,
             ModuleKind::Oscillator
             | ModuleKind::Filter
             | ModuleKind::Vca

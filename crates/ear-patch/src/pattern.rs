@@ -27,6 +27,10 @@
 //! - `@3` : le pas compte pour trois ; `_` : le pas d'avant s'allonge
 //!   d'un pas ;
 //! - `(3,8)` ou `(3,8,2)` : rythme euclidien, avec une rotation ;
+//! - `:v0.6` : vélocité de 0 à 1 (1 par défaut) ; `:d0.5` : durée, en
+//!   part du pas (0,5 : staccato ; au-delà de 1, la note chevauche la
+//!   suivante). Sur un groupe, ils valent pour ses notes qui n'ont pas les
+//!   leurs : `[c3 e3:v1]:v0.5` ;
 //! - `//` : commentaire jusqu'à la fin de la ligne.
 //!
 //! Le motif boucle sur le plus petit nombre de cycles au bout duquel il se
@@ -44,6 +48,8 @@ pub const MAX_CYCLES: u64 = 256;
 pub const MAX_NOTES: usize = 4096;
 /// Octave d'une note écrite sans octave, comme dans Strudel.
 pub const DEFAULT_OCTAVE: i32 = 3;
+/// Plus grande durée `:d`, en pas.
+const MAX_DURATION: f64 = 16.0;
 /// Plus grand facteur de `*`, `/` et `@`, et plus grand nombre de pas d'un
 /// rythme euclidien ou d'une répétition.
 const MAX_FACTOR: u64 = 64;
@@ -60,6 +66,8 @@ pub struct PatternNote {
     pub length: f64,
     /// Note MIDI.
     pub note: u8,
+    /// Vélocité, de 0 à 1.
+    pub velocity: f32,
     /// Place de la note dans le texte, en octets.
     pub span: Range<usize>,
 }
@@ -114,6 +122,7 @@ impl Pattern {
                 start: n.start as f32,
                 length: n.length as f32,
                 note: n.note,
+                velocity: n.velocity,
             })
             .collect()
     }
@@ -173,14 +182,20 @@ pub fn parse_pattern(text: &str, seed: u64) -> Result<Pattern, ProgramError> {
         });
     }
     let beats = f64::from(BEATS_PER_BAR);
+    // Une note longue (`:d` au-delà de 1) s'arrête à la fin de la boucle.
+    let loop_end = cycles as f64;
     let mut notes: Vec<PatternNote> = query
         .out
         .into_iter()
-        .map(|e| PatternNote {
-            start: e.start * beats,
-            length: (e.end.min(cycles as f64) - e.start) * beats,
-            note: e.note,
-            span: e.span,
+        .map(|e| {
+            let end = e.start + (e.end - e.start) * e.duration.unwrap_or(1.0);
+            PatternNote {
+                start: e.start * beats,
+                length: (end.min(loop_end) - e.start) * beats,
+                note: e.note,
+                velocity: e.velocity.unwrap_or(1.0) as f32,
+                span: e.span,
+            }
         })
         .filter(|n| n.length > EPSILON)
         .collect();
@@ -209,6 +224,9 @@ struct Event {
     start: f64,
     end: f64,
     note: u8,
+    /// Vélocité et durée (en part du pas) données par `:v` et `:d`.
+    velocity: Option<f64>,
+    duration: Option<f64>,
     span: Range<usize>,
 }
 
@@ -245,6 +263,8 @@ enum Term {
     Degrade(Box<Term>, f64, u64),
     /// Un élément tiré au sort à chaque cycle.
     Choice(Vec<Term>, u64),
+    /// Vélocité et durée de ses notes qui n'ont pas les leurs.
+    Shape(Box<Term>, Option<f64>, Option<f64>),
 }
 
 fn gcd(a: u64, b: u64) -> u64 {
@@ -296,7 +316,7 @@ impl Term {
             Term::Stack(terms) | Term::Choice(terms, _) => {
                 terms.iter().map(Term::period).fold(1, lcm)
             }
-            Term::Degrade(term, ..) => term.period(),
+            Term::Degrade(term, ..) | Term::Shape(term, ..) => term.period(),
             // L'élément accéléré par a/b se répète au bout de p de ses
             // cycles : il faut P cycles avec P·a/b multiple de p.
             Term::Speed(term, numerator, denominator) => {
@@ -313,7 +333,7 @@ impl Term {
             Term::Degrade(..) | Term::Choice(..) => true,
             Term::Sequence(steps) => steps.iter().any(|(t, _)| t.is_random()),
             Term::Stack(terms) => terms.iter().any(Term::is_random),
-            Term::Speed(term, ..) => term.is_random(),
+            Term::Speed(term, ..) | Term::Shape(term, ..) => term.is_random(),
         }
     }
 
@@ -334,6 +354,8 @@ impl Term {
                             start: at,
                             end: at + 1.0,
                             note: *note,
+                            velocity: None,
+                            duration: None,
                             span: span.clone(),
                         });
                     }
@@ -403,6 +425,18 @@ impl Term {
                 true
             }
             Term::Stack(terms) => terms.iter().all(|t| t.query(begin, end, query)),
+            Term::Shape(term, velocity, duration) => {
+                let from = query.out.len();
+                if !term.query(begin, end, query) {
+                    return false;
+                }
+                // Les notes plus intérieures gardent les leurs.
+                for event in &mut query.out[from..] {
+                    event.velocity = event.velocity.or(*velocity);
+                    event.duration = event.duration.or(*duration);
+                }
+                true
+            }
             Term::Speed(term, numerator, denominator) => {
                 let factor = *numerator as f64 / *denominator as f64;
                 let from = query.out.len();
@@ -672,10 +706,65 @@ impl<'a> Parser<'a> {
                     self.draws += 1;
                     term = Term::Degrade(Box::new(term), probability, self.draws);
                 }
+                Some(':') => {
+                    self.position += 1;
+                    let (velocity, duration) = match self.peek() {
+                        Some('v') => {
+                            self.position += 1;
+                            (
+                                Some(self.amount(at, 0.0, 1.0, "une vélocité va de 0 à 1")?),
+                                None,
+                            )
+                        }
+                        Some('d') => {
+                            self.position += 1;
+                            let message = "une durée va de 0 (exclu) à 16 pas";
+                            let duration = self.amount(at, 0.0, MAX_DURATION, message)?;
+                            if duration <= 0.0 {
+                                return Err(self.error(at..self.position, message));
+                            }
+                            (None, Some(duration))
+                        }
+                        _ => {
+                            return Err(self.error(
+                                at..self.position + self.peek().map_or(0, char::len_utf8),
+                                "« : » s'écrit « :v » (vélocité) ou « :d » (durée)",
+                            ));
+                        }
+                    };
+                    term = match term {
+                        // `c3:v0.5:d0.3` : une seule mise en forme.
+                        Term::Shape(inner, v, d) => {
+                            Term::Shape(inner, velocity.or(v), duration.or(d))
+                        }
+                        other => Term::Shape(Box::new(other), velocity, duration),
+                    };
+                }
                 _ => break,
             }
         }
         Ok((term, weight, count))
+    }
+
+    /// Nombre décimal entre `min` et `max`, pour `:v` et `:d` ; `at` est le
+    /// début du modificateur, pour situer une erreur.
+    fn amount(
+        &mut self,
+        at: usize,
+        min: f64,
+        max: f64,
+        message: &str,
+    ) -> Result<f64, ProgramError> {
+        let rest = self.rest();
+        let length = rest
+            .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+            .unwrap_or(rest.len());
+        let value = rest[..length].parse::<f64>().ok();
+        self.position += length;
+        match value {
+            Some(value) if (min..=max).contains(&value) => Ok(value),
+            _ => Err(self.error(at..self.position, message)),
+        }
     }
 
     /// Note, silence ou groupe.
@@ -1070,6 +1159,50 @@ mod tests {
     }
 
     #[test]
+    fn velocity_and_duration_shape_each_note() {
+        let shape = |text: &str| -> Vec<(f64, f64, u8, f32)> {
+            parse_pattern(text, 0)
+                .unwrap()
+                .notes
+                .iter()
+                .map(|n| (n.start, n.length, n.note, n.velocity))
+                .collect()
+        };
+        // Sans suffixe : pleine vélocité, toute la durée du pas.
+        assert_eq!(shape("c3 e3"), [(0.0, 2.0, 48, 1.0), (2.0, 2.0, 52, 1.0)]);
+        assert_eq!(
+            shape("c3:v0.5 e3:d0.25"),
+            [(0.0, 2.0, 48, 0.5), (2.0, 0.5, 52, 1.0)]
+        );
+        // Les deux ensemble, dans un sens ou dans l'autre.
+        assert_eq!(shape("c3:v0.5:d0.5"), [(0.0, 2.0, 48, 0.5)]);
+        assert_eq!(shape("c3:d0.5:v0.5"), [(0.0, 2.0, 48, 0.5)]);
+        // Sur un groupe : pour les notes qui n'ont pas les leurs.
+        assert_eq!(
+            shape("[c3 e3:v1]:v0.25"),
+            [(0.0, 2.0, 48, 0.25), (2.0, 2.0, 52, 1.0)]
+        );
+        // Au-delà de 1, la note chevauche la suivante : deux voix.
+        let legato = parse_pattern("c3:d1.5 e3", 0).unwrap();
+        assert_eq!(legato.notes[0].length, 3.0);
+        assert_eq!(legato.voices(), 2);
+        // Une note longue s'arrête à la fin de la boucle.
+        assert_eq!(
+            shape("c3 e3:d4"),
+            [(0.0, 2.0, 48, 1.0), (2.0, 2.0, 52, 1.0)]
+        );
+        // Avec les autres modificateurs.
+        assert_eq!(
+            shape("c3:v0.5*2"),
+            [(0.0, 2.0, 48, 0.5), (2.0, 2.0, 48, 0.5)]
+        );
+        assert_eq!(shape("c3:v0.5!2").len(), 2);
+        assert_eq!(shape("60:v0.5"), [(0.0, 4.0, 60, 0.5)]);
+        let clip = parse_pattern("c3:v0.5", 0).unwrap().clip_notes();
+        assert_eq!(clip[0].velocity, 0.5);
+    }
+
+    #[test]
     fn mistakes_are_pointed_at() {
         let error = |text: &str| parse_pattern(text, 0).unwrap_err();
         let e = error("c3 h3");
@@ -1085,6 +1218,15 @@ mod tests {
         assert_eq!(e.message, "« x » au lieu d'un nombre");
         let e = error("c10");
         assert_eq!(e.message, "« c10 » sort des notes MIDI (0 à 127)");
+        let e = error("c3 e3:v2");
+        assert_eq!(
+            (e.span, e.message.as_str()),
+            (5..8, "une vélocité va de 0 à 1")
+        );
+        assert!(error("c3:d0").message.starts_with("une durée"));
+        assert!(error("c3:d20").message.starts_with("une durée"));
+        assert!(error("c3:x").message.contains("« :v »"));
+        assert!(error("c3:v").message.starts_with("une vélocité"));
         let e = error("c3(5,4)");
         assert!(e.message.starts_with("rythme euclidien"));
         assert!(error("c3*64*64*64").message.starts_with("motif trop dense"));

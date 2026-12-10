@@ -535,6 +535,7 @@ impl Parser {
                 start,
                 length,
                 note: note as u8,
+                velocity: 1.0,
             });
             if !self.accept(',') && self.peek() != Some(&Token::Symbol(']')) {
                 return self.unexpected("« , » ou « ] »");
@@ -563,7 +564,8 @@ impl Parser {
 
     /// `source.sortie -> cible.entrée`. Le port peut être omis quand le
     /// module n'en a qu'un, ou une paire gauche / droite : c'est alors la
-    /// gauche.
+    /// gauche. L'entrée « velocity » d'une enveloppe, facultative, ne compte
+    /// pas : `clavier.gate -> env` reste valable.
     fn cable(&mut self, patch: &mut Patch, names: &Names) -> Result<()> {
         let (from, from_port, line) = self.endpoint(names)?;
         if self.peek() != Some(&Token::Arrow) {
@@ -575,6 +577,7 @@ impl Parser {
         let only = |ports: Vec<String>, side: &str| match ports.as_slice() {
             [port] => Ok(port.clone()),
             [left, right] if right == "right" => Ok(left.clone()),
+            [main, extra] if extra == "velocity" => Ok(main.clone()),
             _ => error(line, format!("précisez {side} ({})", ports.join(", "))),
         };
         let (Some(from_node), Some(to_node)) = (patch.node(from), patch.node(to)) else {
@@ -930,11 +933,13 @@ mod tests {
                         start: 0.0,
                         length: 0.5,
                         note: 60,
+                        velocity: 1.0,
                     },
                     ClipNote {
                         start: 1.25,
                         length: 2.0,
                         note: 67,
+                        velocity: 1.0,
                     },
                 ],
             )

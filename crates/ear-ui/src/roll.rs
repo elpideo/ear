@@ -38,6 +38,7 @@ pub(crate) fn toggle(notes: &mut Vec<ClipNote>, step: usize, note: u8) -> Option
         start: step as f32 * STEP,
         length: STEP,
         note,
+        velocity: 1.0,
     });
     Some(notes.len() - 1)
 }
@@ -173,7 +174,8 @@ mod tests {
             [ClipNote {
                 start: 1.0,
                 length: 0.25,
-                note: 60
+                note: 60,
+                velocity: 1.0,
             }]
         );
         assert_eq!(note_at(&notes, 4, 60), Some(0));

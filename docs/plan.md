@@ -171,6 +171,13 @@ autonome »).
   euclidiens), voix selon les accords, notes jouées allumées dans le texte
 - [x] Motif : hasard (`?`, `?0.3`, `|`) tiré d'une graine réglable et
   répété tous les 16 cycles, polymétrie (`{ }`, `%n`), poids dans `< >`
+- [x] Motif : vélocité (`:v`, sortie « Vélocité ») et durée par note (`:d`) ;
+  entrée « Vélocité » de l'enveloppe, qui règle la hauteur du pic
+- [ ] Vélocité du clavier MIDI, du Clavier, du Séquenceur et du Piano roll
+- [ ] Motif : réglage « Humain » (petits écarts de temps et de vélocité,
+  reproductibles)
+- [ ] Import d'un fichier MIDI en Motifs (une piste par motif), et de ses
+  changements de tempo en programme du module Tempo
 - [ ] Segment joué allumé dans le texte des courbes et des horloges autres
   que le tempo du patch
 - [x] Module « Sortie » : choix de la sortie audio, ouverte à sa fréquence

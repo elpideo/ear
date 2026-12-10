@@ -246,6 +246,9 @@ pub(crate) struct Envelope {
     level: f32,
     /// État du gate à l'échantillon précédent.
     gate: bool,
+    /// Vélocité de la note en cours, lue à son attaque : la hauteur du pic,
+    /// et le palier à proportion.
+    velocity: f32,
 }
 
 impl Envelope {
@@ -258,15 +261,17 @@ impl Envelope {
         (-4.6 / (time * sample_rate)).exp()
     }
 
-    fn process(&mut self, ctx: &Context, gate: &[f32], out: &mut [f32]) {
+    /// Sans entrée de vélocité (`None`), le pic monte à 1.
+    fn process(&mut self, ctx: &Context, gate: &[f32], velocity: Option<&[f32]>, out: &mut [f32]) {
         let attack_step = 1.0 / (self.attack * ctx.sample_rate);
         let decay = Self::decay_coeff(self.decay, ctx.sample_rate);
         let release = Self::decay_coeff(self.release, ctx.sample_rate);
-        for (out, &gate) in out.iter_mut().zip(gate) {
+        for (i, (out, &gate)) in out.iter_mut().zip(gate).enumerate() {
             let gate = gate > 0.5;
             if gate && !self.gate {
                 // Repart du niveau courant : pas de saut à la réattaque.
                 self.stage = Stage::Attack;
+                self.velocity = velocity.map_or(1.0, |v| v[i].clamp(0.0, 1.0));
             } else if !gate && self.gate && self.stage != Stage::Idle {
                 self.stage = Stage::Release;
             }
@@ -274,14 +279,17 @@ impl Envelope {
             match self.stage {
                 Stage::Idle => {}
                 Stage::Attack => {
+                    // Une réattaque plus douce que le niveau courant passe
+                    // directement à la décroissance vers son palier.
                     self.level += attack_step;
-                    if self.level >= 1.0 {
-                        self.level = 1.0;
+                    if self.level >= self.velocity {
+                        self.level = self.level.min(1.0).max(self.velocity);
                         self.stage = Stage::Hold;
                     }
                 }
                 Stage::Hold => {
-                    self.level = self.sustain + (self.level - self.sustain) * decay;
+                    let sustain = self.sustain * self.velocity;
+                    self.level = sustain + (self.level - sustain) * decay;
                 }
                 Stage::Release => {
                     self.level *= release;
@@ -448,6 +456,8 @@ pub(crate) struct PianoRoll {
     playing: Option<usize>,
     /// Dernière hauteur jouée, tenue pendant les silences.
     pitch: f32,
+    /// Vélocité de la dernière note jouée, tenue de même.
+    velocity: f32,
     clock: ClockReader,
     /// Part de chaque note pendant laquelle le gate reste ouvert.
     gate: f64,
@@ -472,6 +482,7 @@ impl PianoRoll {
             length: 4.0,
             playing: None,
             pitch: 0.0,
+            velocity: 1.0,
             clock: ClockReader::default(),
             gate: 1.0,
             transpose: 0.0,
@@ -502,6 +513,7 @@ impl PianoRoll {
         clock: Option<&[f32]>,
         pitch: &mut [f32],
         gate: &mut [f32],
+        mut velocity: Option<&mut [f32]>,
     ) {
         let transport = ctx.transport;
         let beats_per_sample = transport.tempo / 60.0 / f64::from(ctx.sample_rate);
@@ -523,6 +535,10 @@ impl PianoRoll {
             if let Some(index) = current {
                 let note = f32::from(self.notes[index].note) + self.transpose;
                 self.pitch = (note - REFERENCE_NOTE) / 12.0;
+                self.velocity = self.notes[index].velocity;
+            }
+            if let Some(velocity) = velocity.as_deref_mut() {
+                velocity[i] = self.velocity;
             }
             // Deux notes qui s'enchaînent : le gate retombe un échantillon
             // pour redéclencher les enveloppes.
@@ -825,6 +841,7 @@ impl Processor {
                 stage: Stage::Idle,
                 level: 0.0,
                 gate: false,
+                velocity: 1.0,
             }),
             ModuleKind::Lfo => Processor::Lfo(Lfo {
                 waveform: Waveform::Sine,
@@ -1054,6 +1071,7 @@ impl Processor {
             | (Processor::Pattern(new), Processor::Pattern(old)) => {
                 // Les notes ont pu changer : seule la hauteur tenue se reprend.
                 new.pitch = old.pitch;
+                new.velocity = old.velocity;
                 new.clock = old.clock.clone();
             }
             (Processor::Sequencer(new), Processor::Sequencer(old)) => {
@@ -1063,6 +1081,7 @@ impl Processor {
                 new.stage = old.stage;
                 new.level = old.level;
                 new.gate = old.gate;
+                new.velocity = old.velocity;
             }
             (Processor::Lfo(new), Processor::Lfo(old)) => {
                 new.phase = old.phase;
@@ -1116,6 +1135,7 @@ impl Processor {
             Processor::PianoRoll(roll) | Processor::Pattern(roll) => {
                 roll.playing = None;
                 roll.pitch = 0.0;
+                roll.velocity = 1.0;
             }
             _ => {}
         }
@@ -1154,16 +1174,18 @@ impl Processor {
                 | Processor::PianoRoll(_)
                 | Processor::Pattern(_)
         ) {
-            let [pitch, gate, ..] = outputs else {
+            let [pitch, gate, rest @ ..] = outputs else {
                 return;
             };
             let (pitch, gate) = (&mut pitch[..len], &mut gate[..len]);
+            // Troisième sortie, celle du Motif : la vélocité.
+            let velocity = rest.first_mut().map(|v| &mut v[..len]);
             let clock = connected[0].then(|| &inputs[0][..len]);
             match self {
                 Processor::Keyboard(keyboard) => keyboard.process(ctx, pitch, gate),
                 Processor::Sequencer(sequencer) => sequencer.process(ctx, clock, pitch, gate),
                 Processor::PianoRoll(roll) | Processor::Pattern(roll) => {
-                    roll.process(ctx, clock, pitch, gate);
+                    roll.process(ctx, clock, pitch, gate, velocity);
                 }
                 _ => {}
             }
@@ -1235,7 +1257,10 @@ impl Processor {
                 let modulation = connected[1].then_some(&inputs[1][..]);
                 f.process(ctx, &inputs[0], modulation, out);
             }
-            Processor::Envelope(e) => e.process(ctx, &inputs[0], out),
+            Processor::Envelope(e) => {
+                let velocity = connected[1].then_some(&inputs[1][..]);
+                e.process(ctx, &inputs[0], velocity, out);
+            }
             Processor::Lfo(l) => l.process(ctx, out),
             Processor::Vca(gain) => {
                 for (i, out) in out.iter_mut().enumerate() {
@@ -1441,6 +1466,7 @@ mod tests {
             start,
             length,
             note,
+            velocity: 1.0,
         };
         // Un accord de trois notes, puis une note seule.
         let notes = [
@@ -1522,6 +1548,7 @@ mod tests {
             start,
             length,
             note,
+            velocity: 1.0,
         };
         // Une mesure : do, puis mi et sol enchaînés, puis un silence.
         let notes = [note(0.0, 0.5, 60), note(1.0, 1.0, 64), note(2.0, 0.5, 67)];

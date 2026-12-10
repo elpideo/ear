@@ -112,6 +112,18 @@ pub struct ClipNote {
     pub length: f32,
     /// Note MIDI.
     pub note: u8,
+    /// Vélocité, de 0 à 1.
+    #[serde(default = "full_velocity", skip_serializing_if = "is_full_velocity")]
+    pub velocity: f32,
+}
+
+fn full_velocity() -> f32 {
+    1.0
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_full_velocity(velocity: &f32) -> bool {
+    *velocity == 1.0
 }
 
 impl MacroTarget {

@@ -78,7 +78,8 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
              qu'il se répète, et il a autant de voix que de notes jouées ensemble. Les \
              règles d'écriture sont listées plus bas.",
             "Se branche comme un clavier : « Hauteur » vers un oscillateur, « Gate » vers \
-             une enveloppe. Il ne joue que pendant la lecture ; branché sur la sortie \
+             une enveloppe. Pour les nuances, « Vélocité » vers l'entrée de même nom de \
+             l'enveloppe. Il ne joue que pendant la lecture ; branché sur la sortie \
              « Position » d'un module « Tempo », il joue à ce tempo.",
         ),
         ModuleKind::Oscillator => (
@@ -119,7 +120,9 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
             "Enveloppe ADSR : une courbe qui monte quand une touche est enfoncée (attaque, \
              déclin, maintien) et redescend quand elle est relâchée (relâche).",
             "« Gate » depuis un clavier. Sortie vers l'entrée « Niveau » d'un VCA pour \
-             façonner le volume, ou vers « Coupure » d'un filtre pour façonner le timbre.",
+             façonner le volume, ou vers « Coupure » d'un filtre pour façonner le timbre. \
+             « Vélocité » depuis un motif : les notes jouées plus doucement montent moins \
+             haut.",
         ),
         ModuleKind::Lfo => (
             "Oscillateur lent (moins de 50 Hz) : il ne s'entend pas, il fait bouger un \
@@ -292,6 +295,32 @@ const PATTERN_RULES: Rules = &[
         ],
     ),
     (
+        "Nuances et articulation",
+        &[
+            (
+                "c3:v0.5",
+                "Vélocité de 0 à 1 (1 sans suffixe), sur la sortie « Vélocité ».",
+            ),
+            (
+                "c3:d0.3",
+                "Durée : la note sonne 0,3 de son pas (staccato).",
+            ),
+            (
+                "c3:d1.5",
+                "Au-delà de 1, la note chevauche la suivante (legato).",
+            ),
+            ("c3:v0.5:d0.3", "Les deux à la fois."),
+            (
+                "[c3 e3:v1]:v0.4",
+                "Sur un groupe : pour ses notes qui n'ont pas la leur.",
+            ),
+            (
+                "",
+                "Le réglage « Durée » multiplie encore la durée de chaque note.",
+            ),
+        ],
+    ),
+    (
         "Superposer",
         &[
             (
@@ -399,6 +428,14 @@ pub(crate) fn port_help(kind: ModuleKind, port: &str, input: bool) -> Option<&'s
         (ModuleKind::Envelope, "gate", true) => {
             "La courbe monte quand il passe à 1 et redescend quand il retombe."
         }
+        (ModuleKind::Envelope, "velocity", true) => {
+            "Hauteur du pic, lue à chaque attaque, et maintien à proportion : la sortie \
+             « Vélocité » d'un motif. Sans câble, le pic monte à 1."
+        }
+        (ModuleKind::Pattern, "velocity", false) => {
+            "Vélocité de la note jouée, de 0 à 1 (« :v » dans le texte, 1 sinon) : vers \
+             l'entrée « Vélocité » d'une enveloppe."
+        }
         (ModuleKind::Envelope | ModuleKind::Lfo, "out", false) => {
             "Signal de modulation, de 0 à 1 pour l'enveloppe, de -1 à 1 pour le LFO."
         }
@@ -458,7 +495,7 @@ pub(crate) fn param_help(kind: ModuleKind, param: &str) -> Option<&'static str> 
         (ModuleKind::Sequencer, "chord") => "Accord joué au-dessus de la note de chaque pas.",
         (ModuleKind::Pattern, "gate") => {
             "Part de chaque note pendant laquelle le gate reste ouvert : à 1, les notes se \
-             touchent."
+             touchent. Elle multiplie la durée « :d » écrite dans le texte."
         }
         (ModuleKind::Pattern, "transpose") => "Transpose tout le motif, en demi-tons.",
         (ModuleKind::Pattern, "seed") => {

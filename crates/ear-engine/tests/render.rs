@@ -534,6 +534,7 @@ fn a_piano_roll_plays_chords_without_any_keyboard() {
         start: 0.0,
         length: 4.0,
         note,
+        velocity: 1.0,
     };
     patch
         .set_notes(roll, vec![note(60), note(64), note(67)])
@@ -900,4 +901,81 @@ fn a_pattern_chord_takes_one_voice_per_note() {
     let gate = render_with(&patch, SR, 2.0, &[], playing).unwrap();
     assert_eq!(peak(seconds(&gate, 0.1, 0.9)), 3.0);
     assert_eq!(peak(seconds(&gate, 1.1, 1.9)), 1.0);
+}
+
+#[test]
+fn a_pattern_gives_each_note_its_velocity_and_duration() {
+    let playing = Transport {
+        playing: true,
+        tempo: 120.0,
+        beats: 0.0,
+    };
+    // Deux pas d'une seconde.
+    let (patch, _) = pattern_patch("c4:v0.5 e4:d0.5", "velocity");
+    let velocity = render_with(&patch, SR, 2.0, &[], playing).unwrap();
+    let at = |t: f64| velocity[(t * f64::from(SR)) as usize];
+    assert!((at(0.5) - 0.5).abs() < 1e-6);
+    assert!((at(1.25) - 1.0).abs() < 1e-6);
+    // Après sa note, la vélocité reste celle de la dernière jouée.
+    assert!((at(1.75) - 1.0).abs() < 1e-6);
+
+    let (patch, _) = pattern_patch("c4:v0.5 e4:d0.5", "gate");
+    let gate = render_with(&patch, SR, 2.0, &[], playing).unwrap();
+    assert_eq!(peak(seconds(&gate, 1.05, 1.45)), 1.0);
+    assert_eq!(
+        peak(seconds(&gate, 1.55, 1.95)),
+        0.0,
+        "la note s'arrête à mi-pas"
+    );
+}
+
+#[test]
+fn an_envelope_peaks_at_the_velocity_of_its_note() {
+    let playing = Transport {
+        playing: true,
+        tempo: 120.0,
+        beats: 0.0,
+    };
+    let envelope_peak = |text: &str, wired: bool| {
+        let mut patch = Patch::new();
+        let pattern = patch.add_node(ModuleKind::Pattern, [0.0, 0.0]);
+        patch.set_program(pattern, text.to_owned()).unwrap();
+        let envelope = patch.add_node(ModuleKind::Envelope, [0.0, 0.0]);
+        patch.set_param(envelope, "attack", 0.01).unwrap();
+        patch.set_param(envelope, "sustain", 1.0).unwrap();
+        let out = patch.add_node(ModuleKind::Output, [0.0, 0.0]);
+        patch.set_param(out, "volume", 1.0).unwrap();
+        patch
+            .connect(
+                PortRef::new(pattern, "gate"),
+                PortRef::new(envelope, "gate"),
+            )
+            .unwrap();
+        if wired {
+            patch
+                .connect(
+                    PortRef::new(pattern, "velocity"),
+                    PortRef::new(envelope, "velocity"),
+                )
+                .unwrap();
+        }
+        let math = patch.add_node(ModuleKind::Math, [0.0, 0.0]);
+        patch
+            .connect(PortRef::new(envelope, "out"), PortRef::new(math, "a"))
+            .unwrap();
+        patch
+            .connect(PortRef::new(math, "out"), PortRef::new(out, "in"))
+            .unwrap();
+        let level = render_with(&patch, SR, 2.0, &[], playing).unwrap();
+        (
+            peak(seconds(&level, 0.2, 0.9)),
+            peak(seconds(&level, 1.2, 1.9)),
+        )
+    };
+    let (soft, loud) = envelope_peak("c4:v0.25 c4", true);
+    assert!((soft - 0.25).abs() < 0.01, "{soft}");
+    assert!((loud - 1.0).abs() < 0.01, "{loud}");
+    // Sans câble, rien ne change.
+    let (soft, _) = envelope_peak("c4:v0.25 c4", false);
+    assert!((soft - 1.0).abs() < 0.01, "{soft}");
 }
