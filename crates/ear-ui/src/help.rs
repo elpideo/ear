@@ -53,7 +53,11 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
         ),
         ModuleKind::Keyboard => (
             "Point d'entrée des notes : celles du clavier MIDI et celles du clavier à \
-             l'écran, jouable à la souris. Il règle aussi la polyphonie.",
+             l'écran, jouable à la souris. Il règle aussi la polyphonie. « ● Enregistrer » \
+             note ce qui est joué pendant la lecture (elle attend qu'on la lance), calé sur \
+             la double croche ; après « ■ Arrêter », « Copier » met le texte du motif dans \
+             le presse-papier, et « Créer un Motif » ajoute un module « Motif » qui le \
+             rejoue, branché à la place du clavier.",
             "Branchez « Hauteur » sur l'entrée « Hauteur » d'un oscillateur, et « Gate » \
              sur l'entrée « Gate » d'une enveloppe. Sans clavier, aucune note jouée ne \
              parvient au patch.",

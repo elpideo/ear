@@ -406,6 +406,13 @@ pub(crate) struct Viewer<'a> {
     /// Enregistreur dont le dossier est à choisir, une fois le dessin
     /// terminé.
     pub pick_folder: &'a mut Option<NodeId>,
+    /// Prise au clavier en cours : son module, et si elle attend la
+    /// lecture.
+    pub take: Option<(NodeId, bool)>,
+    /// Dernière prise de chaque module « Clavier » : le texte du motif.
+    pub takes: &'a [(NodeId, String)],
+    /// Geste sur une prise, à faire une fois le dessin terminé.
+    pub key_action: &'a mut Option<KeyAction>,
     /// Place des prises de réglage.
     pub jacks: &'a mut Jacks,
     /// Modules sélectionnés dans le niveau affiché.
@@ -434,6 +441,19 @@ pub(crate) enum GroupAction {
     Ungroup(NodeId),
     /// Écrire son contenu dans un fichier.
     Export(NodeId),
+}
+
+/// Geste sur la prise au clavier.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(crate) enum KeyAction {
+    /// Lancer une prise depuis ce clavier.
+    Record(NodeId),
+    /// Arrêter la prise en cours.
+    Stop,
+    /// Copier la dernière prise de ce clavier dans le presse-papier.
+    Copy(NodeId),
+    /// En faire un module « Motif ».
+    Pattern(NodeId),
 }
 
 /// Modification des macros demandée depuis le menu d'un potentiomètre.
@@ -713,6 +733,69 @@ impl Viewer<'_> {
         } else {
             ui.data_mut(|d| d.insert_temp(memory, text));
         }
+    }
+
+    /// Prise au clavier : l'enregistrer, l'arrêter, puis la copier ou en
+    /// faire un motif.
+    fn show_take(&mut self, id: NodeId, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            match self.take {
+                Some((node, waiting)) if node == id => {
+                    let red = egui::Color32::from_rgb(220, 60, 60);
+                    if ui
+                        .button(egui::RichText::new("■ Arrêter").color(red))
+                        .on_hover_text("Arrêter la prise")
+                        .clicked()
+                    {
+                        *self.key_action = Some(KeyAction::Stop);
+                    }
+                    if waiting {
+                        ui.weak("en attente de la lecture (Espace)");
+                    } else {
+                        ui.colored_label(red, "● prise en cours");
+                    }
+                }
+                Some(_) => {
+                    ui.add_enabled(false, egui::Button::new("● Enregistrer"))
+                        .on_disabled_hover_text(
+                            "Une prise est déjà en cours sur un autre clavier.",
+                        );
+                }
+                None => {
+                    if ui
+                        .button("● Enregistrer")
+                        .on_hover_text(
+                            "Noter ce qui est joué au clavier (MIDI ou à l'écran) pendant la \
+                             lecture, calé sur la double croche, pour le rejouer avec un Motif.",
+                        )
+                        .clicked()
+                    {
+                        *self.key_action = Some(KeyAction::Record(id));
+                    }
+                }
+            }
+            let recorded = self.takes.iter().any(|(node, _)| *node == id);
+            let idle = self.take.is_none_or(|(node, _)| node != id);
+            if recorded && idle {
+                if ui
+                    .button("Copier")
+                    .on_hover_text("Copier le texte du motif joué dans le presse-papier")
+                    .clicked()
+                {
+                    *self.key_action = Some(KeyAction::Copy(id));
+                }
+                if ui
+                    .button("Créer un Motif")
+                    .on_hover_text(
+                        "Ajouter un module « Motif » qui rejoue la prise, branché à la place \
+                         du clavier",
+                    )
+                    .clicked()
+                {
+                    *self.key_action = Some(KeyAction::Pattern(id));
+                }
+            }
+        });
     }
 
     /// Corps d'un sous-patch : son nom, et les boutons pour l'ouvrir ou
@@ -1499,6 +1582,7 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
                 ModuleKind::Keyboard => {
                     self.show_device(id, kind, ui, scale);
                     self.show_keys(id, ui, scale);
+                    self.show_take(id, ui);
                 }
                 ModuleKind::Output => self.show_device(id, kind, ui, scale),
                 ModuleKind::Recorder => self.show_recorder(id, ui, scale),

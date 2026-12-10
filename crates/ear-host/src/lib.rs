@@ -56,6 +56,7 @@ pub fn read_meters(handle: &EngineHandle, patch: &Patch, editor: &mut PatchEdito
     };
     let meters = handle.meters();
     editor.set_held_notes(meters.notes());
+    editor.set_playhead(meters.beats());
     let reading = meters
         .program_segment()
         .map(|segment| (meters.tempo(), segment));

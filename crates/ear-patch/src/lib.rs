@@ -25,7 +25,10 @@ pub use module::{
     SEQUENCER_CHORDS, SEQUENCER_FIRST_STEP_PARAM, SEQUENCER_RATES, SEQUENCER_STEPS, Scale,
     SignalKind, TEMPO_RANGE, WAVEFORMS, WAVETABLES,
 };
-pub use pattern::{MAX_CYCLES, Pattern, PatternNote, RANDOM_CYCLES, parse_pattern};
+pub use pattern::{
+    MAX_CYCLES, Pattern, PatternNote, RANDOM_CYCLES, WRITE_STEPS_PER_BEAT, parse_pattern,
+    write_pattern,
+};
 
 pub use program::{BEATS_PER_BAR, ProgramError, Segment, Unit, parse_program, write_program};
 pub use script::{ScriptError, from_script, to_script};

@@ -4,6 +4,7 @@
 //! l'utilisateur au [`Patch`]. Il renvoie la liste des [`Change`] à
 //! répercuter sur le moteur audio.
 
+mod capture;
 mod help;
 mod history;
 mod keys;
@@ -79,6 +80,13 @@ pub struct PatchEditor {
     pin_menu: Option<viewer::PinMenu>,
     /// Touches que le moteur tient, un bit par note MIDI.
     held_notes: u128,
+    /// Position de lecture du patch, en temps ; `None` à l'arrêt.
+    playhead: Option<f64>,
+    /// Prise au clavier en cours, et le niveau de son module « Clavier ».
+    take: Option<(Vec<NodeId>, capture::Take)>,
+    /// Dernière prise de chaque module « Clavier » : son niveau, son module
+    /// et le texte du motif joué.
+    takes: Vec<(Vec<NodeId>, NodeId, String)>,
     /// Programme de tempo en cours : tempo joué et segment joué.
     program_reading: Option<(f64, usize)>,
     /// Position de lecture de chaque motif du niveau affiché, en temps
@@ -236,6 +244,9 @@ impl PatchEditor {
             jacks: viewer::Jacks::default(),
             pin_menu: None,
             held_notes: 0,
+            playhead: None,
+            take: None,
+            takes: Vec::new(),
             program_reading: None,
             pattern_positions: HashMap::new(),
             macro_values: None,
@@ -262,6 +273,80 @@ impl PatchEditor {
     /// par note MIDI : le clavier à l'écran les montre enfoncées.
     pub fn set_held_notes(&mut self, notes: u128) {
         self.held_notes = notes;
+    }
+
+    /// Donne la position de lecture du patch, en temps (`None` à l'arrêt) :
+    /// la prise au clavier s'y cale.
+    pub fn set_playhead(&mut self, beats: Option<f64>) {
+        self.playhead = beats;
+    }
+
+    /// Lance une prise au clavier depuis le module « Clavier » `node` du
+    /// niveau affiché ; elle commence avec la lecture.
+    pub fn start_take(&mut self, node: NodeId) {
+        self.take = Some((self.path.clone(), capture::Take::new(node)));
+    }
+
+    /// Arrête la prise en cours ; son texte est gardé pour son module.
+    pub fn stop_take(&mut self) {
+        if let Some((path, take)) = self.take.take() {
+            let node = take.node;
+            self.takes.retain(|(p, n, _)| (p, *n) != (&path, node));
+            match take.finish() {
+                Some(text) => self.takes.push((path, node, text)),
+                None => {
+                    self.status = Some("Prise vide : aucune note jouée pendant la lecture.".into())
+                }
+            }
+        }
+    }
+
+    /// Texte de la dernière prise du module « Clavier » `node` du niveau
+    /// affiché.
+    pub fn take_text(&self, node: NodeId) -> Option<&str> {
+        self.takes
+            .iter()
+            .find(|(path, n, _)| (path.as_slice(), *n) == (self.path.as_slice(), node))
+            .map(|(.., text)| text.as_str())
+    }
+
+    /// Ajoute un module « Motif » qui joue la dernière prise du clavier
+    /// `keyboard` du niveau affiché, sous lui. Il reprend les câbles du
+    /// clavier : deux sources de hauteur sur une même entrée
+    /// s'additionneraient.
+    pub fn pattern_from_take(&mut self, keyboard: NodeId, patch: &mut Patch) -> Vec<Change> {
+        let Some(text) = self.take_text(keyboard).map(str::to_owned) else {
+            return Vec::new();
+        };
+        let Some(level) = patch.subpatch_mut(&self.path) else {
+            return Vec::new();
+        };
+        let Some(position) = level.node(keyboard).map(|n| n.position) else {
+            return Vec::new();
+        };
+        let pattern = level.add_node(ModuleKind::Pattern, [position[0], position[1] + 320.0]);
+        if let Err(error) = level.set_program(pattern, text) {
+            level.remove_node(pattern).ok();
+            self.status = Some(format!("Motif impossible : {error}"));
+            return Vec::new();
+        }
+        let moved: Vec<ear_patch::Cable> = level
+            .cables()
+            .iter()
+            .filter(|c| {
+                c.from.node == keyboard && ["pitch", "gate"].contains(&c.from.port.as_str())
+            })
+            .cloned()
+            .collect();
+        for cable in moved {
+            level.disconnect(&cable.from, &cable.to);
+            let _ = level.connect(PortRef::new(pattern, &cable.from.port), cable.to.clone());
+        }
+        self.rebuild(patch);
+        self.status = Some(
+            "Motif créé sous le clavier ; il a repris ses câbles (Annuler pour revenir).".into(),
+        );
+        vec![Change::Structure]
     }
 
     /// Donne le tempo joué et le segment joué du programme du module
@@ -1088,6 +1173,22 @@ impl PatchEditor {
         let mut help = None;
         let mut group_action = None;
         let mut pick_folder = None;
+        let mut key_action = None;
+        if let Some((_, take)) = &mut self.take {
+            let playback_loop = patch.playback_loop().beats();
+            take.update(self.held_notes, self.playhead, playback_loop);
+        }
+        let take = self
+            .take
+            .as_ref()
+            .filter(|(path, _)| *path == self.path)
+            .map(|(_, take)| (take.node, take.is_waiting()));
+        let takes: Vec<(NodeId, String)> = self
+            .takes
+            .iter()
+            .filter(|(path, ..)| *path == self.path)
+            .map(|(_, node, text)| (*node, text.clone()))
+            .collect();
         if let Some(current) = patch.subpatch_mut(&self.path) {
             let mut removal = None;
             let view = self.view_id();
@@ -1119,6 +1220,9 @@ impl PatchEditor {
                 jacks: &mut self.jacks,
                 selected: &selected,
                 pin_menu: &mut self.pin_menu,
+                take,
+                takes: &takes,
+                key_action: &mut key_action,
             };
             let style = SnarlStyle {
                 collapsible: Some(false),
@@ -1169,6 +1273,20 @@ impl PatchEditor {
             });
         }
         changes.extend(self.pin_menu(ui, patch));
+        match key_action {
+            Some(viewer::KeyAction::Record(node)) => self.start_take(node),
+            Some(viewer::KeyAction::Stop) => self.stop_take(),
+            Some(viewer::KeyAction::Copy(node)) => {
+                if let Some(text) = self.take_text(node) {
+                    ui.ctx().copy_text(text.to_owned());
+                    self.status = Some("Motif copié dans le presse-papier.".into());
+                }
+            }
+            Some(viewer::KeyAction::Pattern(node)) => {
+                changes.extend(self.pattern_from_take(node, patch));
+            }
+            None => {}
+        }
         match group_action {
             Some(viewer::GroupAction::Group(ids)) => changes.extend(self.group(&ids, patch)),
             Some(viewer::GroupAction::Ungroup(id)) => changes.extend(self.ungroup(id, patch)),

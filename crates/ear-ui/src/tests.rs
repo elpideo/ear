@@ -81,6 +81,9 @@ fn act(
         jacks: &mut editor.jacks,
         selected: &[],
         pin_menu: &mut editor.pin_menu,
+        take: None,
+        takes: &[],
+        key_action: &mut None,
     };
     gesture(&mut viewer, &mut editor.snarl);
     viewer.apply_removal(&mut editor.snarl);
@@ -1391,4 +1394,45 @@ fn each_level_keeps_its_own_view() {
     editor.close_to(0, &patch);
     let back = look(&mut editor, &mut patch);
     assert_eq!(back[&osc], main[&osc]);
+}
+
+#[test]
+fn a_keyboard_take_becomes_a_pattern_wired_in_its_place() {
+    let mut patch = Patch::new();
+    let keys = patch.add_node(ModuleKind::Keyboard, [0.0, 0.0]);
+    let osc = patch.add_node(ModuleKind::Oscillator, [300.0, 0.0]);
+    let env = patch.add_node(ModuleKind::Envelope, [300.0, 300.0]);
+    patch
+        .connect(PortRef::new(keys, "pitch"), PortRef::new(osc, "pitch"))
+        .unwrap();
+    patch
+        .connect(PortRef::new(keys, "gate"), PortRef::new(env, "gate"))
+        .unwrap();
+    let mut editor = editor(&patch);
+    editor.start_take(keys);
+    let ctx = egui::Context::default();
+    // Lecture lancée au temps 0 ; do tenu du temps 1 au temps 2.
+    for (beats, held) in [(0.0, 0u128), (1.0, 1 << 60), (2.0, 0), (4.0, 0)] {
+        editor.set_playhead(Some(beats));
+        editor.set_held_notes(held);
+        frame(&ctx, &mut editor, &mut patch);
+    }
+    editor.stop_take();
+    assert_eq!(editor.take_text(keys), Some("[~ c4 ~@2]"));
+    assert_eq!(
+        editor.pattern_from_take(keys, &mut patch),
+        [Change::Structure]
+    );
+    let pattern = patch
+        .nodes()
+        .iter()
+        .find(|n| n.kind == ModuleKind::Pattern)
+        .unwrap();
+    assert_eq!(pattern.program(), "[~ c4 ~@2]");
+    let from: Vec<(NodeId, &str)> = patch
+        .cables()
+        .iter()
+        .map(|c| (c.from.node, c.from.port.as_str()))
+        .collect();
+    assert_eq!(from, [(pattern.id, "pitch"), (pattern.id, "gate")]);
 }

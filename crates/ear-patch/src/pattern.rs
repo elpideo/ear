@@ -963,6 +963,156 @@ impl<'a> Parser<'a> {
     }
 }
 
+/// Élément écrit par [`write_pattern`] : début et fin (en pas de la
+/// grille), vélocité, et ses notes (plusieurs pour un accord).
+type Item = (i64, i64, f32, Vec<u8>);
+
+/// Pas de la grille de [`write_pattern`] par temps : la double croche.
+pub const WRITE_STEPS_PER_BEAT: u32 = 4;
+
+/// Écrit des notes (temps en noires depuis le début de la première mesure)
+/// en texte de Motif, calées sur la double croche : une mesure par cycle
+/// dans `< >`, les notes qui commencent et finissent ensemble en accord, et
+/// des couches séparées par des virgules quand des notes se chevauchent
+/// sans être un accord. Une note qui déborde sur la mesure suivante y est
+/// prolongée par `:d`, une vélocité sous 1 notée par `:v`. Sans note, un
+/// silence d'une mesure.
+pub fn write_pattern(notes: &[ClipNote]) -> String {
+    let grid = f64::from(WRITE_STEPS_PER_BEAT);
+    let bar = i64::from(WRITE_STEPS_PER_BEAT) * f64::from(BEATS_PER_BAR) as i64;
+    // Accords : notes de même début, même fin et même vélocité.
+    let mut items: Vec<Item> = Vec::new();
+    for note in notes {
+        let start = (f64::from(note.start) * grid).round().max(0.0) as i64;
+        let end = ((f64::from(note.start + note.length) * grid).round() as i64).max(start + 1);
+        let velocity = (note.velocity.clamp(0.0, 1.0) * 100.0).round() / 100.0;
+        match items
+            .iter_mut()
+            .find(|(s, e, v, _)| (*s, *e) == (start, end) && *v == velocity)
+        {
+            Some((.., chord)) if !chord.contains(&note.note) => chord.push(note.note),
+            Some(_) => {}
+            None => items.push((start, end, velocity, vec![note.note])),
+        }
+    }
+    items.sort_by_key(|&(start, end, ..)| (start, end));
+    // Couches : chaque élément va dans la première dont la dernière note est
+    // finie à son début.
+    let mut layers: Vec<Vec<Item>> = Vec::new();
+    for item in items {
+        match layers
+            .iter_mut()
+            .find(|layer| layer.last().is_none_or(|last| last.1 <= item.0))
+        {
+            Some(layer) => layer.push(item),
+            None => layers.push(vec![item]),
+        }
+    }
+    let last_end = layers
+        .iter()
+        .flatten()
+        .map(|item| item.1)
+        .max()
+        .unwrap_or(1);
+    let bars = ((last_end + bar - 1) / bar).max(1);
+    if layers.is_empty() {
+        return "~".to_owned();
+    }
+    let texts: Vec<String> = layers
+        .iter()
+        .map(|layer| {
+            let measures: Vec<String> = (0..bars)
+                .map(|index| write_bar(layer, index * bar, bar))
+                .collect();
+            match measures.as_slice() {
+                [only] => only.clone(),
+                _ => format!("<{}>", measures.join(" ")),
+            }
+        })
+        .collect();
+    texts.join(",\n")
+}
+
+/// Une mesure d'une couche, de `from` à `from + bar` pas.
+fn write_bar(layer: &[Item], from: i64, bar: i64) -> String {
+    let until = from + bar;
+    let inside: Vec<&Item> = layer
+        .iter()
+        .filter(|item| item.0 >= from && item.0 < until)
+        .collect();
+    if inside.is_empty() {
+        return "~".to_owned();
+    }
+    // Unité : le plus grand pas commun à toutes les limites.
+    let mut unit = bar;
+    for item in &inside {
+        unit = gcd_i(unit, item.0 - from);
+        unit = gcd_i(unit, item.1.min(until) - from);
+    }
+    let unit = unit.max(1);
+    let weighted = |text: String, steps: i64| match steps / unit {
+        1 => text,
+        weight => format!("{text}@{weight}"),
+    };
+    let mut tokens = Vec::new();
+    let mut at = from;
+    for &&(start, end, velocity, ref chord) in &inside {
+        if start > at {
+            tokens.push(weighted("~".to_owned(), start - at));
+        }
+        let mut text = match chord.as_slice() {
+            [one] => note_name(*one),
+            _ => format!(
+                "[{}]",
+                chord
+                    .iter()
+                    .map(|&n| note_name(n))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
+        };
+        let stop = end.min(until);
+        if end > until {
+            let duration = (end - start) as f64 / (stop - start) as f64;
+            text.push_str(&format!(":d{}", decimal(duration.min(MAX_DURATION))));
+        }
+        if velocity < 1.0 {
+            text.push_str(&format!(":v{}", decimal(f64::from(velocity))));
+        }
+        tokens.push(weighted(text, stop - start));
+        at = stop;
+    }
+    if at < until {
+        tokens.push(weighted("~".to_owned(), until - at));
+    }
+    match tokens.as_slice() {
+        [only] => only.clone(),
+        _ => format!("[{}]", tokens.join(" ")),
+    }
+}
+
+fn gcd_i(a: i64, b: i64) -> i64 {
+    if b == 0 { a.abs() } else { gcd_i(b, a % b) }
+}
+
+/// Nombre court : au plus trois décimales, sans zéros inutiles.
+fn decimal(value: f64) -> String {
+    let text = format!("{value:.3}");
+    text.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
+/// Nom d'une note MIDI dans le Motif (`c4` pour 60), ou son numéro sous
+/// l'octave 0.
+fn note_name(note: u8) -> String {
+    const NAMES: [&str; 12] = [
+        "c", "c#", "d", "d#", "e", "f", "f#", "g", "g#", "a", "a#", "b",
+    ];
+    match note / 12 {
+        0 => note.to_string(),
+        octave => format!("{}{}", NAMES[usize::from(note % 12)], octave - 1),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1200,6 +1350,57 @@ mod tests {
         assert_eq!(shape("60:v0.5"), [(0.0, 4.0, 60, 0.5)]);
         let clip = parse_pattern("c3:v0.5", 0).unwrap().clip_notes();
         assert_eq!(clip[0].velocity, 0.5);
+    }
+
+    #[test]
+    fn played_notes_are_written_back_as_a_pattern() {
+        let note = |start: f32, length: f32, note: u8| ClipNote {
+            start,
+            length,
+            note,
+            velocity: 1.0,
+        };
+        assert_eq!(write_pattern(&[]), "~");
+        assert_eq!(
+            write_pattern(&[note(0.0, 1.0, 48), note(2.0, 1.0, 52)]),
+            "[c3 ~ e3 ~]"
+        );
+        // Calé sur la double croche, une mesure par cycle, un accord.
+        let played = [note(0.02, 0.98, 60), note(0.0, 1.0, 64), note(4.5, 0.5, 62)];
+        assert_eq!(write_pattern(&played), "<[[c4,e4] ~@3] [~ d4 ~@6]>");
+        // Des notes qui se chevauchent : deux couches.
+        let overlapping = [note(0.0, 4.0, 36), note(1.0, 1.0, 60)];
+        assert_eq!(write_pattern(&overlapping), "c2,\n[~ c4 ~@2]");
+        // Une note tenue sur deux mesures, une vélocité.
+        let mut soft = note(2.0, 4.0, 48);
+        soft.velocity = 0.5;
+        assert_eq!(write_pattern(&[soft]), "<[~ c3:d2:v0.5] ~>");
+        // Le texte relu redonne les notes.
+        for notes in [&played[..], &overlapping[..], &[soft][..]] {
+            let text = write_pattern(notes);
+            let pattern = parse_pattern(&text, 0).unwrap();
+            let mut read: Vec<(f32, f32, u8, f32)> = pattern
+                .clip_notes()
+                .iter()
+                .map(|n| (n.start, n.length, n.note, n.velocity))
+                .collect();
+            let mut wanted: Vec<(f32, f32, u8, f32)> = notes
+                .iter()
+                .map(|n| {
+                    (
+                        (n.start * 4.0).round() / 4.0,
+                        (n.length * 4.0).round() / 4.0,
+                        n.note,
+                        n.velocity,
+                    )
+                })
+                .collect();
+            read.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            wanted.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            assert_eq!(read, wanted, "{text}");
+        }
+        assert_eq!(note_name(61), "c#4");
+        assert_eq!(note_name(5), "5");
     }
 
     #[test]
