@@ -546,6 +546,14 @@ impl PatchEditor {
         &self.path
     }
 
+    /// Identifiant de la vue egui-snarl du niveau affiché. Chaque niveau a la
+    /// sienne : son déplacement, son zoom et sa sélection. Un groupe ouvert
+    /// pour la première fois est cadré sur ses modules, et chaque niveau
+    /// retrouve la vue qu'on lui a laissée.
+    fn view_id(&self) -> (&'static str, Vec<NodeId>) {
+        (SNARL_ID, self.path.clone())
+    }
+
     /// Reconstruit la vue pour le niveau affiché. Si le sous-patch ouvert
     /// n'existe plus (annulation, état restauré), on remonte.
     fn rebuild(&mut self, patch: &Patch) {
@@ -1055,7 +1063,7 @@ impl PatchEditor {
         } else if ui.input_mut(|i| i.consume_shortcut(&OPEN)) {
             self.open_dialog(DialogPurpose::OpenPatch);
         }
-        let selected: Vec<NodeId> = Snarl::<NodeId>::get_selected_nodes(SNARL_ID, ui)
+        let selected: Vec<NodeId> = Snarl::<NodeId>::get_selected_nodes(self.view_id(), ui)
             .into_iter()
             .filter_map(|id| self.snarl.get_node(id).copied())
             .collect();
@@ -1082,6 +1090,7 @@ impl PatchEditor {
         let mut pick_folder = None;
         if let Some(current) = patch.subpatch_mut(&self.path) {
             let mut removal = None;
+            let view = self.view_id();
             let mut viewer = Viewer {
                 patch: current,
                 changes: &mut changes,
@@ -1125,9 +1134,9 @@ impl PatchEditor {
                 pin_size: Some(PIN_SIZE),
                 ..SnarlStyle::new()
             };
-            self.snarl.show(&mut viewer, &style, SNARL_ID, ui);
+            self.snarl.show(&mut viewer, &style, &view, ui);
             viewer.apply_removal(&mut self.snarl);
-            self.selected = Snarl::<NodeId>::get_selected_nodes(SNARL_ID, ui);
+            self.selected = Snarl::<NodeId>::get_selected_nodes(&view, ui);
             viewer.drop_hidden_cables(&self.snarl);
 
             // Les déplacements de modules font partie du patch.

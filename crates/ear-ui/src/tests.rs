@@ -1250,8 +1250,8 @@ fn frame_seen(
     let _ = ctx.run(input, |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
             editor.show(ui, patch);
-            let view = ui.make_persistent_id(SNARL_ID);
-            seen.selected = Snarl::<NodeId>::get_selected_nodes(SNARL_ID, ui)
+            let view = ui.make_persistent_id(editor.view_id());
+            seen.selected = Snarl::<NodeId>::get_selected_nodes(editor.view_id(), ui)
                 .into_iter()
                 .filter_map(|id| editor.snarl.get_node(id).copied())
                 .collect();
@@ -1360,4 +1360,35 @@ fn grouping_modules_leaves_no_selection_on_the_others() {
             assert_eq!(node.position, before, "les autres modules restent en place");
         }
     }
+}
+
+#[test]
+fn each_level_keeps_its_own_view() {
+    let mut patch = Patch::new();
+    let osc = patch.add_node(ModuleKind::Oscillator, [0.0, 0.0]);
+    let mut inner = Patch::new();
+    let filter = inner.add_node(ModuleKind::Filter, [6000.0, 5000.0]);
+    let group = patch.add_subpatch(inner, Some("Loin".to_owned()), [300.0, 0.0]);
+    let mut editor = editor(&patch);
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(2400.0, 1600.0));
+    let look = |editor: &mut PatchEditor, patch: &mut Patch| {
+        let mut seen = None;
+        for _ in 0..3 {
+            seen = Some(frame_seen(&ctx, editor, patch, Modifiers::NONE, Vec::new()));
+        }
+        seen.unwrap().frames
+    };
+    let main = look(&mut editor, &mut patch);
+    assert!(screen.intersects(main[&osc]), "{main:?}");
+
+    // Le groupe s'ouvre cadré sur ses modules, si loin soient-ils.
+    editor.open_subpatch(group, &patch);
+    let inside = look(&mut editor, &mut patch);
+    assert!(screen.intersects(inside[&filter]), "{inside:?}");
+
+    // Le patch principal retrouve sa vue.
+    editor.close_to(0, &patch);
+    let back = look(&mut editor, &mut patch);
+    assert_eq!(back[&osc], main[&osc]);
 }
