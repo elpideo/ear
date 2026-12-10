@@ -174,6 +174,14 @@ autonome »).
 - [x] Motif : vélocité (`:v`, sortie « Vélocité ») et durée par note (`:d`) ;
   entrée « Vélocité » de l'enveloppe, qui règle la hauteur du pic
 - [ ] Vélocité du clavier MIDI, du Clavier, du Séquenceur et du Piano roll
+- [x] Boucle de lecture en mesures (barre du haut), gardée avec le projet
+- [x] Métronome : le bouton de lecture s'allume à chaque temps
+- [x] Claviers MIDI branchés en cours de route trouvés (boucle d'événements
+  CoreMIDI sur un fil à part) ; bouton « ↻ » pour les rechercher
+- [x] Prise au clavier : enregistrée pendant la lecture, copiée en texte de
+  Motif ou transformée en module « Motif »
+- [x] Serveur MCP `ear-mcp` : pilotage de l'application ouverte par une
+  connexion locale
 - [ ] Motif : réglage « Humain » (petits écarts de temps et de vélocité,
   reproductibles)
 - [ ] Import d'un fichier MIDI en Motifs (une piste par motif), et de ses

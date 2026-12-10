@@ -134,8 +134,19 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   module « Oscilloscope » en montre la forme.
 - Application autonome : le module « Sortie » choisit la sortie audio, le
   module « Clavier » le clavier MIDI écouté (tous, par défaut). Le bouton
-  « ▶ Lecture » (ou Espace) lance séquenceurs et piano rolls au tempo réglé.
+  « ▶ Lecture » (ou Espace) lance séquenceurs et piano rolls au tempo réglé ;
+  en lecture, il s'allume à chaque temps (métronome), plus fort au premier
+  de la mesure. « ⟲ Boucle », à côté du tempo, rejoue en boucle les mesures
+  choisies (de la mesure 5 à la mesure 8, par exemple) : la lecture part du
+  début de la boucle, et la boucle est gardée avec le projet. Un clavier
+  MIDI branché en cours de route est trouvé tout seul ; le bouton « ↻ »
+  relance la recherche et reconnecte les claviers.
   Le patch est gardé d'un lancement à l'autre, avec le projet ouvert.
+- Le module « Clavier » note ce qui y est joué : « ● Enregistrer » (la prise
+  commence avec la lecture), « ■ Arrêter », puis « Copier » met le motif
+  joué, calé sur la double croche, dans le presse-papier, et « Créer un
+  Motif » ajoute un module « Motif » qui le rejoue, branché à la place du
+  clavier.
 - Le module « Enregistreur » écrit en WAV stéréo ce qui lui arrive :
   « ● Enregistrer » en direct, « Rendre hors ligne » pour la durée réglée.
   Les fichiers vont dans Musique/Ear, ou dans le dossier choisi.
@@ -214,6 +225,21 @@ cargo run --release -p ear-app
 
 La sortie audio et le clavier MIDI se choisissent dans les modules
 « Sortie » et « Clavier ».
+
+### Serveur MCP
+
+`ear-mcp` permet à un assistant (Claude, par exemple) de piloter
+l'application ouverte : lire et remplacer le patch (au format script),
+régler un module, écrire un Motif, lancer la lecture, régler le tempo et la
+boucle, et lire la documentation des modules. Il passe par une connexion
+locale qu'ouvre Ear (`ear.sock`, dans le dossier de données d'Ear, réservée
+à l'utilisateur) : Ear doit être lancé. Ses modifications s'annulent dans
+Ear.
+
+```sh
+cargo build --release -p ear-mcp
+claude mcp add ear -- "$PWD/target/release/ear-mcp"
+```
 
 ## Licence
 

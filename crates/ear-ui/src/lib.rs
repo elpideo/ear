@@ -24,6 +24,7 @@ use egui::{Key, KeyboardShortcut, Modifiers, Ui};
 use egui_snarl::ui::{PinPlacement, SnarlStyle};
 use egui_snarl::{NodeId as SnarlId, Snarl};
 
+pub use help::describe_modules;
 pub use history::History;
 pub use presets::{PresetError, PresetStore};
 pub use theme::{ACCENT, apply_theme};

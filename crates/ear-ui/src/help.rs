@@ -637,6 +637,72 @@ fn rules(ui: &mut Ui, rules: Rules) {
     }
 }
 
+/// Description en texte de chaque module qu'on peut ajouter (ou du seul
+/// module `only`, par son identifiant) : rôle, branchement, ports et
+/// réglages avec leurs limites, et les règles d'écriture des modules à
+/// programme. Pour un assistant qui pilote Ear.
+pub fn describe_modules(only: Option<&str>) -> String {
+    let mut out = String::new();
+    for kind in ModuleKind::ALL {
+        if only.is_some_and(|id| id != kind.id()) {
+            continue;
+        }
+        let help = module_help(kind);
+        out.push_str(&format!(
+            "## {} ({})\n{}\n{}\n",
+            kind.id(),
+            kind.label(),
+            help.summary,
+            help.wiring
+        ));
+        for (title, ports, input) in [
+            ("Entrées", kind.inputs(), true),
+            ("Sorties", kind.outputs(), false),
+        ] {
+            if ports.is_empty() {
+                continue;
+            }
+            out.push_str(&format!("{title} :\n"));
+            for port in ports {
+                let text = port_help(kind, port.id, input).unwrap_or("");
+                out.push_str(&format!("- {} ({}) : {text}\n", port.id, port.label));
+            }
+        }
+        if !kind.params().is_empty() {
+            out.push_str("Réglages :\n");
+            for param in kind.params() {
+                let text = param_help(kind, param.id).unwrap_or("");
+                let range = if param.choices.is_empty() {
+                    format!(
+                        "{} à {} {}, défaut {}",
+                        param.min, param.max, param.unit, param.default
+                    )
+                } else {
+                    let choices: Vec<String> = param
+                        .choices
+                        .iter()
+                        .enumerate()
+                        .map(|(i, c)| format!("{}={c}", param.min as usize + i))
+                        .collect();
+                    format!("{}, défaut {}", choices.join(", "), param.default)
+                };
+                out.push_str(&format!(
+                    "- {} ({}, {range}) : {text}\n",
+                    param.id, param.label
+                ));
+            }
+        }
+        for (theme, lines) in module_rules(kind) {
+            out.push_str(&format!("Écriture, {theme} :\n"));
+            for (example, text) in *lines {
+                out.push_str(&format!("- {example} : {text}\n"));
+            }
+        }
+        out.push('\n');
+    }
+    out
+}
+
 /// Contenu de la fenêtre d'aide d'un module.
 pub(crate) fn show_module_help(ui: &mut Ui, kind: ModuleKind) {
     let help = module_help(kind);

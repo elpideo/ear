@@ -1,0 +1,306 @@
+//! Serveur MCP d'Ear : il donne à un assistant (Claude, par exemple) des
+//! outils pour piloter l'application Ear ouverte — lire et modifier le
+//! patch, écrire des motifs, lancer la lecture, régler le tempo et la
+//! boucle.
+//!
+//! Il parle MCP (JSON-RPC, une ligne par message) sur son entrée et sa
+//! sortie standard, et relaie chaque appel d'outil à Ear par la connexion
+//! locale qu'ouvre l'application (`ear.sock`, dans le dossier des données
+//! d'Ear). Ear doit donc être lancé.
+//!
+//! Pour l'ajouter à Claude Code :
+//!
+//! ```text
+//! claude mcp add ear -- /chemin/vers/target/release/ear-mcp
+//! ```
+
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+/// Version du protocole MCP proposée quand le client n'en demande pas.
+const PROTOCOL_VERSION: &str = "2025-06-18";
+
+const INSTRUCTIONS: &str = "Ear est un environnement sonore modulaire : des modules \
+(oscillateurs, filtres, enveloppes, séquenceurs, « Motif »…) reliés par des câbles. Ces outils \
+pilotent l'application Ear ouverte. Commencez par ear_get_patch pour voir le patch (son script \
+et ses modules avec leurs identifiants), et ear_describe_modules pour les types de modules, \
+leurs ports, leurs réglages et la mini-notation du Motif. Les modifications s'annulent dans Ear \
+(Annuler). Une mesure a quatre temps ; un cycle de Motif dure une mesure.";
+
+fn main() {
+    let stdin = std::io::stdin();
+    let mut stdout = std::io::stdout();
+    for line in stdin.lock().lines() {
+        let Ok(line) = line else {
+            break;
+        };
+        if line.trim().is_empty() {
+            continue;
+        }
+        let reply = match serde_json::from_str::<Value>(&line) {
+            Ok(message) => handle(&message, &mut Ear),
+            Err(error) => Some(json!({
+                "jsonrpc": "2.0",
+                "id": null,
+                "error": { "code": -32700, "message": format!("JSON illisible : {error}") },
+            })),
+        };
+        if let Some(reply) = reply {
+            if writeln!(stdout, "{reply}").is_err() {
+                break;
+            }
+            let _ = stdout.flush();
+        }
+    }
+}
+
+/// Répond à un message JSON-RPC ; `None` pour une notification.
+fn handle(message: &Value, ear: &mut impl Link) -> Option<Value> {
+    let id = message.get("id")?.clone();
+    let params = message.get("params").cloned().unwrap_or(json!({}));
+    let result = match message["method"].as_str().unwrap_or_default() {
+        "initialize" => Ok(json!({
+            "protocolVersion": params["protocolVersion"].as_str().unwrap_or(PROTOCOL_VERSION),
+            "capabilities": { "tools": {} },
+            "serverInfo": { "name": "ear", "version": env!("CARGO_PKG_VERSION") },
+            "instructions": INSTRUCTIONS,
+        })),
+        "ping" => Ok(json!({})),
+        "tools/list" => Ok(json!({ "tools": tools() })),
+        "tools/call" => {
+            let name = params["name"].as_str().unwrap_or_default();
+            let args = params.get("arguments").cloned().unwrap_or(json!({}));
+            let (text, failed) = match tool_target(name) {
+                Some(tool) => match ear.call(tool, &args) {
+                    Ok(text) => (text, false),
+                    Err(error) => (error, true),
+                },
+                None => (format!("outil inconnu : {name}"), true),
+            };
+            Ok(json!({
+                "content": [{ "type": "text", "text": text }],
+                "isError": failed,
+            }))
+        }
+        method => Err(json!({ "code": -32601, "message": format!("méthode inconnue : {method}") })),
+    };
+    Some(match result {
+        Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+        Err(error) => json!({ "jsonrpc": "2.0", "id": id, "error": error }),
+    })
+}
+
+/// Nom de la demande faite à Ear pour l'outil MCP `name`.
+fn tool_target(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "ear_status" => "status",
+        "ear_get_patch" => "get_patch",
+        "ear_set_patch" => "set_patch",
+        "ear_set_param" => "set_param",
+        "ear_set_program" => "set_program",
+        "ear_transport" => "transport",
+        "ear_describe_modules" => "describe_modules",
+        _ => return None,
+    })
+}
+
+/// Outils proposés à l'assistant.
+fn tools() -> Value {
+    let node = json!({
+        "type": "integer",
+        "description": "Identifiant du module dans le patch principal (champ « id » de ear_get_patch).",
+    });
+    json!([
+        {
+            "name": "ear_status",
+            "description": "État d'Ear : projet, lecture en cours, tempo, position de lecture (en temps), boucle, sortie audio, claviers MIDI.",
+            "inputSchema": { "type": "object", "properties": {} },
+        },
+        {
+            "name": "ear_get_patch",
+            "description": "Patch affiché : son script (le format texte d'Ear, modifiable puis renvoyé par ear_set_patch) et la liste de ses modules (id, type, nom, réglages, programme).",
+            "inputSchema": { "type": "object", "properties": {} },
+        },
+        {
+            "name": "ear_set_patch",
+            "description": "Remplace tout le patch par celui que décrit un script (même format que ear_get_patch : `nom = type(réglage=valeur, program=\"…\", label=\"…\") @ x, y`, puis `a.sortie -> b.entrée`). La boucle de lecture est gardée. Annulable dans Ear.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "script": { "type": "string", "description": "Script complet du patch." } },
+                "required": ["script"],
+            },
+        },
+        {
+            "name": "ear_set_param",
+            "description": "Règle un réglage d'un module du patch principal (identifiants des réglages : ear_describe_modules). La valeur est ramenée dans ses limites ; la valeur retenue est renvoyée.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "node": node,
+                    "param": { "type": "string", "description": "Identifiant du réglage, par exemple « cutoff »." },
+                    "value": { "type": "number" },
+                },
+                "required": ["node", "param", "value"],
+            },
+        },
+        {
+            "name": "ear_set_program",
+            "description": "Remplace le texte d'un module à programme : « Motif » (mini-notation de Strudel, par exemple « <c3 e3> [g3 b3]:v0.6 »), « Tempo » ou « Courbe ». Un texte invalide est refusé avec l'erreur.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "node": node, "text": { "type": "string" } },
+                "required": ["node", "text"],
+            },
+        },
+        {
+            "name": "ear_transport",
+            "description": "Lance ou arrête la lecture, règle le tempo (bpm) et la boucle de lecture (en mesures, comptées à partir de 1, fin comprise). Seuls les champs donnés changent.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "playing": { "type": "boolean" },
+                    "tempo": { "type": "number", "description": "Battements par minute." },
+                    "loop": {
+                        "type": "object",
+                        "properties": {
+                            "enabled": { "type": "boolean" },
+                            "start_bar": { "type": "integer", "minimum": 1 },
+                            "end_bar": { "type": "integer", "minimum": 1 },
+                        },
+                    },
+                },
+            },
+        },
+        {
+            "name": "ear_describe_modules",
+            "description": "Documentation des types de modules : rôle, branchement, ports, réglages (limites, défaut) et règles d'écriture des modules à programme. Sans « kind », tous les types.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "kind": { "type": "string", "description": "Identifiant d'un type, par exemple « pattern »." } },
+            },
+        },
+    ])
+}
+
+/// Liaison avec Ear.
+trait Link {
+    fn call(&mut self, tool: &str, args: &Value) -> Result<String, String>;
+}
+
+/// Connexion à l'application Ear ouverte, rouverte à chaque appel.
+#[derive(Default)]
+struct Ear;
+
+/// Connexion locale qu'ouvre Ear : `ear.sock` dans le dossier des données
+/// d'Ear, ou, si ce chemin est trop long pour macOS (104 octets), dans le
+/// dossier temporaire de l'utilisateur. Même règle dans `ear-mcp`.
+fn socket_path() -> PathBuf {
+    let data = dirs::data_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("Ear")
+        .join("ear.sock");
+    if data.as_os_str().len() < 100 {
+        data
+    } else {
+        std::env::temp_dir().join("ear.sock")
+    }
+}
+
+impl Link for Ear {
+    fn call(&mut self, tool: &str, args: &Value) -> Result<String, String> {
+        let not_running =
+            |_| "Ear n'est pas ouvert : lancez l'application, puis réessayez.".to_owned();
+        let mut stream = UnixStream::connect(socket_path()).map_err(not_running)?;
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
+        let request = json!({ "tool": tool, "args": args });
+        writeln!(stream, "{request}").map_err(|e| format!("envoi impossible : {e}"))?;
+        let mut line = String::new();
+        BufReader::new(stream)
+            .read_line(&mut line)
+            .map_err(|e| format!("pas de réponse d'Ear : {e}"))?;
+        let reply: Value =
+            serde_json::from_str(&line).map_err(|e| format!("réponse illisible : {e}"))?;
+        if reply["ok"].as_bool() == Some(true) {
+            Ok(reply["text"].as_str().unwrap_or_default().to_owned())
+        } else {
+            Err(reply["error"]
+                .as_str()
+                .unwrap_or("erreur inconnue")
+                .to_owned())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Ear simulé : renvoie la demande reçue.
+    struct Echo;
+
+    impl Link for Echo {
+        fn call(&mut self, tool: &str, args: &Value) -> Result<String, String> {
+            match tool {
+                "set_program" => Err("motif refusé".to_owned()),
+                _ => Ok(format!("{tool} {args}")),
+            }
+        }
+    }
+
+    fn ask(message: Value) -> Option<Value> {
+        handle(&message, &mut Echo)
+    }
+
+    #[test]
+    fn the_server_introduces_itself_and_lists_its_tools() {
+        let reply = ask(json!({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": { "protocolVersion": "2024-11-05", "capabilities": {} },
+        }))
+        .unwrap();
+        assert_eq!(reply["id"], 1);
+        assert_eq!(reply["result"]["protocolVersion"], "2024-11-05");
+        assert_eq!(reply["result"]["serverInfo"]["name"], "ear");
+        // Une notification n'a pas de réponse.
+        assert_eq!(
+            ask(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })),
+            None
+        );
+        let reply = ask(json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).unwrap();
+        let tools = reply["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 7);
+        for tool in tools {
+            let name = tool["name"].as_str().unwrap();
+            assert!(tool_target(name).is_some(), "{name}");
+            assert_eq!(tool["inputSchema"]["type"], "object");
+        }
+    }
+
+    #[test]
+    fn a_tool_call_is_relayed_to_ear() {
+        let reply = ask(json!({
+            "jsonrpc": "2.0", "id": "a", "method": "tools/call",
+            "params": { "name": "ear_transport", "arguments": { "playing": true } },
+        }))
+        .unwrap();
+        assert_eq!(reply["result"]["isError"], false);
+        assert_eq!(
+            reply["result"]["content"][0]["text"],
+            r#"transport {"playing":true}"#
+        );
+        // Une erreur d'Ear est rendue comme résultat en erreur.
+        let reply = ask(json!({
+            "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+            "params": { "name": "ear_set_program", "arguments": {} },
+        }))
+        .unwrap();
+        assert_eq!(reply["result"]["isError"], true);
+        assert_eq!(reply["result"]["content"][0]["text"], "motif refusé");
+        let reply = ask(json!({ "jsonrpc": "2.0", "id": 4, "method": "inconnue" })).unwrap();
+        assert_eq!(reply["error"]["code"], -32601);
+    }
+}

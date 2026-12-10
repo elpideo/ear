@@ -1226,6 +1226,7 @@ dependencies = [
  "eframe",
  "midir",
  "parking_lot",
+ "serde_json",
 ]
 
 [[package]]
@@ -1246,6 +1247,14 @@ dependencies = [
  "ear-patch",
  "ear-ui",
  "hound",
+]
+
+[[package]]
+name = "ear-mcp"
+version = "0.1.0"
+dependencies = [
+ "dirs",
+ "serde_json",
 ]
 
 [[package]]

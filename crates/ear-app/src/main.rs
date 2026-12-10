@@ -4,6 +4,7 @@
 
 mod audio;
 mod midi;
+mod remote;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -59,6 +60,21 @@ fn data_dir() -> PathBuf {
     dirs::data_dir()
         .unwrap_or_else(std::env::temp_dir)
         .join("Ear")
+}
+
+/// Connexion locale qu'ouvre Ear : `ear.sock` dans le dossier des données
+/// d'Ear, ou, si ce chemin est trop long pour macOS (104 octets), dans le
+/// dossier temporaire de l'utilisateur. Même règle dans `ear-mcp`.
+fn socket_path() -> PathBuf {
+    let data = dirs::data_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("Ear")
+        .join("ear.sock");
+    if data.as_os_str().len() < 100 {
+        data
+    } else {
+        std::env::temp_dir().join("ear.sock")
+    }
 }
 
 /// Fichier où la session est gardée d'un lancement à l'autre.
@@ -141,6 +157,8 @@ struct EarApp {
     resync: bool,
     /// Boucle de lecture déjà donnée au moteur (`None` : rien d'envoyé).
     sent_loop: Option<Option<(f64, f64)>>,
+    /// Pilotage par le serveur MCP ; `None` si une autre instance l'a.
+    remote: Option<remote::Remote>,
     /// Le patch tel qu'enregistré dans la session, et quand il a changé.
     saved: Patch,
     changed_at: Option<Instant>,
@@ -181,6 +199,10 @@ impl EarApp {
             tempo: 120.0,
             resync: false,
             sent_loop: None,
+            remote: {
+                let _ = std::fs::create_dir_all(data_dir());
+                remote::listen(&socket_path())
+            },
             changed_at: None,
             recorders: Recorders::new(),
         }
@@ -282,6 +304,175 @@ impl EarApp {
             };
             self.noted_project = file;
         }
+    }
+
+    /// Répond aux demandes du serveur MCP.
+    fn serve_remote(&mut self) {
+        let requests: Vec<remote::Request> = match &self.remote {
+            Some(remote) => remote.pending().collect(),
+            None => return,
+        };
+        for request in requests {
+            let result = self.remote_call(&request.tool, &request.args);
+            request.answer(result);
+        }
+    }
+
+    /// Traite une demande du serveur MCP ; voir `ear-mcp` pour les outils.
+    fn remote_call(&mut self, tool: &str, args: &serde_json::Value) -> Result<String, String> {
+        use serde_json::json;
+        let node = |args: &serde_json::Value| {
+            args["node"]
+                .as_u64()
+                .map(ear_patch::NodeId)
+                .ok_or("« node » : l'identifiant d'un module du patch principal")
+        };
+        let mut changes = Vec::new();
+        let text = match tool {
+            "status" => {
+                let playback_loop = self.patch.playback_loop();
+                let status = json!({
+                    "project": self.editor.project_name(),
+                    "modified": self.editor.is_modified(&self.patch),
+                    "playing": self.playing,
+                    "tempo": self.tempo,
+                    "playhead_beats": self.handle.lock().meters().beats(),
+                    "loop": {
+                        "enabled": playback_loop.enabled,
+                        "start_bar": playback_loop.start,
+                        "end_bar": playback_loop.end,
+                    },
+                    "audio_output": self.output.as_ref().map(|o| o.name.clone()),
+                    "midi_keyboards": self.midi.connected(),
+                });
+                serde_json::to_string_pretty(&status).unwrap_or_default()
+            }
+            "get_patch" => {
+                let modules: Vec<serde_json::Value> = self
+                    .patch
+                    .nodes()
+                    .iter()
+                    .map(|n| {
+                        let params: serde_json::Map<String, serde_json::Value> = n
+                            .kind
+                            .params()
+                            .iter()
+                            .zip(n.param_values())
+                            .map(|(p, v)| (p.id.to_owned(), json!(v)))
+                            .collect();
+                        json!({
+                            "id": n.id.0,
+                            "kind": n.kind.id(),
+                            "name": n.label.clone().unwrap_or_else(|| n.kind.label().to_owned()),
+                            "params": params,
+                            "program": (n.kind.has_program()).then(|| n.program().to_owned()),
+                            "position": n.position,
+                        })
+                    })
+                    .collect();
+                let patch = json!({
+                    "script": ear_patch::to_script(&self.patch),
+                    "modules": modules,
+                });
+                serde_json::to_string_pretty(&patch).unwrap_or_default()
+            }
+            "set_patch" => {
+                let script = args["script"].as_str().ok_or("« script » manquant")?;
+                // La boucle n'est pas dans le script : elle reste.
+                let playback_loop = self.patch.playback_loop();
+                changes = self
+                    .editor
+                    .apply_script(script, &mut self.patch)
+                    .map_err(|e| format!("script refusé, {e}"))?;
+                self.patch.set_playback_loop(playback_loop);
+                format!(
+                    "Patch remplacé : {} modules, {} câbles (annulable dans Ear).",
+                    self.patch.nodes().len(),
+                    self.patch.cables().len()
+                )
+            }
+            "set_param" => {
+                let id = node(args)?;
+                let param = args["param"].as_str().ok_or("« param » manquant")?;
+                let value = args["value"].as_f64().ok_or("« value » : un nombre")? as f32;
+                let set = self
+                    .patch
+                    .set_param(id, param, value)
+                    .map_err(|e| e.to_string())?;
+                changes.push(ear_ui::Change::Structure);
+                format!("{param} = {set}")
+            }
+            "set_program" => {
+                let id = node(args)?;
+                let text = args["text"].as_str().ok_or("« text » manquant")?;
+                self.patch
+                    .set_program(id, text.to_owned())
+                    .map_err(|e| e.to_string())?;
+                changes.push(ear_ui::Change::Structure);
+                "Programme appliqué.".to_owned()
+            }
+            "transport" => {
+                if let Some(tempo) = args["tempo"].as_f64() {
+                    let (min, max) = TEMPO_RANGE;
+                    self.tempo = tempo.clamp(f64::from(min), f64::from(max));
+                    if let Some(id) = self.patch.tempo_module() {
+                        let _ = self.patch.set_param(id, "bpm", self.tempo as f32);
+                        changes.push(ear_ui::Change::Structure);
+                    }
+                }
+                if let Some(playing) = args["playing"].as_bool() {
+                    self.playing = playing;
+                }
+                if let Some(wanted) = args.get("loop").filter(|l| l.is_object()) {
+                    let mut region = self.patch.playback_loop();
+                    if let Some(enabled) = wanted["enabled"].as_bool() {
+                        region.enabled = enabled;
+                    }
+                    if let Some(start) = wanted["start_bar"].as_u64() {
+                        region.start = start.min(u64::from(PlaybackLoop::MAX_BAR)) as u32;
+                    }
+                    if let Some(end) = wanted["end_bar"].as_u64() {
+                        region.end = end.min(u64::from(PlaybackLoop::MAX_BAR)) as u32;
+                    }
+                    self.patch.set_playback_loop(region);
+                }
+                // La boucle d'abord : une lecture lancée en même temps part
+                // de son début.
+                let region = self.patch.playback_loop().beats();
+                if self.handle.lock().set_loop(region).is_ok() {
+                    self.sent_loop = Some(region);
+                }
+                let _ = self.handle.lock().set_playback(self.playing, self.tempo);
+                let playback_loop = self.patch.playback_loop();
+                format!(
+                    "{} à {} bpm ; boucle {} (mesures {} à {}).",
+                    if self.playing { "Lecture" } else { "Arrêt" },
+                    self.tempo,
+                    if playback_loop.enabled {
+                        "active"
+                    } else {
+                        "inactive"
+                    },
+                    playback_loop.start,
+                    playback_loop.end
+                )
+            }
+            "describe_modules" => {
+                let text = ear_ui::describe_modules(args["kind"].as_str());
+                if text.is_empty() {
+                    return Err("type de module inconnu".to_owned());
+                }
+                text
+            }
+            other => return Err(format!("outil inconnu : {other}")),
+        };
+        forward_changes(
+            &mut self.handle.lock(),
+            &self.patch,
+            &changes,
+            &mut self.resync,
+        );
+        Ok(text)
     }
 
     /// Boucle de lecture : l'activer, et ses mesures de départ et de fin.
@@ -448,6 +639,7 @@ impl EarApp {
 impl eframe::App for EarApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.update_devices();
+        self.serve_remote();
         egui::TopBottomPanel::top("ear-transport").show(ctx, |ui| self.transport(ui));
         read_meters(&self.handle.lock(), &self.patch, &mut self.editor);
         self.editor.set_recorders(self.recorders.status());

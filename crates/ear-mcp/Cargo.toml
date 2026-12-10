@@ -1,0 +1,20 @@
+[package]
+name = "ear-mcp"
+description = "Serveur MCP d'Ear : permet à un assistant de piloter l'application ouverte"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "ear-mcp"
+path = "src/main.rs"
+
+[dependencies]
+dirs = "6"
+serde_json.workspace = true
+
+[lints]
+workspace = true
