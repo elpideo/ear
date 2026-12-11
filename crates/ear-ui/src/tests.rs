@@ -1441,3 +1441,32 @@ fn a_keyboard_take_becomes_a_pattern_wired_in_its_place() {
         .collect();
     assert_eq!(from, [(pattern.id, "pitch"), (pattern.id, "gate")]);
 }
+
+#[test]
+fn a_second_note_source_on_a_pitch_input_is_flagged() {
+    let mut patch = Patch::new();
+    let keys = patch.add_node(ModuleKind::Keyboard, [0.0, 0.0]);
+    let pattern = patch.add_node(ModuleKind::Pattern, [0.0, 300.0]);
+    let osc = patch.add_node(ModuleKind::Oscillator, [400.0, 0.0]);
+    patch
+        .connect(PortRef::new(keys, "pitch"), PortRef::new(osc, "pitch"))
+        .unwrap();
+    let mut editor = editor(&patch);
+    act(&mut editor, &mut patch, |viewer, snarl| {
+        let from = snarl.out_pin(OutPinId {
+            node: snarl.node_ids().find(|(_, n)| **n == pattern).unwrap().0,
+            output: 0,
+        });
+        let to = snarl.in_pin(InPinId {
+            node: snarl.node_ids().find(|(_, n)| **n == osc).unwrap().0,
+            input: 0,
+        });
+        viewer.connect(&from, &to, snarl);
+    });
+    assert_eq!(patch.cables().len(), 2);
+    let status = editor.status.clone().unwrap_or_default();
+    assert!(status.contains("s'additionnent"), "{status}");
+    // La prise se dessine, entourée, sans erreur.
+    let ctx = egui::Context::default();
+    frame(&ctx, &mut editor, &mut patch);
+}

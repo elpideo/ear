@@ -158,6 +158,9 @@ pub(crate) struct Jack {
     /// Direction dans laquelle les câbles quittent la broche, si ce n'est
     /// pas le côté du module : vers le bas pour une prise du bord bas.
     direction: Option<Vec2>,
+    /// Plusieurs sources de notes arrivent ici : un anneau d'alerte de
+    /// cette couleur entoure la broche.
+    warning: Option<Color32>,
     /// Le dessin note ici où se trouve la broche, pour sa bulle d'aide.
     place: Option<Place>,
 }
@@ -171,6 +174,7 @@ impl Jack {
             speaker: None,
             tee: None,
             direction: None,
+            warning: None,
             place: None,
         }
     }
@@ -264,6 +268,14 @@ impl SnarlPin for Jack {
         let color = self.info.fill.unwrap_or(AUDIO_COLOR);
         if let (Some(toward), false) = (self.tee, self.hidden) {
             draw_tee(painter, rect, toward, color, scale);
+        }
+        if let (Some(warning), false) = (self.warning, self.hidden) {
+            let radius = rect.width() * 0.5 + 3.0 * scale;
+            painter.circle_stroke(
+                rect.center(),
+                radius,
+                egui::Stroke::new(2.0 * scale, warning),
+            );
         }
         if let Some((muted, place)) = &self.speaker {
             // La couleur du câble, sans dessiner le cercle.
@@ -569,6 +581,27 @@ impl Viewer<'_> {
         (tip, exposed.is_some())
     }
 
+    /// Avertissement d'une entrée où arrivent les hauteurs de plusieurs
+    /// sources de notes : elles s'additionnent.
+    fn pitch_warning(&self, id: NodeId, port: &str) -> Option<String> {
+        let sources = self.patch.pitch_sources(&PortRef::new(id, port));
+        if sources.len() < 2 {
+            return None;
+        }
+        let names: Vec<String> = sources
+            .iter()
+            .filter_map(|source| self.patch.node(*source))
+            .map(|node| format!("« {} »", node.title()))
+            .collect();
+        Some(format!(
+            "⚠ Les hauteurs de {} s'additionnent : chaque note de l'un transpose \
+             l'autre, et même relâchée, la dernière note garde son décalage. Pour les jouer \
+             séparément, donnez à chacun son oscillateur et son enveloppe, réunis par un \
+             mélangeur.",
+            names.join(" et ")
+        ))
+    }
+
     /// Pose la bulle d'aide et le T d'une prise (voir [`Viewer::pin_text`]).
     #[allow(clippy::too_many_arguments)]
     fn decorate(
@@ -581,9 +614,16 @@ impl Viewer<'_> {
         toward: Vec2,
         ui: &Ui,
     ) {
-        let (tip, exposed) = self.pin_text(id, input, port);
+        let (mut tip, exposed) = self.pin_text(id, input, port);
         if exposed {
             jack.tee = Some(toward);
+        }
+        if input && let Some(warning) = self.pitch_warning(id, &port.id) {
+            jack.warning = Some(ui.visuals().warn_fg_color);
+            tip = Some(match tip {
+                Some(tip) => format!("{tip}\n\n{warning}"),
+                None => format!("{}\n\n{warning}", port.label),
+            });
         }
         jack.place = self.pin_tip((id, input, index), tip, ui);
     }
@@ -1859,6 +1899,15 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
                 snarl.connect(from.id, to.id);
                 self.changes.push(Change::Structure);
                 *self.status = None;
+                if let Some(to) = self.input_ref(snarl, to.id)
+                    && self.pitch_warning(to.node, &to.port).is_some()
+                {
+                    *self.status = Some(
+                        "Attention : deux sources de notes sur une même entrée « Hauteur » \
+                         s'additionnent (survolez la prise entourée pour en savoir plus)."
+                            .into(),
+                    );
+                }
             }
             Err(error) => *self.status = Some(format!("Connexion refusée : {error}.")),
         }

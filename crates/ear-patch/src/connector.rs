@@ -146,6 +146,38 @@ impl Node {
 }
 
 impl Patch {
+    /// La sortie `from` donne la hauteur des notes d'une source de notes
+    /// (clavier, séquenceur, piano roll, motif), directement ou par un
+    /// connecteur de groupe.
+    pub fn plays_pitch(&self, from: &PortRef) -> bool {
+        let Some(node) = self.node(from.node) else {
+            return false;
+        };
+        match node.kind {
+            ModuleKind::Keyboard
+            | ModuleKind::Sequencer
+            | ModuleKind::PianoRoll
+            | ModuleKind::Pattern => from.port == "pitch",
+            ModuleKind::SubPatch => node.inner().is_some_and(|inner| {
+                inner
+                    .connectors
+                    .iter()
+                    .any(|c| !c.input && c.id == from.port && inner.plays_pitch(&c.port))
+            }),
+            _ => false,
+        }
+    }
+
+    /// Modules dont la hauteur des notes arrive sur l'entrée `to`. À partir
+    /// de deux, leurs hauteurs s'additionnent : l'un transpose l'autre.
+    pub fn pitch_sources(&self, to: &PortRef) -> Vec<NodeId> {
+        self.cables
+            .iter()
+            .filter(|c| &c.to == to && self.plays_pitch(&c.from))
+            .map(|c| c.from.node)
+            .collect()
+    }
+
     /// Prises montrées sur le groupe qui contient ce patch.
     pub fn connectors(&self) -> &[Connector] {
         &self.connectors

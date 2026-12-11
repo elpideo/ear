@@ -487,7 +487,9 @@ pub(crate) fn port_help(kind: ModuleKind, port: &str, input: bool) -> Option<&'s
         }
         (_, "in" | "in1" | "in2" | "in3" | "in4", true) => "Son à traiter.",
         (_, "pitch", true) => {
-            "Hauteur : la sortie « Hauteur » d'un clavier, d'un séquenceur ou d'un piano roll."
+            "Hauteur : la sortie « Hauteur » d'un clavier, d'un séquenceur, d'un piano roll \
+             ou d'un motif. Deux sources de notes sur la même entrée s'additionnent (l'une \
+             transpose l'autre) : la prise est alors entourée d'orange."
         }
         (_, "out", false) => "Signal produit par le module (canal gauche s'il est stéréo).",
         (_, "right", false) => {
@@ -644,7 +646,8 @@ pub(crate) fn color_legend(ui: &mut Ui) {
     );
     ui.label(
         "Un câble s'éclaire avec le niveau du signal qu'il porte. Plusieurs câbles sur une \
-         même entrée s'additionnent.",
+         même entrée s'additionnent ; une entrée « Hauteur » qui reçoit plusieurs sources \
+         de notes est entourée d'orange.",
     );
 }
 

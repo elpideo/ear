@@ -819,3 +819,32 @@ fn the_playback_loop_is_saved_with_the_patch() {
     });
     assert_eq!(patch.playback_loop().beats(), Some((0.0, 4.0)));
 }
+
+#[test]
+fn two_note_sources_on_one_pitch_input_are_spotted() {
+    let mut patch = Patch::new();
+    let keys = patch.add_node(ModuleKind::Keyboard, [0.0, 0.0]);
+    let pattern = patch.add_node(ModuleKind::Pattern, [0.0, 200.0]);
+    let lfo = patch.add_node(ModuleKind::Lfo, [0.0, 400.0]);
+    let osc = patch.add_node(ModuleKind::Oscillator, [300.0, 0.0]);
+    let pitch = PortRef::new(osc, "pitch");
+    patch
+        .connect(PortRef::new(keys, "pitch"), pitch.clone())
+        .unwrap();
+    patch
+        .connect(PortRef::new(lfo, "out"), pitch.clone())
+        .unwrap();
+    // Un LFO sur la hauteur, c'est un vibrato : pas une source de notes.
+    assert_eq!(patch.pitch_sources(&pitch), [keys]);
+    patch
+        .connect(PortRef::new(pattern, "pitch"), pitch.clone())
+        .unwrap();
+    assert_eq!(patch.pitch_sources(&pitch), [keys, pattern]);
+    assert!(!patch.plays_pitch(&PortRef::new(keys, "gate")));
+
+    // Un motif dans un groupe, montré par un connecteur, en est une aussi.
+    let group = patch.group(&[pattern]).unwrap();
+    let out = patch.node(group).unwrap().output(0).unwrap().id;
+    assert!(patch.plays_pitch(&PortRef::new(group, &out)));
+    assert_eq!(patch.pitch_sources(&pitch).len(), 2);
+}
