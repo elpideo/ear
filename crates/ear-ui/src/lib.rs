@@ -83,8 +83,11 @@ pub struct PatchEditor {
     held_notes: u128,
     /// Position de lecture du patch, en temps ; `None` à l'arrêt.
     playhead: Option<f64>,
-    /// Prise au clavier en cours, et le niveau de son module « Clavier ».
+    /// Prise en cours, et le niveau de son module (« Clavier » ou
+    /// « Transcripteur »).
     take: Option<(Vec<NodeId>, capture::Take)>,
+    /// Note qu'entend chaque transcripteur : son niveau, son module.
+    heard: HashMap<(Vec<NodeId>, NodeId), u8>,
     /// Dernière prise de chaque module « Clavier » : son niveau, son module
     /// et le texte du motif joué.
     takes: Vec<(Vec<NodeId>, NodeId, String)>,
@@ -133,6 +136,8 @@ struct Project {
 pub struct Devices {
     /// Sorties audio, proposées dans le module « Sortie ».
     pub audio_outputs: Vec<String>,
+    /// Entrées audio, proposées dans le module « Micro ».
+    pub audio_inputs: Vec<String>,
     /// Entrées MIDI, proposées dans le module « Clavier ».
     pub midi_inputs: Vec<String>,
 }
@@ -247,6 +252,7 @@ impl PatchEditor {
             held_notes: 0,
             playhead: None,
             take: None,
+            heard: HashMap::new(),
             takes: Vec::new(),
             program_reading: None,
             pattern_positions: HashMap::new(),
@@ -276,14 +282,20 @@ impl PatchEditor {
         self.held_notes = notes;
     }
 
+    /// Donne la note qu'entend chaque transcripteur, désigné par son niveau
+    /// et son identifiant (absent s'il n'entend rien).
+    pub fn set_heard(&mut self, heard: HashMap<(Vec<NodeId>, NodeId), u8>) {
+        self.heard = heard;
+    }
+
     /// Donne la position de lecture du patch, en temps (`None` à l'arrêt) :
     /// la prise au clavier s'y cale.
     pub fn set_playhead(&mut self, beats: Option<f64>) {
         self.playhead = beats;
     }
 
-    /// Lance une prise au clavier depuis le module « Clavier » `node` du
-    /// niveau affiché ; elle commence avec la lecture.
+    /// Lance une prise depuis le module « Clavier » ou « Transcripteur »
+    /// `node` du niveau affiché ; elle commence avec la lecture.
     pub fn start_take(&mut self, node: NodeId) {
         self.take = Some((self.path.clone(), capture::Take::new(node)));
     }
@@ -311,9 +323,9 @@ impl PatchEditor {
             .map(|(.., text)| text.as_str())
     }
 
-    /// Ajoute un module « Motif » qui joue la dernière prise du clavier
-    /// `keyboard` du niveau affiché, sous lui. Il reprend les câbles du
-    /// clavier : deux sources de hauteur sur une même entrée
+    /// Ajoute un module « Motif » qui joue la dernière prise du clavier (ou
+    /// du transcripteur) `keyboard` du niveau affiché, sous lui. Il reprend
+    /// ses câbles : deux sources de hauteur sur une même entrée
     /// s'additionneraient.
     pub fn pattern_from_take(&mut self, keyboard: NodeId, patch: &mut Patch) -> Vec<Change> {
         let Some(text) = self.take_text(keyboard).map(str::to_owned) else {
@@ -335,7 +347,8 @@ impl PatchEditor {
             .cables()
             .iter()
             .filter(|c| {
-                c.from.node == keyboard && ["pitch", "gate"].contains(&c.from.port.as_str())
+                c.from.node == keyboard
+                    && ["pitch", "gate", "velocity"].contains(&c.from.port.as_str())
             })
             .cloned()
             .collect();
@@ -345,7 +358,9 @@ impl PatchEditor {
         }
         self.rebuild(patch);
         self.status = Some(
-            "Motif créé sous le clavier ; il a repris ses câbles (Annuler pour revenir).".into(),
+            "Motif créé sous le module enregistré ; il a repris ses câbles (Annuler pour \
+             revenir)."
+                .into(),
         );
         vec![Change::Structure]
     }
@@ -1175,10 +1190,28 @@ impl PatchEditor {
         let mut group_action = None;
         let mut pick_folder = None;
         let mut key_action = None;
-        if let Some((_, take)) = &mut self.take {
+        if let Some((path, take)) = &mut self.take {
             let playback_loop = patch.playback_loop().beats();
-            take.update(self.held_notes, self.playhead, playback_loop);
+            // Un transcripteur joue la note qu'il entend ; un clavier, les
+            // touches tenues.
+            let listens = patch
+                .subpatch(path)
+                .and_then(|level| level.node(take.node))
+                .is_some_and(|node| node.kind == ModuleKind::Transcriber);
+            let held = if listens {
+                let heard = self.heard.get(&(path.clone(), take.node));
+                heard.map_or(0, |&note| 1u128 << (note & 127))
+            } else {
+                self.held_notes
+            };
+            take.update(held, self.playhead, playback_loop);
         }
+        let heard: HashMap<NodeId, u8> = self
+            .heard
+            .iter()
+            .filter(|((path, _), _)| *path == self.path)
+            .map(|((_, node), &note)| (*node, note))
+            .collect();
         let take = self
             .take
             .as_ref()
@@ -1223,6 +1256,7 @@ impl PatchEditor {
                 pin_menu: &mut self.pin_menu,
                 take,
                 takes: &takes,
+                heard: &heard,
                 key_action: &mut key_action,
             };
             let style = SnarlStyle {

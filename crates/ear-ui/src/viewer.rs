@@ -441,6 +441,8 @@ pub(crate) struct Viewer<'a> {
     pub take: Option<(NodeId, bool)>,
     /// Dernière prise de chaque module « Clavier » : le texte du motif.
     pub takes: &'a [(NodeId, String)],
+    /// Note qu'entend chaque transcripteur.
+    pub heard: &'a HashMap<NodeId, u8>,
     /// Geste sur une prise, à faire une fois le dessin terminé.
     pub key_action: &'a mut Option<KeyAction>,
     /// Place des prises de réglage.
@@ -805,8 +807,24 @@ impl Viewer<'_> {
         }
     }
 
-    /// Prise au clavier : l'enregistrer, l'arrêter, puis la copier ou en
-    /// faire un motif.
+    /// Note qu'entend un transcripteur, en grand, nommée comme dans le Motif.
+    fn show_heard(&mut self, id: NodeId, ui: &mut Ui, scale: f32) {
+        let size = 22.0 * scale;
+        ui.horizontal(|ui| {
+            ui.small("Entend");
+            match self.heard.get(&id) {
+                Some(&note) => ui.label(
+                    egui::RichText::new(format!("♪ {}", ear_patch::note_name(note)))
+                        .size(size)
+                        .strong(),
+                ),
+                None => ui.label(egui::RichText::new("—").size(size).weak()),
+            };
+        });
+    }
+
+    /// Prise au clavier (ou au transcripteur) : l'enregistrer, l'arrêter,
+    /// puis la copier ou en faire un motif.
     fn show_take(&mut self, id: NodeId, ui: &mut Ui) {
         ui.horizontal(|ui| {
             match self.take {
@@ -827,19 +845,21 @@ impl Viewer<'_> {
                 }
                 Some(_) => {
                     ui.add_enabled(false, egui::Button::new("● Enregistrer"))
-                        .on_disabled_hover_text(
-                            "Une prise est déjà en cours sur un autre clavier.",
-                        );
+                        .on_disabled_hover_text("Une prise est déjà en cours sur un autre module.");
                 }
                 None => {
-                    if ui
-                        .button("● Enregistrer")
-                        .on_hover_text(
-                            "Noter ce qui est joué au clavier (MIDI ou à l'écran) pendant la \
-                             lecture, calé sur la double croche, pour le rejouer avec un Motif.",
-                        )
-                        .clicked()
-                    {
+                    let listens = self
+                        .patch
+                        .node(id)
+                        .is_some_and(|n| n.kind == ModuleKind::Transcriber);
+                    let hint = if listens {
+                        "Noter les notes entendues pendant la lecture, calées sur la double \
+                         croche, pour les rejouer avec un Motif."
+                    } else {
+                        "Noter ce qui est joué au clavier (MIDI ou à l'écran) pendant la \
+                         lecture, calé sur la double croche, pour le rejouer avec un Motif."
+                    };
+                    if ui.button("● Enregistrer").on_hover_text(hint).clicked() {
                         *self.key_action = Some(KeyAction::Record(id));
                     }
                 }
@@ -858,7 +878,7 @@ impl Viewer<'_> {
                     .button("Créer un Motif")
                     .on_hover_text(
                         "Ajouter un module « Motif » qui rejoue la prise, branché à la place \
-                         du clavier",
+                         de ce module",
                     )
                     .clicked()
                 {
@@ -955,6 +975,7 @@ impl Viewer<'_> {
         };
         let (label, none, names) = match kind {
             ModuleKind::Output => ("Sortie audio", "Celle du système", &devices.audio_outputs),
+            ModuleKind::Microphone => ("Entrée audio", "Celle du système", &devices.audio_inputs),
             ModuleKind::Keyboard => ("Entrée MIDI", "Tous les claviers", &devices.midi_inputs),
             _ => return,
         };
@@ -1714,8 +1735,14 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
                     self.show_keys(id, ui, scale);
                     self.show_take(id, ui);
                 }
-                ModuleKind::Output => self.show_device(id, kind, ui, scale),
+                ModuleKind::Output | ModuleKind::Microphone => {
+                    self.show_device(id, kind, ui, scale);
+                }
                 ModuleKind::Recorder => self.show_recorder(id, ui, scale),
+                ModuleKind::Transcriber => {
+                    self.show_heard(id, ui, scale);
+                    self.show_take(id, ui);
+                }
                 ModuleKind::Sampler => self.show_sample(id, ui, scale),
                 ModuleKind::PianoRoll => self.show_roll(id, ui, scale),
                 ModuleKind::SubPatch => self.show_subpatch(id, ui, scale),

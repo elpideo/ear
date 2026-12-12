@@ -53,6 +53,7 @@ fn act(
     let mut changes = Vec::new();
     let mut removal = None;
     let macros = Vec::new();
+    let heard = HashMap::new();
     let mut viewer = Viewer {
         patch,
         changes: &mut changes,
@@ -83,6 +84,7 @@ fn act(
         pin_menu: &mut editor.pin_menu,
         take: None,
         takes: &[],
+        heard: &heard,
         key_action: &mut None,
     };
     gesture(&mut viewer, &mut editor.snarl);
@@ -786,6 +788,7 @@ fn devices_are_chosen_in_the_output_and_keyboard_modules() {
     frame(&ctx, &mut editor, &mut patch);
     editor.set_devices(Devices {
         audio_outputs: vec!["Haut-parleurs".into()],
+        audio_inputs: vec!["Micro intégré".into()],
         midi_inputs: vec!["LPK25".into()],
     });
     frame(&ctx, &mut editor, &mut patch);
@@ -1469,4 +1472,57 @@ fn a_second_note_source_on_a_pitch_input_is_flagged() {
     // La prise se dessine, entourée, sans erreur.
     let ctx = egui::Context::default();
     frame(&ctx, &mut editor, &mut patch);
+}
+
+#[test]
+fn what_the_transcriber_hears_becomes_a_pattern_wired_in_its_place() {
+    let mut patch = Patch::new();
+    let mic = patch.add_node(ModuleKind::Microphone, [0.0, 0.0]);
+    let ear = patch.add_node(ModuleKind::Transcriber, [0.0, 200.0]);
+    let osc = patch.add_node(ModuleKind::Oscillator, [300.0, 0.0]);
+    let env = patch.add_node(ModuleKind::Envelope, [300.0, 300.0]);
+    patch
+        .connect(PortRef::new(mic, "out"), PortRef::new(ear, "in"))
+        .unwrap();
+    patch
+        .connect(PortRef::new(ear, "pitch"), PortRef::new(osc, "pitch"))
+        .unwrap();
+    patch
+        .connect(PortRef::new(ear, "velocity"), PortRef::new(env, "velocity"))
+        .unwrap();
+    let mut editor = editor(&patch);
+    editor.start_take(ear);
+    let ctx = egui::Context::default();
+    // Les touches tenues ne comptent pas : seul compte ce qu'il entend, un
+    // la du temps 1 au temps 2, puis un mi du temps 2 au temps 3.
+    let heard = |note: Option<u8>| {
+        note.map(|n| ((Vec::new(), ear), n))
+            .into_iter()
+            .collect::<HashMap<_, _>>()
+    };
+    for (beats, note) in [(0.0, None), (1.0, Some(57)), (2.0, Some(64)), (3.0, None)] {
+        editor.set_playhead(Some(beats));
+        editor.set_held_notes(1 << 60);
+        editor.set_heard(heard(note));
+        frame(&ctx, &mut editor, &mut patch);
+    }
+    editor.stop_take();
+    assert_eq!(editor.take_text(ear), Some("[~ a3 e4 ~]"));
+    editor.pattern_from_take(ear, &mut patch);
+    let pattern = patch
+        .nodes()
+        .iter()
+        .find(|n| n.kind == ModuleKind::Pattern)
+        .unwrap()
+        .id;
+    // Le motif a repris la hauteur et la vélocité ; le micro reste branché.
+    let from: Vec<(NodeId, &str)> = patch
+        .cables()
+        .iter()
+        .map(|c| (c.from.node, c.from.port.as_str()))
+        .collect();
+    assert!(from.contains(&(pattern, "pitch")));
+    assert!(from.contains(&(pattern, "velocity")));
+    assert!(from.contains(&(mic, "out")));
+    assert!(!from.iter().any(|&(node, _)| node == ear));
 }

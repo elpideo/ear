@@ -8,7 +8,9 @@ use ear_patch::{
 use crate::dsp::{Context, MAX_BLOCK, MAX_INPUTS, MAX_OUTPUTS, Processor, Tempo, Voice};
 use crate::engine::Transport;
 use crate::flatten::{FlatId, FlatNode, flat_id_at, flatten};
-use crate::meters::{METER_SLOTS, MeterBank, PATTERN_SLOTS, RECORD_SLOTS, SCOPE_SLOTS};
+use crate::meters::{
+    HEARD_SLOTS, METER_SLOTS, MeterBank, PATTERN_SLOTS, RECORD_SLOTS, SCOPE_SLOTS,
+};
 use crate::samples::SampleCache;
 
 /// Sortie d'un nœud, vue depuis une entrée qu'elle alimente.
@@ -81,6 +83,8 @@ struct GraphNode {
     gate: Option<usize>,
     /// Sorties coupées : leur tampon reste muet.
     muted: [bool; MAX_OUTPUTS],
+    /// Micro : sa première entrée reçoit le son de l'entrée audio.
+    listens: bool,
 }
 
 /// Graphe prêt à être exécuté par le thread audio : nœuds en ordre
@@ -129,16 +133,24 @@ const SILENCE: f32 = 1e-5;
 fn note_source(kind: ModuleKind) -> bool {
     matches!(
         kind,
-        ModuleKind::Keyboard | ModuleKind::Sequencer | ModuleKind::PianoRoll | ModuleKind::Pattern
+        ModuleKind::Keyboard
+            | ModuleKind::Sequencer
+            | ModuleKind::PianoRoll
+            | ModuleKind::Pattern
+            | ModuleKind::Transcriber
     )
 }
 
 /// Modules qui comptent même sans câble en sortie : on les entend, on les
-/// voit, ou ils règlent le tempo.
+/// voit, ils règlent le tempo, ou ils montrent ce qu'ils entendent.
 fn sink(kind: ModuleKind) -> bool {
     matches!(
         kind,
-        ModuleKind::Output | ModuleKind::Recorder | ModuleKind::Scope | ModuleKind::Tempo
+        ModuleKind::Output
+            | ModuleKind::Recorder
+            | ModuleKind::Scope
+            | ModuleKind::Tempo
+            | ModuleKind::Transcriber
     )
 }
 
@@ -189,6 +201,8 @@ fn per_voice(kind: ModuleKind) -> bool {
             | ModuleKind::Compressor
             | ModuleKind::Scope
             | ModuleKind::Recorder
+            | ModuleKind::Microphone
+            | ModuleKind::Transcriber
     )
 }
 
@@ -261,6 +275,7 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
     let mut scope_total = 0;
     let mut record_total = 0;
     let mut pattern_total = 0;
+    let mut heard_total = 0;
     let roles = roles(&flat);
     for (flat_node, &(alive, chain, exit)) in flat.iter().zip(&roles) {
         let node = flat_node.node;
@@ -326,6 +341,10 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
                 pattern_total += 1;
                 (pattern_total <= PATTERN_SLOTS).then_some(pattern_total - 1)
             }
+            ModuleKind::Transcriber => {
+                heard_total += 1;
+                (heard_total <= HEARD_SLOTS).then_some(heard_total - 1)
+            }
             _ => scope,
         };
         let segments = node.segments();
@@ -371,6 +390,7 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
                     .get(output)
                     .is_some_and(|port| node.is_muted(port.id))
             }),
+            listens: node.kind == ModuleKind::Microphone,
         });
         buffer_total += buffer_count * node_voices;
         meter_total += node.kind.outputs().len();
@@ -548,13 +568,16 @@ impl CompiledGraph {
 
     /// Calcule au plus [`MAX_BLOCK`] échantillons : la somme des modules de
     /// sortie est écrite dans `left` et `right`, de même longueur. `voices`
-    /// contient [`ear_patch::MAX_VOICES`] voix.
+    /// contient [`ear_patch::MAX_VOICES`] voix. `input` est le son de
+    /// l'entrée audio (micro), de la même longueur.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn process_block(
         &mut self,
         sample_rate: f32,
         voices: &[Voice],
         transport: &Transport,
         meters: Option<&MeterBank>,
+        input: &[f32],
         left: &mut [f32],
         right: &mut [f32],
     ) {
@@ -601,6 +624,10 @@ impl CompiledGraph {
                             }
                         }
                     }
+                }
+                if node.listens {
+                    inputs[0][..len].copy_from_slice(&input[..len]);
+                    connected[0] = true;
                 }
                 for modulation in &node.modulations {
                     let mut sum = 0.0;

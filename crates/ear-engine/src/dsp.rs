@@ -14,6 +14,7 @@ use ear_patch::{
 
 use crate::effects::{Delay, Distortion, Math, Mixer, Module, Noise, Reverb, SampleData, Sampler};
 use crate::engine::Transport;
+use crate::listen::Transcriber;
 use crate::meters::MeterBank;
 use crate::modules::{Chorus, Compressor, Phaser, Wavetable};
 use crate::timeline::Timeline;
@@ -26,7 +27,7 @@ pub(crate) const MAX_INPUTS: usize = 4;
 pub(crate) const MAX_OUTPUTS: usize = 4;
 /// Note MIDI de référence : hauteur d'un oscillateur dont l'entrée de
 /// hauteur vaut zéro (do central).
-const REFERENCE_NOTE: f32 = 60.0;
+pub(crate) const REFERENCE_NOTE: f32 = 60.0;
 
 /// Une voix, pilotée par les notes (clavier MIDI ou clavier à l'écran). Les
 /// voix n'entrent dans le graphe que par les modules « Clavier ».
@@ -747,6 +748,10 @@ pub(crate) enum Processor {
     Pattern(PianoRoll),
     Scope(Scope),
     Recorder(Recorder),
+    /// Micro : gain lissé, appliqué au son de l'entrée audio.
+    Microphone(Smoothed),
+    /// En boîte : il garde de quoi analyser le son.
+    Transcriber(Box<Transcriber>),
     Oscillator(Oscillator),
     Filter(Filter),
     Envelope(Envelope),
@@ -877,6 +882,8 @@ impl Processor {
                 counter: 0,
             }),
             ModuleKind::Recorder => Processor::Recorder(Recorder { slot: scope }),
+            ModuleKind::Microphone => Processor::Microphone(Smoothed::new(1.0)),
+            ModuleKind::Transcriber => Processor::Transcriber(Box::new(Transcriber::new(scope))),
             // Les sous-patchs et leurs frontières disparaissent à la mise à
             // plat : ces modules ne sont jamais exécutés. Un mixeur sans
             // entrée, donc muet, tient leur place.
@@ -995,6 +1002,9 @@ impl Processor {
             (Processor::Vca(gain), 0) => gain.set(value),
             (Processor::Output(volume), 0) => volume.set(value),
             (Processor::Pan(position), 0) => position.set(value),
+            (Processor::Microphone(gain), 0) => gain.set(value),
+            (Processor::Transcriber(t), 0) => t.threshold = value,
+            (Processor::Transcriber(t), 1) => t.hold = value.max(0.0),
             _ => {}
         }
     }
@@ -1019,7 +1029,10 @@ impl Processor {
             | Processor::Recorder(_)
             | Processor::Envelope(_) => {}
             Processor::Lfo(l) => f(&mut l.depth),
-            Processor::Vca(s) | Processor::Output(s) | Processor::Pan(s) => f(s),
+            Processor::Vca(s)
+            | Processor::Output(s)
+            | Processor::Pan(s)
+            | Processor::Microphone(s) => f(s),
             _ => {}
         }
         with_module!(self, module => module.smoothed(f), _ => {});
@@ -1032,6 +1045,9 @@ impl Processor {
     /// Adapte le module à la fréquence d'échantillonnage.
     pub fn prepare(&mut self, sample_rate: f32) {
         self.for_each_smoothed(&mut |s| s.prepare(sample_rate));
+        if let Processor::Transcriber(transcriber) = self {
+            transcriber.prepare(sample_rate);
+        }
         with_module!(self, module => module.prepare(sample_rate), _ => {});
     }
 
@@ -1089,7 +1105,9 @@ impl Processor {
             }
             (Processor::Vca(new), Processor::Vca(old))
             | (Processor::Output(new), Processor::Output(old))
-            | (Processor::Pan(new), Processor::Pan(old)) => new.adopt(old),
+            | (Processor::Pan(new), Processor::Pan(old))
+            | (Processor::Microphone(new), Processor::Microphone(old)) => new.adopt(old),
+            (Processor::Transcriber(new), Processor::Transcriber(old)) => new.adopt(old),
             (Processor::Noise(new), Processor::Noise(old)) => new.adopt(old),
             (Processor::Sampler(new), Processor::Sampler(old)) => new.adopt(old),
             (Processor::Delay(new), Processor::Delay(old)) => new.adopt(old),
@@ -1137,6 +1155,7 @@ impl Processor {
                 roll.pitch = 0.0;
                 roll.velocity = 1.0;
             }
+            Processor::Transcriber(transcriber) => transcriber.reset(),
             _ => {}
         }
         with_module!(self, module => module.reset(), _ => {});
@@ -1163,6 +1182,18 @@ impl Processor {
         if let Processor::Tempo(tempo) = self {
             if let [beat, bar, position, ..] = outputs {
                 tempo.process(ctx, &mut beat[..len], &mut bar[..len], &mut position[..len]);
+            }
+            return;
+        }
+        if let Processor::Transcriber(transcriber) = self {
+            if let [pitch, gate, velocity, ..] = outputs {
+                transcriber.process(
+                    ctx,
+                    &inputs[0][..len],
+                    &mut pitch[..len],
+                    &mut gate[..len],
+                    &mut velocity[..len],
+                );
             }
             return;
         }
@@ -1262,6 +1293,13 @@ impl Processor {
                 e.process(ctx, &inputs[0], velocity, out);
             }
             Processor::Lfo(l) => l.process(ctx, out),
+            // Le graphe a mis le son de l'entrée audio sur sa première
+            // entrée.
+            Processor::Microphone(gain) => {
+                for (out, &x) in out.iter_mut().zip(&inputs[0]) {
+                    *out = x * gain.next();
+                }
+            }
             Processor::Vca(gain) => {
                 for (i, out) in out.iter_mut().enumerate() {
                     let level = if connected[1] { inputs[1][i] } else { 1.0 };

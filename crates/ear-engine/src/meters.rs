@@ -20,6 +20,8 @@ pub const SCOPE_SLOTS: usize = 4;
 pub const SCOPE_POINTS: usize = 256;
 /// Nombre de modules « Motif » dont la position de lecture est publiée.
 pub const PATTERN_SLOTS: usize = 16;
+/// Nombre de transcripteurs dont la note entendue est publiée.
+pub const HEARD_SLOTS: usize = 8;
 /// Nombre d'enregistreurs servis.
 pub const RECORD_SLOTS: usize = 4;
 /// Nombre d'images stéréo gardées pour chaque enregistreur, le temps que le
@@ -49,6 +51,8 @@ pub struct MeterBank {
     /// Position de lecture de chaque motif, en temps depuis le début de sa
     /// boucle (bits d'un `f64` ; NaN à l'arrêt).
     patterns: Vec<AtomicU64>,
+    /// Note entendue par chaque transcripteur, plus un (0 : aucune).
+    heard: Vec<AtomicU32>,
 }
 
 impl Default for MeterBank {
@@ -67,6 +71,7 @@ impl Default for MeterBank {
             patterns: (0..PATTERN_SLOTS)
                 .map(|_| AtomicU64::new(f64::NAN.to_bits()))
                 .collect(),
+            heard: zeros(HEARD_SLOTS),
         }
     }
 }
@@ -112,6 +117,19 @@ impl MeterBank {
     pub fn pattern_position(&self, slot: usize) -> Option<f64> {
         let cell = self.patterns.get(slot)?;
         Some(f64::from_bits(cell.load(Ordering::Relaxed))).filter(|p| p.is_finite())
+    }
+
+    pub(crate) fn set_heard(&self, slot: usize, note: Option<u8>) {
+        if let Some(cell) = self.heard.get(slot) {
+            cell.store(note.map_or(0, |n| u32::from(n) + 1), Ordering::Relaxed);
+        }
+    }
+
+    /// Note MIDI que le transcripteur `slot` entend et joue ; `None` s'il
+    /// n'entend rien.
+    pub fn heard(&self, slot: usize) -> Option<u8> {
+        let value = self.heard.get(slot)?.load(Ordering::Relaxed);
+        value.checked_sub(1).map(|n| n as u8)
     }
 
     pub(crate) fn set_level(&self, slot: usize, level: f32) {
@@ -227,6 +245,8 @@ pub struct MeterLayout {
     records: HashMap<FlatId, usize>,
     /// Rang de chaque module « Motif ».
     patterns: HashMap<FlatId, usize>,
+    /// Rang de chaque transcripteur.
+    listeners: HashMap<FlatId, usize>,
 }
 
 impl MeterLayout {
@@ -245,6 +265,11 @@ impl MeterLayout {
         self.patterns.get(&id).copied()
     }
 
+    /// Rang du transcripteur `id`.
+    pub fn heard_slot(&self, id: FlatId) -> Option<usize> {
+        self.listeners.get(&id).copied()
+    }
+
     /// Rang de l'enregistreur `id`.
     pub fn record_slot(&self, id: FlatId) -> Option<usize> {
         self.records.get(&id).copied()
@@ -259,7 +284,14 @@ pub fn meter_layout(patch: &Patch) -> Result<MeterLayout, PatchError> {
     let mut next_scope = 0;
     let mut next_record = 0;
     let mut next_pattern = 0;
+    let mut next_heard = 0;
     for node in flatten(patch)? {
+        if node.node.kind == ModuleKind::Transcriber {
+            if next_heard < HEARD_SLOTS {
+                layout.listeners.insert(node.id, next_heard);
+            }
+            next_heard += 1;
+        }
         if node.node.kind == ModuleKind::Pattern {
             if next_pattern < PATTERN_SLOTS {
                 layout.patterns.insert(node.id, next_pattern);

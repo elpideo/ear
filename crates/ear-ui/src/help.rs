@@ -87,6 +87,32 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
              l'enveloppe. Il ne joue que pendant la lecture ; branché sur la sortie \
              « Position » d'un module « Tempo », il joue à ce tempo.",
         ),
+        ModuleKind::Transcriber => (
+            "Écoute un son, le micro par exemple, et en tire des notes, une à la fois : \
+             il cherche la hauteur de ce qu'il entend et la ramène au demi-ton le plus \
+             proche. Le module affiche la note entendue. « Seuil » : en dessous de ce \
+             niveau, il n'entend rien ; « Tenue » : le temps qu'une hauteur doit tenir \
+             pour devenir une note (plus long, moins de fausses notes, plus de retard). \
+             « ● Enregistrer » note ce qu'il entend pendant la lecture (elle attend qu'on \
+             la lance), calé sur la double croche ; après « ■ Arrêter », « Copier » met \
+             le texte du motif dans le presse-papier, et « Créer un Motif » ajoute un \
+             module « Motif » qui le rejoue.",
+            "Branchez la sortie d'un micro (ou d'un échantillonneur) sur « Entrée ». Ses \
+             sorties se branchent comme celles d'un clavier : « Hauteur » vers un \
+             oscillateur, « Gate » vers une enveloppe, « Vélocité » vers l'entrée de même \
+             nom de l'enveloppe, et l'oscillateur double ce qui est chanté. Il marche \
+             mieux sur une voix ou un instrument seul, qui joue une note à la fois.",
+        ),
+        ModuleKind::Microphone => (
+            "Son du micro, ou d'une autre entrée audio de l'ordinateur, choisie dans le \
+             module. Le système demande l'autorisation d'utiliser le micro la première \
+             fois. Seule l'application autonome a une entrée : dans un plugin, il reste \
+             muet.",
+            "Branchez « Sortie » sur un transcripteur pour en tirer des notes, sur un \
+             enregistreur pour l'enregistrer, ou dans une chaîne d'effets. Vers la sortie \
+             générale, prenez un casque : avec des haut-parleurs, le micro reprend ce \
+             qu'ils jouent, et le son s'emballe (larsen).",
+        ),
         ModuleKind::Oscillator => (
             "Source sonore de base : produit une onde (sinus, scie, carré, triangle) à la \
              hauteur demandée.",
@@ -409,7 +435,8 @@ pub(crate) fn port_help(kind: ModuleKind, port: &str, input: bool) -> Option<&'s
             ModuleKind::Keyboard
             | ModuleKind::Sequencer
             | ModuleKind::PianoRoll
-            | ModuleKind::Pattern,
+            | ModuleKind::Pattern
+            | ModuleKind::Transcriber,
             "pitch",
             false,
         ) => "Hauteur de la note jouée, en octaves par rapport au do central.",
@@ -417,7 +444,8 @@ pub(crate) fn port_help(kind: ModuleKind, port: &str, input: bool) -> Option<&'s
             ModuleKind::Keyboard
             | ModuleKind::Sequencer
             | ModuleKind::PianoRoll
-            | ModuleKind::Pattern,
+            | ModuleKind::Pattern
+            | ModuleKind::Transcriber,
             "gate",
             false,
         ) => "Vaut 1 tant que la note est tenue, 0 sinon : déclenche les enveloppes.",
@@ -458,6 +486,14 @@ pub(crate) fn port_help(kind: ModuleKind, port: &str, input: bool) -> Option<&'s
         (ModuleKind::Pan, "pan", true) => "Déplace le son, en plus du réglage « Position ».",
         (ModuleKind::Math, "a" | "b", true) => "Signal à combiner, audio ou contrôle.",
         (ModuleKind::Scope, "in", true) => "Signal à afficher, audio ou contrôle.",
+        (ModuleKind::Transcriber, "in", true) => {
+            "Son à écouter : un micro, un échantillon, un instrument."
+        }
+        (ModuleKind::Transcriber, "velocity", false) => {
+            "Force de la note entendue, de 0,3 à 1 : vers l'entrée « Vélocité » d'une \
+             enveloppe."
+        }
+        (ModuleKind::Microphone, "out", false) => "Son reçu par l'entrée audio.",
         (ModuleKind::Output, "in", true) => "Canal gauche ; seul, il alimente les deux canaux.",
         (ModuleKind::Output, "right", true) => "Canal droit.",
         (ModuleKind::Recorder, "in", true) => {
@@ -590,6 +626,14 @@ pub(crate) fn param_help(kind: ModuleKind, param: &str) -> Option<&'static str> 
         (_, "mix") => "Dosage entre le son d'origine (0) et le son traité (1).",
         (ModuleKind::Recorder, "length") => "Durée d'un rendu hors ligne.",
         (ModuleKind::Scope, "time") => "Durée affichée : courte pour l'audio, longue pour un LFO.",
+        (ModuleKind::Microphone, "gain") => "Amplifie (ou baisse) le son du micro.",
+        (ModuleKind::Transcriber, "threshold") => {
+            "Niveau en dessous duquel le son est tenu pour du silence : montez-le si le \
+             bruit de la pièce fait jouer des notes."
+        }
+        (ModuleKind::Transcriber, "hold") => {
+            "Temps qu'une hauteur doit tenir pour devenir une note."
+        }
         _ => return None,
     };
     Some(text)

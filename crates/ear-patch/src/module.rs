@@ -213,6 +213,11 @@ pub enum ModuleKind {
     Scope,
     /// Enregistre sur disque ce qui lui arrive, en direct ou hors ligne.
     Recorder,
+    /// Son du micro (l'entrée audio de l'application autonome).
+    Microphone,
+    /// Écoute un son et en tire des notes : hauteur, gate et vélocité, qu'une
+    /// prise écrit en texte de Motif.
+    Transcriber,
     /// Tempo du patch : il cadence séquenceurs et piano rolls, et bat les
     /// temps et les mesures.
     Tempo,
@@ -539,6 +544,15 @@ const PATTERN_PARAMS: &[Param] = &[
         .structural(),
 ];
 
+/// Gain appliqué au son du micro.
+const MICROPHONE_PARAMS: &[Param] = &[Param::continuous("gain", "Gain", 0.0, 4.0, 1.0, "", Linear)];
+/// Réglages du transcripteur : le niveau sous lequel il n'entend rien, et le
+/// temps qu'une hauteur doit tenir pour devenir une note.
+const TRANSCRIBER_PARAMS: &[Param] = &[
+    Param::continuous("threshold", "Seuil", -70.0, -10.0, -45.0, "dB", Linear),
+    Param::continuous("hold", "Tenue", 0.02, 0.5, 0.06, "s", Logarithmic),
+];
+
 /// Durée d'un rendu hors ligne de l'enregistreur, en secondes.
 const RECORDER_PARAMS: &[Param] =
     &[Param::continuous("length", "Durée", 1.0, 600.0, 30.0, "s", Logarithmic).stepped()];
@@ -560,16 +574,18 @@ impl ModuleKind {
     }
 
     /// Tous les modules, dans l'ordre du menu d'ajout.
-    pub const ALL: [ModuleKind; 26] = [
+    pub const ALL: [ModuleKind; 28] = [
         ModuleKind::Tempo,
         ModuleKind::Keyboard,
         ModuleKind::Sequencer,
         ModuleKind::PianoRoll,
         ModuleKind::Pattern,
+        ModuleKind::Transcriber,
         ModuleKind::Oscillator,
         ModuleKind::Wavetable,
         ModuleKind::Noise,
         ModuleKind::Sampler,
+        ModuleKind::Microphone,
         ModuleKind::Filter,
         ModuleKind::Envelope,
         ModuleKind::Lfo,
@@ -590,16 +606,18 @@ impl ModuleKind {
     ];
 
     /// Tous les types de module, y compris ceux des sous-patchs.
-    pub const EVERY: [ModuleKind; 29] = [
+    pub const EVERY: [ModuleKind; 31] = [
         ModuleKind::Tempo,
         ModuleKind::Keyboard,
         ModuleKind::Sequencer,
         ModuleKind::PianoRoll,
         ModuleKind::Pattern,
+        ModuleKind::Transcriber,
         ModuleKind::Oscillator,
         ModuleKind::Wavetable,
         ModuleKind::Noise,
         ModuleKind::Sampler,
+        ModuleKind::Microphone,
         ModuleKind::Filter,
         ModuleKind::Envelope,
         ModuleKind::Lfo,
@@ -652,6 +670,8 @@ impl ModuleKind {
             ModuleKind::SubOutput => "sub_output",
             ModuleKind::Scope => "scope",
             ModuleKind::Recorder => "recorder",
+            ModuleKind::Microphone => "microphone",
+            ModuleKind::Transcriber => "transcriber",
             ModuleKind::Tempo => "tempo",
             ModuleKind::Curve => "curve",
         }
@@ -692,6 +712,8 @@ impl ModuleKind {
             ModuleKind::SubOutput => "Sorties",
             ModuleKind::Scope => "Oscilloscope",
             ModuleKind::Recorder => "Enregistreur",
+            ModuleKind::Microphone => "Micro",
+            ModuleKind::Transcriber => "Transcripteur",
             ModuleKind::Tempo => "Tempo",
             ModuleKind::Curve => "Courbe",
         }
@@ -705,6 +727,7 @@ impl ModuleKind {
             | ModuleKind::Lfo
             | ModuleKind::Noise
             | ModuleKind::Tempo
+            | ModuleKind::Microphone
             | ModuleKind::SubPatch
             | ModuleKind::SubInput => &[],
             ModuleKind::SubOutput => BOUNDARY_INPUTS,
@@ -716,7 +739,8 @@ impl ModuleKind {
             | ModuleKind::Reverb
             | ModuleKind::Distortion
             | ModuleKind::Chorus
-            | ModuleKind::Phaser => AUDIO_INPUT,
+            | ModuleKind::Phaser
+            | ModuleKind::Transcriber => AUDIO_INPUT,
             ModuleKind::Wavetable => WAVETABLE_INPUTS,
             ModuleKind::Compressor => COMPRESSOR_INPUTS,
             ModuleKind::Mixer => MIXER_INPUTS,
@@ -733,7 +757,7 @@ impl ModuleKind {
             ModuleKind::Keyboard | ModuleKind::Sequencer | ModuleKind::PianoRoll => {
                 KEYBOARD_OUTPUTS
             }
-            ModuleKind::Pattern => PATTERN_OUTPUTS,
+            ModuleKind::Pattern | ModuleKind::Transcriber => PATTERN_OUTPUTS,
             ModuleKind::Oscillator
             | ModuleKind::Filter
             | ModuleKind::Vca
@@ -745,6 +769,7 @@ impl ModuleKind {
             | ModuleKind::Compressor
             | ModuleKind::Distortion
             | ModuleKind::Mixer
+            | ModuleKind::Microphone
             | ModuleKind::Math => AUDIO_OUTPUT,
             ModuleKind::Reverb | ModuleKind::Pan | ModuleKind::Chorus => STEREO_OUTPUTS,
             ModuleKind::Envelope | ModuleKind::Lfo | ModuleKind::Curve => CONTROL_OUTPUT,
@@ -785,6 +810,8 @@ impl ModuleKind {
             ModuleKind::SubPatch | ModuleKind::SubInput | ModuleKind::SubOutput => &[],
             ModuleKind::Scope => SCOPE_PARAMS,
             ModuleKind::Recorder => RECORDER_PARAMS,
+            ModuleKind::Microphone => MICROPHONE_PARAMS,
+            ModuleKind::Transcriber => TRANSCRIBER_PARAMS,
             ModuleKind::Tempo => TEMPO_PARAMS,
             ModuleKind::Curve => CURVE_PARAMS,
         }

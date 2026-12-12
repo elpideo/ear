@@ -157,7 +157,8 @@ impl Patch {
             ModuleKind::Keyboard
             | ModuleKind::Sequencer
             | ModuleKind::PianoRoll
-            | ModuleKind::Pattern => from.port == "pitch",
+            | ModuleKind::Pattern
+            | ModuleKind::Transcriber => from.port == "pitch",
             ModuleKind::SubPatch => node.inner().is_some_and(|inner| {
                 inner
                     .connectors

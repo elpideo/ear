@@ -9,6 +9,7 @@ use crate::dsp::{MAX_BLOCK, Voice};
 use std::sync::Arc;
 
 use crate::graph::{CompiledGraph, compile_with};
+use crate::listen::InputTap;
 use crate::meters::MeterBank;
 use crate::samples::SampleCache;
 
@@ -106,6 +107,7 @@ pub fn engine(sample_rate: f32) -> (EngineHandle, Engine) {
         fade_pos: 0,
         messages: message_rx,
         garbage: garbage_tx,
+        input: None,
     };
     (handle, engine)
 }
@@ -235,9 +237,17 @@ pub struct Engine {
     fade_pos: usize,
     messages: Consumer<Message>,
     garbage: Producer<Box<CompiledGraph>>,
+    /// Son de l'entrée audio, pour les modules « Micro ».
+    input: Option<InputTap>,
 }
 
 impl Engine {
+    /// Branche l'entrée audio : les modules « Micro » joueront ce qu'elle
+    /// reçoit. À faire avant de confier le moteur au fil audio.
+    pub fn set_input(&mut self, tap: InputTap) {
+        self.input = Some(tap);
+    }
+
     pub fn sample_rate(&self) -> f32 {
         self.sample_rate
     }
@@ -561,6 +571,11 @@ impl Engine {
             }
             self.transport.beats += beats_per_sample * left.len() as f64;
         }
+        let mut input = [0.0; MAX_BLOCK];
+        let input = &mut input[..left.len()];
+        if let Some(tap) = &mut self.input {
+            tap.read(input);
+        }
         match &mut self.current {
             Some(graph) => {
                 let meters = Some(&*self.meters);
@@ -569,6 +584,7 @@ impl Engine {
                     &self.voices,
                     &transport,
                     meters,
+                    input,
                     left,
                     right,
                 );
@@ -595,6 +611,7 @@ impl Engine {
                 &self.voices,
                 &transport,
                 None,
+                input,
                 old_left,
                 old_right,
             );
@@ -992,5 +1009,40 @@ mod tests {
         engine.all_notes_off();
         engine.process(&mut block);
         assert_eq!(handle.meters().notes(), 0);
+    }
+
+    #[test]
+    fn the_microphone_plays_the_input_and_the_transcriber_names_its_note() {
+        let mut patch = Patch::new();
+        let mic = patch.add_node(ModuleKind::Microphone, [0.0, 0.0]);
+        let listener = patch.add_node(ModuleKind::Transcriber, [0.0, 0.0]);
+        let out = patch.add_node(ModuleKind::Output, [0.0, 0.0]);
+        patch
+            .connect(PortRef::new(mic, "out"), PortRef::new(listener, "in"))
+            .unwrap();
+        patch
+            .connect(PortRef::new(mic, "out"), PortRef::new(out, "in"))
+            .unwrap();
+        patch.set_param(out, "volume", 1.0).unwrap();
+        let (handle, mut engine) = engine(48_000.0);
+        let (mut feed, tap) = crate::audio_input(48_000.0);
+        engine.set_input(tap);
+        engine.install(compile(&patch).unwrap());
+
+        // La 220 Hz chanté au micro, bloc après bloc comme une vraie entrée.
+        let mut block = [0.0f32; 480];
+        let mut loudest = 0.0f32;
+        for n in 0..40 {
+            for i in 0..480 {
+                let t = (n * 480 + i) as f32 / 48_000.0;
+                feed.push(0.3 * (std::f32::consts::TAU * 220.0 * t).sin());
+            }
+            engine.process(&mut block);
+            loudest = block.iter().fold(loudest, |m, x| m.max(x.abs()));
+        }
+        assert!(loudest > 0.25, "le micro s'entend : {loudest}");
+        let layout = crate::meter_layout(&patch).unwrap();
+        let slot = layout.heard_slot(crate::flat_id_at(&[], listener)).unwrap();
+        assert_eq!(handle.meters().heard(slot), Some(57));
     }
 }

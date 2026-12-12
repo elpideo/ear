@@ -18,7 +18,7 @@ use ear_ui::{Devices, PatchEditor};
 use eframe::egui;
 use parking_lot::Mutex;
 
-use audio::AudioOutput;
+use audio::{AudioInput, AudioOutput, SharedFeed};
 use midi::{MidiInputs, MidiSelection};
 
 /// Intervalle entre deux relevés des périphériques branchés.
@@ -124,6 +124,16 @@ fn wanted_output(patch: &Patch) -> Option<String> {
         .and_then(|node| node.device.clone())
 }
 
+/// Entrée audio demandée par le patch : celle du premier module « Micro »
+/// (`Some(None)` : celle du système), ou `None` sans micro : l'entrée reste
+/// alors fermée, et le système ne demande pas l'accès au micro.
+fn wanted_input(patch: &Patch) -> Option<Option<String>> {
+    all_nodes(patch)
+        .into_iter()
+        .find(|node| node.kind == ModuleKind::Microphone)
+        .map(|node| node.device.clone())
+}
+
 /// Claviers MIDI demandés par les modules « Clavier » : tous, si l'un d'eux
 /// n'en choisit aucun ou s'il n'y a pas de clavier.
 fn wanted_midi(patch: &Patch) -> MidiSelection {
@@ -148,6 +158,13 @@ struct EarApp {
     opened_for: Option<Option<String>>,
     /// Problème de sortie audio à signaler.
     audio_problem: Option<String>,
+    /// Entrée audio ouverte pour les modules « Micro », celle demandée lors
+    /// de la dernière ouverture, et le problème à signaler.
+    input: Option<AudioInput>,
+    input_for: Option<Option<String>>,
+    input_problem: Option<String>,
+    /// Mène le son de l'entrée au moteur qui joue.
+    feed: SharedFeed,
     midi: MidiInputs,
     devices: Devices,
     last_scan: Option<Instant>,
@@ -192,6 +209,10 @@ impl EarApp {
             output: None,
             opened_for: None,
             audio_problem: None,
+            input: None,
+            input_for: None,
+            input_problem: None,
+            feed: SharedFeed::default(),
             midi: MidiInputs::default(),
             devices: Devices::default(),
             last_scan: None,
@@ -222,7 +243,7 @@ impl EarApp {
         // L'ancienne sortie se ferme avant d'ouvrir la nouvelle.
         self.output = None;
         self.opened_for = Some(wanted.clone());
-        let opened = match audio::open_output(wanted.as_deref(), &self.patch) {
+        let opened = match audio::open_output(wanted.as_deref(), &self.patch, &self.feed) {
             Ok(opened) => {
                 self.audio_problem = None;
                 Ok(opened)
@@ -230,7 +251,7 @@ impl EarApp {
             Err(error) if wanted.is_some() => {
                 // Sortie absente : celle du système, en le signalant.
                 self.audio_problem = Some(format!("{error} : sortie du système utilisée"));
-                audio::open_output(None, &self.patch)
+                audio::open_output(None, &self.patch, &self.feed)
             }
             Err(error) => Err(error),
         };
@@ -249,6 +270,36 @@ impl EarApp {
         }
     }
 
+    /// Ouvre l'entrée audio demandée par les modules « Micro », la ferme
+    /// s'il n'y en a plus, et la rouvre si elle a disparu.
+    fn update_input(&mut self) {
+        let wanted = wanted_input(&self.patch);
+        let lost = self
+            .input
+            .as_ref()
+            .is_some_and(|input| input.failed.load(Ordering::Relaxed));
+        if self.input_for == wanted && !lost {
+            return;
+        }
+        self.input = None;
+        self.input_problem = None;
+        self.input_for = wanted.clone();
+        let Some(name) = wanted else {
+            return;
+        };
+        let opened = match audio::open_input(name.as_deref(), self.feed.clone()) {
+            Err(error) if name.is_some() => {
+                self.input_problem = Some(format!("{error} : entrée du système utilisée"));
+                audio::open_input(None, self.feed.clone())
+            }
+            opened => opened,
+        };
+        match opened {
+            Ok(input) => self.input = Some(input),
+            Err(error) => self.input_problem = Some(format!("Pas de micro : {error}.")),
+        }
+    }
+
     /// Relève les périphériques branchés et ouvre ceux que le patch demande.
     fn update_devices(&mut self) {
         let due = self.last_scan.is_none_or(|at| at.elapsed() >= DEVICE_SCAN);
@@ -256,11 +307,13 @@ impl EarApp {
             self.last_scan = Some(Instant::now());
             self.devices = Devices {
                 audio_outputs: audio::output_names(),
+                audio_inputs: audio::input_names(),
                 midi_inputs: midi::input_names(),
             };
             self.editor.set_devices(self.devices.clone());
         }
         self.update_output();
+        self.update_input();
         self.midi.update(
             wanted_midi(&self.patch),
             self.devices.midi_inputs.clone(),
@@ -614,6 +667,12 @@ impl EarApp {
                 None => ui.label("Sortie : aucune"),
             };
             if let Some(problem) = &self.audio_problem {
+                ui.colored_label(ui.visuals().warn_fg_color, problem);
+            }
+            if let Some(input) = &self.input {
+                ui.label(format!("Micro : {}", input.name));
+            }
+            if let Some(problem) = &self.input_problem {
                 ui.colored_label(ui.visuals().warn_fg_color, problem);
             }
             ui.separator();

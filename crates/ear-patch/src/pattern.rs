@@ -1103,7 +1103,7 @@ fn decimal(value: f64) -> String {
 
 /// Nom d'une note MIDI dans le Motif (`c4` pour 60), ou son numéro sous
 /// l'octave 0.
-fn note_name(note: u8) -> String {
+pub fn note_name(note: u8) -> String {
     const NAMES: [&str; 12] = [
         "c", "c#", "d", "d#", "e", "f", "f#", "g", "g#", "a", "a#", "b",
     ];

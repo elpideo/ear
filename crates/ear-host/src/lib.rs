@@ -6,8 +6,8 @@ mod recorder;
 
 use std::collections::HashMap;
 
-use ear_engine::{EngineHandle, flat_id_at, meter_layout};
-use ear_patch::Patch;
+use ear_engine::{EngineHandle, MeterLayout, flat_id_at, meter_layout};
+use ear_patch::{ModuleKind, NodeId, Patch};
 use ear_ui::{Change, PatchEditor};
 
 pub use recorder::{Recorders, default_folder};
@@ -83,6 +83,34 @@ pub fn read_meters(handle: &EngineHandle, patch: &Patch, editor: &mut PatchEdito
     }
     editor.set_meters(levels, scopes);
     editor.set_pattern_positions(patterns);
+    let mut heard = HashMap::new();
+    collect_heard(handle, &layout, patch, &mut Vec::new(), &mut heard);
+    editor.set_heard(heard);
+}
+
+/// Note entendue par chaque transcripteur de `level` et de ses groupes,
+/// atteint par `path`.
+fn collect_heard(
+    handle: &EngineHandle,
+    layout: &MeterLayout,
+    level: &Patch,
+    path: &mut Vec<NodeId>,
+    heard: &mut HashMap<(Vec<NodeId>, NodeId), u8>,
+) {
+    for node in level.nodes() {
+        if node.kind == ModuleKind::Transcriber
+            && let Some(note) = layout
+                .heard_slot(flat_id_at(path, node.id))
+                .and_then(|slot| handle.meters().heard(slot))
+        {
+            heard.insert((path.clone(), node.id), note);
+        }
+        if let Some(inner) = node.inner() {
+            path.push(node.id);
+            collect_heard(handle, layout, inner, path, heard);
+            path.pop();
+        }
+    }
 }
 
 #[cfg(test)]
