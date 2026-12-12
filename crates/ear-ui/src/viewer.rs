@@ -2,8 +2,9 @@
 //! appliqué au patch, qui peut le refuser.
 
 use ear_patch::{
-    Cable, MACRO_COUNT, MacroTarget, ModuleKind, NodeId, PIANO_ROLL_BARS, Param, Patch, PortInfo,
-    PortRef, SEQUENCER_FIRST_STEP_PARAM, SEQUENCER_STEPS, SignalKind, read_program,
+    Cable, MACRO_COUNT, MacroTarget, ModuleCategory, ModuleKind, NodeId, PIANO_ROLL_BARS, Param,
+    Patch, PortInfo, PortRef, SEQUENCER_FIRST_STEP_PARAM, SEQUENCER_STEPS, SignalKind,
+    read_program,
 };
 use egui::{Align, Color32, Layout, Painter, Pos2, Rect, Style, Ui, Vec2, pos2, vec2};
 use egui_snarl::ui::{AnyPins, PinInfo, PinWireInfo, SnarlPin, SnarlStyle, SnarlViewer};
@@ -1779,14 +1780,25 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
         }
         ui.label("Ajouter un module");
         ui.separator();
-        let kinds = ModuleKind::ALL.into_iter().chain([ModuleKind::SubPatch]);
-        for kind in kinds {
-            if ui.button(kind.label()).clicked() {
-                let id = self.patch.add_node(kind, [pos.x, pos.y]);
-                snarl.insert_node(pos, id);
-                self.changes.push(Change::Structure);
-                ui.close_menu();
-            }
+        // Une famille par sous-menu, du son qui entre au son qui sort.
+        let mut chosen = None;
+        for category in ModuleCategory::ALL {
+            ui.menu_button(category.label(), |ui| {
+                for kind in category.kinds() {
+                    if ui.button(kind.label()).clicked() {
+                        chosen = Some(kind);
+                    }
+                }
+            });
+        }
+        if ui.button(ModuleKind::SubPatch.label()).clicked() {
+            chosen = Some(ModuleKind::SubPatch);
+        }
+        if let Some(kind) = chosen {
+            let id = self.patch.add_node(kind, [pos.x, pos.y]);
+            snarl.insert_node(pos, id);
+            self.changes.push(Change::Structure);
+            ui.close_menu();
         }
         let modules = self.modules.list();
         if !modules.is_empty() {
@@ -1839,31 +1851,44 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
         let Some(wanted) = wanted else {
             return;
         };
-        let kinds = ModuleKind::ALL
-            .into_iter()
-            .filter(|kind| wanted.port_on(*kind).is_some());
-        for kind in kinds {
-            if ui.button(kind.label()).clicked() {
-                let id = self.patch.add_node(kind, [pos.x, pos.y]);
-                let node = snarl.insert_node(pos, id);
-                self.changes.push(Change::Structure);
-                let port = wanted.port_on(kind).unwrap_or(0);
-                match src_pins {
-                    AnyPins::Out(pins) => {
-                        for &from in pins {
-                            let to = InPinId { node, input: port };
-                            self.connect(&snarl.out_pin(from), &snarl.in_pin(to), snarl);
-                        }
-                    }
-                    AnyPins::In(pins) => {
-                        for &to in pins {
-                            let from = OutPinId { node, output: port };
-                            self.connect(&snarl.out_pin(from), &snarl.in_pin(to), snarl);
-                        }
+        // Les modules qui conviennent, rangés par famille sous un titre.
+        let mut chosen = None;
+        for category in ModuleCategory::ALL {
+            let kinds: Vec<ModuleKind> = category
+                .kinds()
+                .filter(|kind| wanted.port_on(*kind).is_some())
+                .collect();
+            if kinds.is_empty() {
+                continue;
+            }
+            ui.add_space(4.0);
+            ui.weak(category.label());
+            for kind in kinds {
+                if ui.button(kind.label()).clicked() {
+                    chosen = Some(kind);
+                }
+            }
+        }
+        if let Some(kind) = chosen {
+            let id = self.patch.add_node(kind, [pos.x, pos.y]);
+            let node = snarl.insert_node(pos, id);
+            self.changes.push(Change::Structure);
+            let port = wanted.port_on(kind).unwrap_or(0);
+            match src_pins {
+                AnyPins::Out(pins) => {
+                    for &from in pins {
+                        let to = InPinId { node, input: port };
+                        self.connect(&snarl.out_pin(from), &snarl.in_pin(to), snarl);
                     }
                 }
-                ui.close_menu();
+                AnyPins::In(pins) => {
+                    for &to in pins {
+                        let from = OutPinId { node, output: port };
+                        self.connect(&snarl.out_pin(from), &snarl.in_pin(to), snarl);
+                    }
+                }
             }
+            ui.close_menu();
         }
     }
 

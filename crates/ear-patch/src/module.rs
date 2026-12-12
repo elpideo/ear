@@ -2,6 +2,55 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Famille d'un module, pour ranger le menu d'ajout : du son qui entre au
+/// son qui sort.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ModuleCategory {
+    /// Ce qui vient de l'extérieur : micro, clavier.
+    Input,
+    /// Ce qui joue des notes ou bat la mesure.
+    Notes,
+    /// Ce qui produit un son.
+    Sound,
+    /// Ce qui fait varier un réglage dans le temps.
+    Modulation,
+    /// Ce qui transforme ou mélange un signal.
+    Processing,
+    /// Ce qui écoute, montre ou enregistre, sans rien sortir.
+    Output,
+}
+
+impl ModuleCategory {
+    /// Toutes les familles, dans l'ordre du menu.
+    pub const ALL: [ModuleCategory; 6] = [
+        ModuleCategory::Input,
+        ModuleCategory::Notes,
+        ModuleCategory::Sound,
+        ModuleCategory::Modulation,
+        ModuleCategory::Processing,
+        ModuleCategory::Output,
+    ];
+
+    /// Nom affiché.
+    pub fn label(self) -> &'static str {
+        match self {
+            ModuleCategory::Input => "Entrées",
+            ModuleCategory::Notes => "Notes et tempo",
+            ModuleCategory::Sound => "Sources sonores",
+            ModuleCategory::Modulation => "Modulation",
+            ModuleCategory::Processing => "Filtres et traitements",
+            ModuleCategory::Output => "Sorties",
+        }
+    }
+
+    /// Modules de la famille qu'on peut ajouter, dans l'ordre du menu.
+    pub fn kinds(self) -> impl Iterator<Item = ModuleKind> {
+        ModuleKind::ALL
+            .into_iter()
+            .filter(move |kind| kind.category() == Some(self))
+    }
+}
+
 /// Nature du signal transporté par un port.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum SignalKind {
@@ -675,6 +724,39 @@ impl ModuleKind {
             ModuleKind::Tempo => "tempo",
             ModuleKind::Curve => "curve",
         }
+    }
+
+    /// Famille du module dans le menu d'ajout ; `None` pour les groupes et
+    /// leurs anciennes frontières.
+    pub fn category(self) -> Option<ModuleCategory> {
+        Some(match self {
+            ModuleKind::Microphone | ModuleKind::Keyboard => ModuleCategory::Input,
+            ModuleKind::Tempo
+            | ModuleKind::Sequencer
+            | ModuleKind::PianoRoll
+            | ModuleKind::Pattern
+            | ModuleKind::Transcriber => ModuleCategory::Notes,
+            ModuleKind::Oscillator
+            | ModuleKind::Wavetable
+            | ModuleKind::Noise
+            | ModuleKind::Sampler => ModuleCategory::Sound,
+            ModuleKind::Envelope | ModuleKind::Lfo | ModuleKind::Curve => {
+                ModuleCategory::Modulation
+            }
+            ModuleKind::Filter
+            | ModuleKind::Vca
+            | ModuleKind::Mixer
+            | ModuleKind::Pan
+            | ModuleKind::Math
+            | ModuleKind::Distortion
+            | ModuleKind::Compressor
+            | ModuleKind::Chorus
+            | ModuleKind::Phaser
+            | ModuleKind::Delay
+            | ModuleKind::Reverb => ModuleCategory::Processing,
+            ModuleKind::Scope | ModuleKind::Recorder | ModuleKind::Output => ModuleCategory::Output,
+            ModuleKind::SubPatch | ModuleKind::SubInput | ModuleKind::SubOutput => return None,
+        })
     }
 
     /// Type désigné par un identifiant.

@@ -848,3 +848,20 @@ fn two_note_sources_on_one_pitch_input_are_spotted() {
     assert!(patch.plays_pitch(&PortRef::new(group, &out)));
     assert_eq!(patch.pitch_sources(&pitch).len(), 2);
 }
+
+#[test]
+fn every_module_of_the_add_menu_has_one_category() {
+    let mut listed: Vec<ModuleKind> = crate::ModuleCategory::ALL
+        .into_iter()
+        .flat_map(crate::ModuleCategory::kinds)
+        .collect();
+    assert_eq!(listed.len(), ModuleKind::ALL.len());
+    listed.sort_by_key(|kind| kind.id());
+    listed.dedup();
+    assert_eq!(listed.len(), ModuleKind::ALL.len());
+    assert_eq!(
+        ModuleKind::Microphone.category(),
+        Some(crate::ModuleCategory::Input)
+    );
+    assert_eq!(ModuleKind::SubPatch.category(), None);
+}
