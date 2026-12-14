@@ -1340,6 +1340,37 @@ impl Viewer<'_> {
         }
     }
 
+    /// Menu des instruments, rangés par familles.
+    fn show_instruments(&mut self, id: NodeId, ui: &mut Ui) {
+        let Some(node) = self.patch.node(id) else {
+            return;
+        };
+        let current = node.param("program").unwrap_or(0.0) as usize;
+        let name = ear_patch::INSTRUMENTS.get(current).copied().unwrap_or("?");
+        let mut choice = current;
+        ui.menu_button(format!("{name} ⏷"), |ui| {
+            for (family, title) in ear_patch::INSTRUMENT_FAMILIES.iter().enumerate() {
+                ui.menu_button(*title, |ui| {
+                    for (program, name) in ear_patch::instrument_family(family) {
+                        if ui.selectable_label(program == current, name).clicked() {
+                            choice = program;
+                            ui.close_menu();
+                        }
+                    }
+                });
+            }
+        })
+        .response
+        .on_hover_text(format!(
+            "Instrument n° {} de General MIDI : cliquer pour en changer",
+            current + 1
+        ));
+        if choice != current {
+            let param = &ModuleKind::Instrument.params()[0];
+            self.set_param(id, 0, param, choice as f32);
+        }
+    }
+
     /// Dessine les réglages d'un module, par rangées.
     ///
     /// Chaque réglage occupe une colonne de même largeur, faite de trois
@@ -1766,6 +1797,7 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
                     self.show_take(id, ui);
                 }
                 ModuleKind::Sampler => self.show_sample(id, ui, scale),
+                ModuleKind::Instrument => self.show_instruments(id, ui),
                 ModuleKind::PianoRoll => self.show_roll(id, ui, scale),
                 ModuleKind::SubPatch => self.show_subpatch(id, ui, scale),
                 ModuleKind::Scope => scope(ui, scale, self.scopes.get(&id).map(Vec::as_slice)),
@@ -1778,7 +1810,9 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
                 let after_steps = SEQUENCER_FIRST_STEP_PARAM + 2 * SEQUENCER_STEPS;
                 self.show_params(id, kind, after_steps..kind.params().len(), ui, scale);
             } else {
-                self.show_params(id, kind, 0..kind.params().len(), ui, scale);
+                // Le choix de l'instrument a son menu, au-dessus.
+                let first = usize::from(kind == ModuleKind::Instrument);
+                self.show_params(id, kind, first..kind.params().len(), ui, scale);
             }
             if kind.has_program() {
                 self.show_program(id, ui, scale);

@@ -15,6 +15,7 @@ mod effects;
 mod engine;
 mod flatten;
 mod graph;
+mod instrument;
 mod listen;
 mod meters;
 mod modules;

@@ -235,6 +235,8 @@ pub enum ModuleKind {
     FilteredNoise,
     /// Boîte à rythmes jouée par un motif écrit en texte.
     Percussion,
+    /// Instrument de General MIDI, joué par une banque d'échantillons.
+    Instrument,
     /// Lecteur d'échantillon (fichier WAV), déclenché par un gate.
     Sampler,
     /// Oscillateur dont le timbre se déplace entre plusieurs formes d'onde.
@@ -430,6 +432,11 @@ const OUTPUT_PARAMS: &[Param] = &[Param::continuous(
 const SAMPLER_INPUTS: &[Port] = &[
     port("gate", "Gate", Control),
     port("pitch", "Hauteur", Control),
+];
+const INSTRUMENT_INPUTS: &[Port] = &[
+    port("gate", "Gate", Control),
+    port("pitch", "Hauteur", Control),
+    port("velocity", "Vélocité", Control),
 ];
 const MIXER_INPUTS: &[Port] = &[
     port("in1", "Entrée 1", Audio),
@@ -648,6 +655,15 @@ const PERCUSSION_PARAMS: &[Param] = &[
         .structural(),
 ];
 
+/// Réglages de l'instrument. En changer demande de charger ses sons : le
+/// patch est recompilé.
+const INSTRUMENT_PARAMS: &[Param] = &[
+    Param::choice("program", "Instrument", crate::INSTRUMENTS, 0).structural(),
+    Param::continuous("level", "Niveau", 0.0, 2.0, 1.0, "", Linear),
+    Param::continuous("tune", "Accord", -24.0, 24.0, 0.0, "dt", Linear),
+    Param::continuous("release", "Relâchement", 0.1, 10.0, 1.0, "×", Logarithmic),
+];
+
 /// Gain appliqué au son du micro.
 const MICROPHONE_PARAMS: &[Param] = &[Param::continuous("gain", "Gain", 0.0, 4.0, 1.0, "", Linear)];
 /// Réglages du transcripteur : le niveau sous lequel il n'entend rien, et le
@@ -684,7 +700,7 @@ impl ModuleKind {
     }
 
     /// Tous les modules, dans l'ordre du menu d'ajout.
-    pub const ALL: [ModuleKind; 31] = [
+    pub const ALL: [ModuleKind; 32] = [
         ModuleKind::Tempo,
         ModuleKind::Keyboard,
         ModuleKind::Sequencer,
@@ -697,6 +713,7 @@ impl ModuleKind {
         ModuleKind::Noise,
         ModuleKind::FilteredNoise,
         ModuleKind::Percussion,
+        ModuleKind::Instrument,
         ModuleKind::Sampler,
         ModuleKind::Microphone,
         ModuleKind::Filter,
@@ -719,7 +736,7 @@ impl ModuleKind {
     ];
 
     /// Tous les types de module, y compris ceux des sous-patchs.
-    pub const EVERY: [ModuleKind; 34] = [
+    pub const EVERY: [ModuleKind; 35] = [
         ModuleKind::Tempo,
         ModuleKind::Keyboard,
         ModuleKind::Sequencer,
@@ -732,6 +749,7 @@ impl ModuleKind {
         ModuleKind::Noise,
         ModuleKind::FilteredNoise,
         ModuleKind::Percussion,
+        ModuleKind::Instrument,
         ModuleKind::Sampler,
         ModuleKind::Microphone,
         ModuleKind::Filter,
@@ -770,6 +788,7 @@ impl ModuleKind {
             ModuleKind::Harmonics => "harmonics",
             ModuleKind::FilteredNoise => "filtered_noise",
             ModuleKind::Percussion => "percussion",
+            ModuleKind::Instrument => "instrument",
             ModuleKind::Sampler => "sampler",
             ModuleKind::Wavetable => "wavetable",
             ModuleKind::Chorus => "chorus",
@@ -812,6 +831,7 @@ impl ModuleKind {
             | ModuleKind::FilteredNoise
             | ModuleKind::Noise
             | ModuleKind::Percussion
+            | ModuleKind::Instrument
             | ModuleKind::Sampler => ModuleCategory::Sound,
             ModuleKind::Envelope | ModuleKind::Lfo | ModuleKind::Curve => {
                 ModuleCategory::Modulation
@@ -851,6 +871,7 @@ impl ModuleKind {
             ModuleKind::Harmonics => "Harmoniques",
             ModuleKind::FilteredNoise => "Bruit filtré",
             ModuleKind::Percussion => "Percussions",
+            ModuleKind::Instrument => "Instrument",
             ModuleKind::Sampler => "Échantillonneur",
             ModuleKind::Wavetable => "Table d'ondes",
             ModuleKind::Chorus => "Chorus",
@@ -895,6 +916,7 @@ impl ModuleKind {
             | ModuleKind::Percussion => CLOCK_INPUTS,
             ModuleKind::Curve => CURVE_INPUTS,
             ModuleKind::Scope => SCOPE_INPUTS,
+            ModuleKind::Instrument => INSTRUMENT_INPUTS,
             ModuleKind::Sampler => SAMPLER_INPUTS,
             ModuleKind::Delay
             | ModuleKind::Reverb
@@ -928,6 +950,7 @@ impl ModuleKind {
             | ModuleKind::FilteredNoise
             | ModuleKind::Noise
             | ModuleKind::Percussion
+            | ModuleKind::Instrument
             | ModuleKind::Sampler
             | ModuleKind::Delay
             | ModuleKind::Wavetable
@@ -962,6 +985,7 @@ impl ModuleKind {
             ModuleKind::Harmonics => HARMONICS_PARAMS,
             ModuleKind::FilteredNoise => FILTERED_NOISE_PARAMS,
             ModuleKind::Percussion => PERCUSSION_PARAMS,
+            ModuleKind::Instrument => INSTRUMENT_PARAMS,
             ModuleKind::Sampler => SAMPLER_PARAMS,
             ModuleKind::Wavetable => WAVETABLE_PARAMS,
             ModuleKind::Chorus => CHORUS_PARAMS,

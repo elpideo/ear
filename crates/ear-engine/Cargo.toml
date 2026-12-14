@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 hound = "3.5"
 rtrb = "0.3"
+ear-bank.workspace = true
 ear-patch.workspace = true
 
 [lints]

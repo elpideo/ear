@@ -1203,6 +1203,20 @@ fn drawing_playing_drums_changes_nothing_by_itself() {
 }
 
 #[test]
+fn drawing_an_instrument_changes_nothing_by_itself() {
+    let mut patch = Patch::new();
+    let id = patch.add_node(ModuleKind::Instrument, [0.0, 0.0]);
+    patch.set_param(id, "program", 127.0).unwrap();
+    let original = patch.clone();
+    let mut editor = editor(&patch);
+    let ctx = egui::Context::default();
+    for _ in 0..3 {
+        assert_eq!(frame(&ctx, &mut editor, &mut patch), []);
+    }
+    assert_eq!(patch, original);
+}
+
+#[test]
 fn a_renamed_module_and_a_stretched_field_are_drawn_as_they_are() {
     let mut patch = Patch::new();
     let pattern = patch.add_node(ModuleKind::Pattern, [0.0, 0.0]);

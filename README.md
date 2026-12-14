@@ -69,6 +69,10 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   voix que de notes jouées ensemble, et ses notes jouées s'allument dans le
   texte. Ses réglages : la durée du gate, une transposition et la graine du
   hasard.
+- Le module « Instrument » joue les 128 instruments de General MIDI (pianos,
+  orgues, guitares, cordes, cuivres…) avec de vraies notes enregistrées,
+  fournies avec Ear. Branchez-y le gate et la hauteur d'un clavier ou d'un
+  motif, et sa sortie directement sur la sortie générale.
 - Le module « Harmoniques » est un oscillateur additif : une sinusoïde et ses
   cinq harmoniques suivantes, dont les six niveaux se règlent.
 - Le module « Bruit filtré » passe un bruit blanc entre un passe-haut et un
@@ -260,3 +264,7 @@ claude mcp add ear -- "$PWD/target/release/ear-mcp"
 ## Licence
 
 Ear est distribué sous licence [GPLv3 ou ultérieure](LICENSE).
+
+Les sons du module « Instrument » viennent de la banque MuseScore_General, de
+S. Christian Collins, d'après FluidR3 de Frank Wen et FluidR3Mono de Michael
+Cowgill, sous [licence MIT](crates/ear-bank/data/MuseScore_General_License.md).

@@ -14,6 +14,7 @@ use ear_patch::{
 
 use crate::effects::{Delay, Distortion, Math, Mixer, Module, Noise, Reverb, SampleData, Sampler};
 use crate::engine::Transport;
+use crate::instrument::InstrumentVoice;
 use crate::listen::Transcriber;
 use crate::meters::MeterBank;
 use crate::modules::{Chorus, Compressor, FilteredNoise, Harmonics, Phaser, Wavetable};
@@ -773,6 +774,8 @@ pub(crate) enum Processor {
     Noise(Noise),
     Percussion(Box<Percussion>),
     Sampler(Sampler),
+    /// En boîte : il tient les notes qui s'éteignent.
+    Instrument(Box<InstrumentVoice>),
     Delay(Delay),
     /// En boîte : bien plus gros que les autres modules.
     Reverb(Box<Reverb>),
@@ -795,6 +798,7 @@ macro_rules! with_module {
             Processor::Noise($module) => $action,
             Processor::Percussion($module) => $action,
             Processor::Sampler($module) => $action,
+            Processor::Instrument($module) => $action,
             Processor::Delay($module) => $action,
             Processor::Reverb($module) => $action,
             Processor::Distortion($module) => $action,
@@ -907,6 +911,7 @@ impl Processor {
             ModuleKind::Noise => Processor::Noise(Noise::new(voice)),
             ModuleKind::Percussion => Processor::Percussion(Box::new(Percussion::new(scope))),
             ModuleKind::Sampler => Processor::Sampler(Sampler::new(sample)),
+            ModuleKind::Instrument => Processor::Instrument(Box::new(InstrumentVoice::new())),
             ModuleKind::Delay => Processor::Delay(Delay::new()),
             ModuleKind::Reverb => Processor::Reverb(Box::new(Reverb::new())),
             ModuleKind::Distortion => Processor::Distortion(Distortion::new()),
@@ -931,6 +936,13 @@ impl Processor {
     pub fn set_master(&mut self) {
         if let Processor::Tempo(tempo) = self {
             tempo.master = true;
+        }
+    }
+
+    /// Donne ses sons à un module « Instrument » ; sans effet ailleurs.
+    pub fn set_instrument(&mut self, instrument: std::sync::Arc<ear_bank::Instrument>) {
+        if let Processor::Instrument(voice) = self {
+            voice.set_instrument(instrument);
         }
     }
 
@@ -1132,6 +1144,7 @@ impl Processor {
             (Processor::Noise(new), Processor::Noise(old)) => new.adopt(old),
             (Processor::Percussion(new), Processor::Percussion(old)) => new.adopt(old),
             (Processor::Sampler(new), Processor::Sampler(old)) => new.adopt(old),
+            (Processor::Instrument(new), Processor::Instrument(old)) => new.adopt(old),
             (Processor::Delay(new), Processor::Delay(old)) => new.adopt(old),
             (Processor::Reverb(new), Processor::Reverb(old)) => new.adopt(old),
             (Processor::Distortion(new), Processor::Distortion(old)) => new.adopt(old),

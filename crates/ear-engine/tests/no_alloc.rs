@@ -118,7 +118,24 @@ fn audio_thread_never_allocates() {
             )
             .unwrap();
     }
+    // Un instrument joué par le clavier, sons déjà chargés : le premier
+    // remplacement les demande, et le cache les garde.
+    let instrument = patch.add_node(ModuleKind::Instrument, [0.0, 0.0]);
+    patch.set_param(instrument, "program", 12.0).unwrap();
+    for (source, port, node, input) in [
+        (keyboard, "gate", instrument, "gate"),
+        (keyboard, "pitch", instrument, "pitch"),
+        (instrument, "out", out, "in"),
+    ] {
+        patch
+            .connect(
+                ear_patch::PortRef::new(source, port),
+                ear_patch::PortRef::new(node, input),
+            )
+            .unwrap();
+    }
     handle.set_patch(&patch).unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(1));
     handle.set_patch(&patch).unwrap();
     handle.set_param(filter, 0, 500.0).unwrap();
     patch.remove_node(filter).unwrap();

@@ -7,6 +7,7 @@ mod connector;
 mod error;
 mod factory;
 mod group;
+mod instrument;
 mod module;
 mod pattern;
 mod percussion;
@@ -20,6 +21,7 @@ use serde::{Deserialize, Serialize};
 pub use connector::{Connector, PortInfo};
 pub use error::PatchError;
 pub use factory::factory_presets;
+pub use instrument::{INSTRUMENT_FAMILIES, INSTRUMENTS, instrument_family};
 pub use module::{
     CLOCK_WRAP, HARMONICS, KEYBOARD_OCTAVE_CENTER, KEYBOARD_OCTAVES, KEYBOARD_VOICES,
     MATH_OPERATIONS, MAX_VOICES, ModuleCategory, ModuleKind, PARAM_PORT_PREFIX, PIANO_ROLL_BARS,

@@ -179,6 +179,8 @@ autonome »).
   filtré » (passe-haut et passe-bas qui suivent la hauteur)
 - [x] Module « Percussions » : quatorze percussions de synthèse (808 ou 909)
   jouées par la mini-notation de Strudel (`bd sd, hh*8`), rythmes tout prêts
+- [x] Module « Instrument » : les 128 instruments de General MIDI, joués par
+  une banque d'échantillons intégrée (MuseScore_General, crate `ear-bank`)
 - [ ] Vélocité du clavier MIDI, du Clavier, du Séquenceur et du Piano roll
 - [x] Boucle de lecture en mesures (barre du haut), gardée avec le projet
 - [x] Métronome : le bouton de lecture s'allume à chaque temps

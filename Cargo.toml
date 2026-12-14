@@ -11,6 +11,7 @@ repository = "https://github.com/elpideo/ear"
 publish = false
 
 [workspace.dependencies]
+ear-bank = { path = "crates/ear-bank" }
 ear-patch = { path = "crates/ear-patch" }
 ear-engine = { path = "crates/ear-engine" }
 ear-ui = { path = "crates/ear-ui" }
@@ -35,3 +36,10 @@ unsafe_op_in_unsafe_fn = "deny"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
+
+# Décompresser les instruments sans optimisation prendrait des dizaines de
+# secondes : ces deux-là sont optimisés même en développement.
+[profile.dev.package.lewton]
+opt-level = 3
+[profile.dev.package.ear-bank]
+opt-level = 3

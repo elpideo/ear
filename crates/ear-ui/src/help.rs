@@ -167,6 +167,18 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
             "Sortie vers un filtre (pour colorer le souffle) puis un VCA piloté par une \
              enveloppe.",
         ),
+        ModuleKind::Instrument => (
+            "Joue l'un des 128 instruments de General MIDI, la liste commune à tous les \
+             synthétiseurs et claviers MIDI : pianos, orgues, guitares, cordes, cuivres… \
+             Les sons sont de vraies notes enregistrées, fournies avec Ear. Le nom de \
+             l'instrument ouvre le menu, rangé par familles. Un instrument qu'on vient de \
+             choisir se charge en arrière-plan : ses premières notes peuvent tarder un \
+             instant.",
+            "« Gate » et « Hauteur » depuis un clavier, un motif ou un piano roll ; \
+             « Vélocité » depuis un motif (facultatif). Sortie directement vers la sortie \
+             générale ou un effet : l'instrument a déjà son enveloppe. Pour un accord, \
+             réglez plusieurs voix sur le clavier.",
+        ),
         ModuleKind::Sampler => (
             "Lit un fichier WAV à chaque déclenchement, transposé selon la hauteur.",
             "« Gate » depuis un clavier ou un séquenceur, « Hauteur » depuis la même \
@@ -628,6 +640,20 @@ pub(crate) fn port_help(kind: ModuleKind, port: &str, input: bool) -> Option<&'s
             "Canal gauche ; seul, il est enregistré des deux côtés."
         }
         (ModuleKind::Recorder, "right", true) => "Canal droit.",
+        (ModuleKind::Instrument, "gate", true) => {
+            "La note commence quand il passe à 1 et s'éteint quand il retombe. Sans câble, \
+             chaque changement de hauteur d'un demi-ton ou plus rejoue une note, et le son \
+             ne s'arrête que s'il s'éteint de lui-même."
+        }
+        (ModuleKind::Instrument, "pitch", true) => {
+            "Hauteur, suivie tant que la note est tenue : un LFO ajouté ici fait un vibrato. \
+             Deux sources de notes s'y additionnent (l'une transpose l'autre) : la prise \
+             est alors entourée d'orange."
+        }
+        (ModuleKind::Instrument, "velocity", true) => {
+            "Force de la note, de 0 à 1, lue à son début : elle change le volume et, pour \
+             certains instruments, le timbre. Sans câble, 0,79 (100 en MIDI)."
+        }
         (ModuleKind::Sampler, "gate", true) => "Chaque front montant relance la lecture.",
         (ModuleKind::Envelope, "gate", true) => {
             "La courbe monte quand il passe à 1 et redescend quand il retombe."
@@ -744,6 +770,13 @@ pub(crate) fn param_help(kind: ModuleKind, param: &str) -> Option<&'static str> 
             "Part de la hauteur suivie par les filtres : à 1, une octave plus haut double \
              les coupures ; à 0, elles ne bougent pas."
         }
+        (ModuleKind::Instrument, "program") => {
+            "Instrument joué, dans l'ordre de General MIDI : le rang 0 est le programme 1."
+        }
+        (ModuleKind::Instrument, "release") => {
+            "Multiplie la durée d'extinction de la note relâchée : 1 garde celle de \
+             l'instrument."
+        }
         (ModuleKind::Wavetable, "table") => "Famille de formes d'onde parcourue.",
         (ModuleKind::Wavetable, "position") => "Point de la table : du premier au dernier timbre.",
         (ModuleKind::Percussion, "kit") => {
@@ -776,6 +809,7 @@ pub(crate) fn param_help(kind: ModuleKind, param: &str) -> Option<&'static str> 
             ModuleKind::Noise
             | ModuleKind::FilteredNoise
             | ModuleKind::Percussion
+            | ModuleKind::Instrument
             | ModuleKind::Sampler
             | ModuleKind::Distortion,
             "level",

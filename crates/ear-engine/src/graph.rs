@@ -249,9 +249,10 @@ fn voice_settings(nodes: &[FlatNode]) -> VoiceSettings {
     settings
 }
 
-/// Compile un patch. À appeler hors du thread audio.
+/// Compile un patch, prêt pour un rendu hors ligne : ses instruments sont
+/// entièrement chargés. À appeler hors du thread audio.
 pub fn compile(patch: &Patch) -> Result<CompiledGraph, PatchError> {
-    compile_with(patch, &mut SampleCache::default())
+    compile_with(patch, &mut SampleCache::complete())
 }
 
 /// Compile un patch en prenant les échantillons dans `samples`, qui garde en
@@ -329,6 +330,7 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
         }
         // Un fichier illisible donne un échantillonneur muet, pas une erreur.
         let sample = node.sample.as_deref().and_then(|path| samples.get(path));
+        let instrument = samples.instrument(node);
         let scope =
             (node.kind == ModuleKind::Scope && scope_total < SCOPE_SLOTS).then_some(scope_total);
         scope_total += usize::from(node.kind == ModuleKind::Scope);
@@ -363,6 +365,9 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
                         node.notes(),
                         scope,
                     );
+                    if let Some(instrument) = &instrument {
+                        processor.set_instrument(instrument.clone());
+                    }
                     processor.set_program(&segments);
                     processor.set_pattern(
                         &pattern_notes,

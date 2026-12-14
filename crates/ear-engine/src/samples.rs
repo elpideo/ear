@@ -4,7 +4,8 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use ear_patch::{ModuleKind, Patch};
+use ear_bank::Instrument;
+use ear_patch::{ModuleKind, Node, Patch};
 
 pub use crate::effects::SampleData;
 
@@ -38,9 +39,41 @@ pub fn load_wav(path: &Path) -> Result<SampleData, hound::Error> {
 #[derive(Default)]
 pub struct SampleCache {
     loaded: HashMap<String, Arc<SampleData>>,
+    /// Instruments du patch, par numéro de programme.
+    instruments: HashMap<usize, Arc<Instrument>>,
+    /// Attendre que les instruments soient entièrement décompressés.
+    complete: bool,
+}
+
+/// Numéro de programme d'un module « Instrument ».
+fn program(node: &Node) -> Option<usize> {
+    (node.kind == ModuleKind::Instrument)
+        .then(|| node.param("program").unwrap_or(0.0).max(0.0) as usize)
 }
 
 impl SampleCache {
+    /// Cache d'un rendu hors ligne, qui attend que les instruments soient
+    /// prêts au lieu de les laisser arriver pendant la lecture.
+    pub fn complete() -> Self {
+        Self {
+            complete: true,
+            ..Self::default()
+        }
+    }
+
+    /// Instrument d'un module « Instrument » ; `None` pour les autres.
+    pub fn instrument(&mut self, node: &Node) -> Option<Arc<Instrument>> {
+        let program = program(node)?;
+        let instrument = self
+            .instruments
+            .entry(program)
+            .or_insert_with(|| Instrument::load(program));
+        if self.complete {
+            instrument.wait();
+        }
+        Some(instrument.clone())
+    }
+
     /// Renvoie l'échantillon du fichier `path`, ou `None` s'il est illisible.
     pub fn get(&mut self, path: &str) -> Option<Arc<SampleData>> {
         if let Some(data) = self.loaded.get(path) {
@@ -59,6 +92,10 @@ impl SampleCache {
                 .iter()
                 .any(|n| n.kind == ModuleKind::Sampler && n.sample.as_deref() == Some(path))
         });
+        // Un instrument sert tant qu'un graphe le tient, même au fond d'un
+        // groupe.
+        self.instruments
+            .retain(|_, instrument| Arc::strong_count(instrument) > 1);
     }
 }
 

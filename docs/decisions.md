@@ -90,6 +90,21 @@ Les liaisons VST3 utilisées par `nih-plug` imposent la GPLv3 aux binaires
 VST3. Adopter cette licence pour tout le projet permet de distribuer les
 formats CLAP et VST3 sans restriction.
 
+## Instruments : une banque d'échantillons intégrée
+
+**Décision : MuseScore_General (SF3, licence MIT), intégrée au binaire.**
+
+General MIDI fixe les noms des 128 instruments, pas leurs sons. Les imiter
+par synthèse aurait demandé 128 réglages à la main pour un résultat peu
+crédible. La banque ajoute 40 Mo au dépôt et à chaque binaire ; en échange,
+tout marche hors ligne et un patch sonne pareil partout.
+
+La lecture est écrite dans le moteur : les synthétiseurs SoundFont existants
+gèrent eux-mêmes leurs notes et leurs canaux, ce qui ne va pas avec des nœuds
+polyphoniques à hauteur continue. Seul l'instrument choisi est décompressé,
+sur des fils à part ; le thread audio lit chaque échantillon dès qu'il est
+prêt, sans verrou. Un rendu hors ligne attend qu'ils le soient tous.
+
 ## Les notes passent par un nœud
 
 **Décision : le clavier est un module du graphe.**
