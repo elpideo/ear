@@ -16,7 +16,7 @@ use crate::effects::{Delay, Distortion, Math, Mixer, Module, Noise, Reverb, Samp
 use crate::engine::Transport;
 use crate::listen::Transcriber;
 use crate::meters::MeterBank;
-use crate::modules::{Chorus, Compressor, Phaser, Wavetable};
+use crate::modules::{Chorus, Compressor, FilteredNoise, Harmonics, Phaser, Wavetable};
 use crate::percussion::Percussion;
 use crate::timeline::Timeline;
 
@@ -783,6 +783,8 @@ pub(crate) enum Processor {
     Phaser(Phaser),
     Compressor(Compressor),
     Wavetable(Wavetable),
+    Harmonics(Harmonics),
+    FilteredNoise(FilteredNoise),
 }
 
 /// Applique la même expression à celui des modules de [`crate::effects`]
@@ -802,6 +804,8 @@ macro_rules! with_module {
             Processor::Phaser($module) => $action,
             Processor::Compressor($module) => $action,
             Processor::Wavetable($module) => $action,
+            Processor::Harmonics($module) => $action,
+            Processor::FilteredNoise($module) => $action,
             $other => $fallback,
         }
     };
@@ -912,6 +916,8 @@ impl Processor {
             ModuleKind::Phaser => Processor::Phaser(Phaser::new()),
             ModuleKind::Compressor => Processor::Compressor(Compressor::new()),
             ModuleKind::Wavetable => Processor::Wavetable(Wavetable::new()),
+            ModuleKind::Harmonics => Processor::Harmonics(Harmonics::new()),
+            ModuleKind::FilteredNoise => Processor::FilteredNoise(FilteredNoise::new(voice)),
         };
         for (index, value) in params.into_iter().enumerate() {
             processor.set_param(index, value);
@@ -1135,6 +1141,8 @@ impl Processor {
             (Processor::Phaser(new), Processor::Phaser(old)) => new.adopt(old),
             (Processor::Compressor(new), Processor::Compressor(old)) => new.adopt(old),
             (Processor::Wavetable(new), Processor::Wavetable(old)) => new.adopt(old),
+            (Processor::Harmonics(new), Processor::Harmonics(old)) => new.adopt(old),
+            (Processor::FilteredNoise(new), Processor::FilteredNoise(old)) => new.adopt(old),
             _ => {}
         }
     }

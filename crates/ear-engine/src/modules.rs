@@ -1,5 +1,5 @@
-//! Modules du jalon 4 : chorus, phaser, compresseur, oscillateur à table
-//! d'ondes.
+//! Chorus, phaser, compresseur, oscillateurs à table d'ondes et additif,
+//! bruit filtré.
 //!
 //! Comme dans [`crate::effects`], tout l'état est explicite et alloué à la
 //! compilation du graphe : rien ici n'alloue pendant le traitement.
@@ -7,8 +7,10 @@
 use std::f32::consts::{PI, TAU};
 use std::sync::OnceLock;
 
+use ear_patch::HARMONICS;
+
 use crate::dsp::{Context, MAX_BLOCK, MAX_INPUTS, Smoothed, midi_to_hz};
-use crate::effects::{MAX_SAMPLE_RATE, Module};
+use crate::effects::{MAX_SAMPLE_RATE, Module, noise_seed, white};
 
 /// Chorus stéréo : deux lectures d'une même ligne à retard, modulées en
 /// quadrature.
@@ -487,6 +489,212 @@ impl Module for Wavetable {
     }
 }
 
+/// Oscillateur additif : la fondamentale et ses harmoniques suivantes, des
+/// sinusoïdes dont chacune a son niveau.
+#[derive(Clone, Debug)]
+pub(crate) struct Harmonics {
+    levels: [Smoothed; HARMONICS],
+    tune: f32,
+    fine: f32,
+    detune: Smoothed,
+    phase: f32,
+}
+
+impl Harmonics {
+    pub fn new() -> Self {
+        Self {
+            levels: [Smoothed::new(0.0); HARMONICS],
+            tune: 0.0,
+            fine: 0.0,
+            detune: Smoothed::new(0.0),
+            phase: 0.0,
+        }
+    }
+}
+
+impl Module for Harmonics {
+    fn set_param(&mut self, index: usize, value: f32) {
+        match index {
+            _ if index < HARMONICS => self.levels[index].set(value),
+            _ if index == HARMONICS => self.tune = value,
+            _ => self.fine = value,
+        }
+        self.detune.set(self.tune + self.fine / 100.0);
+    }
+
+    fn smoothed(&mut self, f: &mut dyn FnMut(&mut Smoothed)) {
+        self.levels.iter_mut().for_each(&mut *f);
+        f(&mut self.detune);
+    }
+
+    fn adopt(&mut self, old: &Self) {
+        self.phase = old.phase;
+        self.detune.adopt(&old.detune);
+        for (new, old) in self.levels.iter_mut().zip(&old.levels) {
+            new.adopt(old);
+        }
+    }
+
+    fn reset(&mut self) {
+        self.phase = 0.0;
+    }
+
+    fn process(
+        &mut self,
+        ctx: &Context,
+        inputs: &[[f32; MAX_BLOCK]; MAX_INPUTS],
+        _connected: [bool; MAX_INPUTS],
+        out: &mut [f32],
+    ) {
+        let max_hz = ctx.sample_rate * 0.45;
+        for (i, out) in out.iter_mut().enumerate() {
+            let note = 60.0 + self.detune.next() + 12.0 * inputs[0][i];
+            let hz = midi_to_hz(note).clamp(0.0, max_hz);
+            let mut sum = 0.0;
+            let mut total = 0.0;
+            for (index, level) in self.levels.iter_mut().enumerate() {
+                let rank = (index + 1) as f32;
+                let level = level.next();
+                total += level;
+                // Une harmonique trop aiguë s'efface au lieu de se replier.
+                let room = ((max_hz - hz * rank) / (0.05 * max_hz)).clamp(0.0, 1.0);
+                if level * room > 0.0 {
+                    sum += level * room * (TAU * rank * self.phase).sin();
+                }
+            }
+            // La somme ne dépasse jamais 1, quels que soient les niveaux.
+            *out = sum / total.max(1.0);
+            self.phase = (self.phase + hz / ctx.sample_rate).fract();
+        }
+    }
+}
+
+/// Filtre du second ordre (variable d'état, forme trapézoïdale).
+#[derive(Copy, Clone, Debug, Default)]
+struct StateVariable {
+    ic1: f32,
+    ic2: f32,
+}
+
+impl StateVariable {
+    /// Sorties passe-bas et passe-haut ; `g` donne la coupure, `k`
+    /// l'amortissement.
+    fn next(&mut self, g: f32, k: f32, input: f32) -> (f32, f32) {
+        let v3 = input - self.ic2;
+        let v1 = (self.ic1 + g * v3) / (1.0 + g * (g + k));
+        let v2 = self.ic2 + g * v1;
+        self.ic1 = 2.0 * v1 - self.ic1;
+        self.ic2 = 2.0 * v2 - self.ic2;
+        (v2, input - k * v1 - v2)
+    }
+}
+
+/// Bruit blanc entre un passe-haut et un passe-bas, que la hauteur reçue
+/// déplace ensemble. Serrés l'un contre l'autre et résonants, ils en font un
+/// souffle qui chante la note.
+#[derive(Clone, Debug)]
+pub(crate) struct FilteredNoise {
+    highpass: Smoothed,
+    lowpass: Smoothed,
+    resonance: Smoothed,
+    tracking: Smoothed,
+    level: Smoothed,
+    /// Pente de 24 dB par octave : chaque filtre est doublé.
+    steep: bool,
+    high: [StateVariable; 2],
+    low: [StateVariable; 2],
+    seed: u32,
+    state: u32,
+}
+
+impl FilteredNoise {
+    /// Amortissement d'un filtre sans résonance.
+    const FLAT: f32 = std::f32::consts::SQRT_2;
+
+    pub fn new(voice: usize) -> Self {
+        let seed = noise_seed(voice);
+        Self {
+            highpass: Smoothed::new(200.0),
+            lowpass: Smoothed::new(1_000.0),
+            resonance: Smoothed::new(0.3),
+            tracking: Smoothed::new(1.0),
+            level: Smoothed::new(1.0),
+            steep: false,
+            high: Default::default(),
+            low: Default::default(),
+            seed,
+            state: seed,
+        }
+    }
+}
+
+impl Module for FilteredNoise {
+    fn set_param(&mut self, index: usize, value: f32) {
+        match index {
+            0 => self.highpass.set(value),
+            1 => self.lowpass.set(value),
+            2 => self.resonance.set(value),
+            3 => self.steep = value >= 0.5,
+            4 => self.tracking.set(value),
+            5 => self.level.set(value),
+            _ => {}
+        }
+    }
+
+    fn smoothed(&mut self, f: &mut dyn FnMut(&mut Smoothed)) {
+        f(&mut self.highpass);
+        f(&mut self.lowpass);
+        f(&mut self.resonance);
+        f(&mut self.tracking);
+        f(&mut self.level);
+    }
+
+    fn adopt(&mut self, old: &Self) {
+        self.high = old.high;
+        self.low = old.low;
+        self.state = old.state;
+        self.highpass.adopt(&old.highpass);
+        self.lowpass.adopt(&old.lowpass);
+        self.resonance.adopt(&old.resonance);
+        self.tracking.adopt(&old.tracking);
+        self.level.adopt(&old.level);
+    }
+
+    fn reset(&mut self) {
+        self.high = Default::default();
+        self.low = Default::default();
+        self.state = self.seed;
+    }
+
+    fn process(
+        &mut self,
+        ctx: &Context,
+        inputs: &[[f32; MAX_BLOCK]; MAX_INPUTS],
+        _connected: [bool; MAX_INPUTS],
+        out: &mut [f32],
+    ) {
+        let max_hz = (ctx.sample_rate * 0.45).min(20_000.0);
+        for (i, out) in out.iter_mut().enumerate() {
+            let shift = (self.tracking.next() * inputs[0][i])
+                .clamp(-10.0, 10.0)
+                .exp2();
+            let g = |hz: f32| (PI * (hz * shift).clamp(20.0, max_hz) / ctx.sample_rate).tan();
+            let (high, low) = (g(self.highpass.next()), g(self.lowpass.next()));
+            let k = Self::FLAT - (Self::FLAT - 0.06) * self.resonance.next();
+            let mut x = white(&mut self.state);
+            if self.steep {
+                x = self.high[1].next(high, Self::FLAT, x).1;
+                x = self.low[1].next(low, Self::FLAT, x).0;
+            }
+            x = self.high[0].next(high, k, x).1;
+            x = self.low[0].next(low, k, x).0;
+            // La résonance gonfle le bruit : `k` compense, et une saturation
+            // douce arrête les pointes qui restent.
+            *out = (x * k / Self::FLAT * self.level.next()).tanh();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -539,6 +747,110 @@ mod tests {
             .windows(2)
             .filter(|w| w[0] <= 0.0 && w[1] > 0.0)
             .count()
+    }
+
+    /// Amplitude de la composante de fréquence `hz`.
+    fn component(samples: &[f32], hz: f32) -> f32 {
+        let (mut re, mut im) = (0.0f64, 0.0f64);
+        for (i, &x) in samples.iter().enumerate() {
+            let angle = std::f64::consts::TAU * f64::from(hz) * i as f64 / f64::from(SR);
+            re += f64::from(x) * angle.cos();
+            im += f64::from(x) * angle.sin();
+        }
+        (2.0 * re.hypot(im) / samples.len() as f64) as f32
+    }
+
+    fn rms(samples: &[f32]) -> f32 {
+        (samples.iter().map(|x| x * x).sum::<f32>() / samples.len() as f32).sqrt()
+    }
+
+    /// Module réglé par `params`, sans attendre le lissage.
+    fn ready<M: Module>(mut module: M, params: &[f32]) -> M {
+        for (index, &value) in params.iter().enumerate() {
+            module.set_param(index, value);
+        }
+        module.smoothed(&mut |s| s.snap());
+        module
+    }
+
+    #[test]
+    fn each_harmonic_has_its_own_level() {
+        // Un la 440 : neuf demi-tons au-dessus du do central.
+        let levels = [0.3, 0.0, 0.2, 0.1, 0.0, 0.25];
+        let mut osc = ready(Harmonics::new(), &levels);
+        let [out, _] = run(&mut osc, &[&|_| 0.75], 48_000);
+        for (index, level) in levels.into_iter().enumerate() {
+            let found = component(&out, 440.0 * (index + 1) as f32);
+            assert!((found - level).abs() < 0.005, "{index} : {found}");
+        }
+        // Tous au maximum, la somme reste dans les bornes.
+        let mut osc = ready(Harmonics::new(), &[1.0; HARMONICS]);
+        let [out, _] = run(&mut osc, &[&|_| 0.0], 48_000);
+        assert!(peak(&out) <= 1.0 && peak(&out) > 0.5);
+        // Une note très aiguë : les harmoniques hors de portée se taisent.
+        let mut osc = ready(Harmonics::new(), &[0.5; HARMONICS]);
+        let [out, _] = run(&mut osc, &[&|_| 5.75], 48_000);
+        let aliased = SR - 14_080.0 * 2.0;
+        assert!(component(&out, 14_080.0) > 0.1);
+        assert!(component(&out, aliased) < 0.001);
+    }
+
+    #[test]
+    fn filtered_noise_follows_the_pitch() {
+        // Bruit serré autour du do central, en pente raide.
+        let crossings = |pitch: f32, tracking: f32| {
+            let params = [261.6, 261.6, 0.8, 1.0, tracking, 1.0];
+            let mut noise = ready(FilteredNoise::new(0), &params);
+            let [out, _] = run(&mut noise, &[&|_| pitch], 96_000);
+            rising_crossings(&out[4_800..]) as f32 / (91_200.0 / SR)
+        };
+        for (pitch, tracking, wanted) in [(0.0, 1.0, 261.6), (2.0, 1.0, 1_046.5), (2.0, 0.0, 261.6)]
+        {
+            let hz = crossings(pitch, tracking);
+            assert!((hz / wanted - 1.0).abs() < 0.1, "{hz} au lieu de {wanted}");
+        }
+    }
+
+    #[test]
+    fn filtered_noise_keeps_what_lies_between_its_filters() {
+        // Énergie de part et d'autre de 1 kHz, par un passe-bas et un
+        // passe-haut de mesure.
+        let split = |params: &[f32]| {
+            let [out, _] = run(&mut ready(FilteredNoise::new(0), params), &[], 96_000);
+            let g = (PI * 1_000.0 / SR).tan();
+            let mut filter = StateVariable::default();
+            let parts: Vec<(f32, f32)> = out
+                .iter()
+                .map(|&x| filter.next(g, FilteredNoise::FLAT, x))
+                .collect();
+            let low: Vec<f32> = parts.iter().map(|p| p.0).collect();
+            let high: Vec<f32> = parts.iter().map(|p| p.1).collect();
+            (rms(&low), rms(&high))
+        };
+        let (low, high) = split(&[20.0, 200.0, 0.0, 1.0]);
+        assert!(low > high * 10.0, "grave : {low} {high}");
+        let (low, high) = split(&[5_000.0, 20_000.0, 0.0, 1.0]);
+        assert!(high > low * 10.0, "aigu : {low} {high}");
+        // La pente raide coupe davantage.
+        let (_, gentle) = split(&[20.0, 200.0, 0.0, 0.0]);
+        let (_, steep) = split(&[20.0, 200.0, 0.0, 1.0]);
+        assert!(steep < gentle * 0.5, "{steep} {gentle}");
+    }
+
+    #[test]
+    fn filtered_noise_stays_audible_and_bounded() {
+        for resonance in [0.0, 0.5, 1.0] {
+            for (high, low) in [(200.0, 1_000.0), (261.6, 261.6), (8_000.0, 8_000.0)] {
+                for steep in [0.0, 1.0] {
+                    let params = [high, low, resonance, steep, 1.0, 1.0];
+                    let mut noise = ready(FilteredNoise::new(0), &params);
+                    let [out, _] = run(&mut noise, &[], 48_000);
+                    let level = rms(&out[4_800..]);
+                    assert!((0.005..0.7).contains(&level), "{params:?} : {level}");
+                    assert!(peak(&out) <= 1.0);
+                }
+            }
+        }
     }
 
     #[test]

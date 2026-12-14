@@ -229,6 +229,10 @@ pub enum ModuleKind {
     Vca,
     Output,
     Noise,
+    /// Synthèse additive : une sinusoïde et ses cinq harmoniques suivantes.
+    Harmonics,
+    /// Bruit entre un passe-haut et un passe-bas qui suivent une hauteur.
+    FilteredNoise,
     /// Boîte à rythmes jouée par un motif écrit en texte.
     Percussion,
     /// Lecteur d'échantillon (fichier WAV), déclenché par un gate.
@@ -314,6 +318,7 @@ const ENVELOPE_INPUTS: &[Port] = &[
 ];
 /// L'entrée « FM » module la phase : on y branche un autre oscillateur.
 const OSCILLATOR_INPUTS: &[Port] = &[port("pitch", "Hauteur", Control), port("fm", "FM", Control)];
+const PITCH_INPUT: &[Port] = &[port("pitch", "Hauteur", Control)];
 const WAVETABLE_INPUTS: &[Port] = &[
     port("pitch", "Hauteur", Control),
     port("position", "Position", Control),
@@ -605,6 +610,32 @@ const PATTERN_PARAMS: &[Param] = &[
         .structural(),
 ];
 
+/// Nombre de sinusoïdes du module « Harmoniques », fondamentale comprise.
+/// Leurs niveaux sont ses premiers réglages.
+pub const HARMONICS: usize = 6;
+const HARMONICS_PARAMS: &[Param] = &[
+    Param::continuous("level1", "Fondam.", 0.0, 1.0, 1.0, "", Linear),
+    Param::continuous("level2", "Harm. 2", 0.0, 1.0, 0.5, "", Linear),
+    Param::continuous("level3", "Harm. 3", 0.0, 1.0, 0.35, "", Linear),
+    Param::continuous("level4", "Harm. 4", 0.0, 1.0, 0.25, "", Linear),
+    Param::continuous("level5", "Harm. 5", 0.0, 1.0, 0.2, "", Linear),
+    Param::continuous("level6", "Harm. 6", 0.0, 1.0, 0.15, "", Linear),
+    Param::continuous("tune", "Accord", -36.0, 36.0, 0.0, "dt", Linear),
+    Param::continuous("fine", "Fin", -100.0, 100.0, 0.0, "ct", Linear),
+];
+
+/// Réglages du bruit filtré. Les coupures valent pour le do central : la
+/// hauteur reçue les déplace, selon le suivi.
+#[rustfmt::skip]
+const FILTERED_NOISE_PARAMS: &[Param] = &[
+    Param::continuous("highpass", "Passe-haut", 20.0, 20_000.0, 200.0, "Hz", Logarithmic),
+    Param::continuous("lowpass", "Passe-bas", 20.0, 20_000.0, 1_000.0, "Hz", Logarithmic),
+    Param::continuous("resonance", "Résonance", 0.0, 1.0, 0.3, "", Linear),
+    Param::choice("slope", "Pente", &["12 dB", "24 dB"], 0),
+    Param::continuous("tracking", "Suivi", 0.0, 1.0, 1.0, "", Linear),
+    Param::continuous("level", "Niveau", 0.0, 4.0, 1.0, "", Linear),
+];
+
 /// Réglages des percussions : la boîte à rythmes imitée, puis un accord et
 /// une résonance pour toutes, et la graine du hasard.
 const PERCUSSION_PARAMS: &[Param] = &[
@@ -653,7 +684,7 @@ impl ModuleKind {
     }
 
     /// Tous les modules, dans l'ordre du menu d'ajout.
-    pub const ALL: [ModuleKind; 29] = [
+    pub const ALL: [ModuleKind; 31] = [
         ModuleKind::Tempo,
         ModuleKind::Keyboard,
         ModuleKind::Sequencer,
@@ -662,7 +693,9 @@ impl ModuleKind {
         ModuleKind::Transcriber,
         ModuleKind::Oscillator,
         ModuleKind::Wavetable,
+        ModuleKind::Harmonics,
         ModuleKind::Noise,
+        ModuleKind::FilteredNoise,
         ModuleKind::Percussion,
         ModuleKind::Sampler,
         ModuleKind::Microphone,
@@ -686,7 +719,7 @@ impl ModuleKind {
     ];
 
     /// Tous les types de module, y compris ceux des sous-patchs.
-    pub const EVERY: [ModuleKind; 32] = [
+    pub const EVERY: [ModuleKind; 34] = [
         ModuleKind::Tempo,
         ModuleKind::Keyboard,
         ModuleKind::Sequencer,
@@ -695,7 +728,9 @@ impl ModuleKind {
         ModuleKind::Transcriber,
         ModuleKind::Oscillator,
         ModuleKind::Wavetable,
+        ModuleKind::Harmonics,
         ModuleKind::Noise,
+        ModuleKind::FilteredNoise,
         ModuleKind::Percussion,
         ModuleKind::Sampler,
         ModuleKind::Microphone,
@@ -732,6 +767,8 @@ impl ModuleKind {
             ModuleKind::Vca => "vca",
             ModuleKind::Output => "output",
             ModuleKind::Noise => "noise",
+            ModuleKind::Harmonics => "harmonics",
+            ModuleKind::FilteredNoise => "filtered_noise",
             ModuleKind::Percussion => "percussion",
             ModuleKind::Sampler => "sampler",
             ModuleKind::Wavetable => "wavetable",
@@ -771,6 +808,8 @@ impl ModuleKind {
             | ModuleKind::Transcriber => ModuleCategory::Notes,
             ModuleKind::Oscillator
             | ModuleKind::Wavetable
+            | ModuleKind::Harmonics
+            | ModuleKind::FilteredNoise
             | ModuleKind::Noise
             | ModuleKind::Percussion
             | ModuleKind::Sampler => ModuleCategory::Sound,
@@ -809,6 +848,8 @@ impl ModuleKind {
             ModuleKind::Vca => "VCA",
             ModuleKind::Output => "Sortie",
             ModuleKind::Noise => "Bruit",
+            ModuleKind::Harmonics => "Harmoniques",
+            ModuleKind::FilteredNoise => "Bruit filtré",
             ModuleKind::Percussion => "Percussions",
             ModuleKind::Sampler => "Échantillonneur",
             ModuleKind::Wavetable => "Table d'ondes",
@@ -862,6 +903,7 @@ impl ModuleKind {
             | ModuleKind::Phaser
             | ModuleKind::Transcriber => AUDIO_INPUT,
             ModuleKind::Wavetable => WAVETABLE_INPUTS,
+            ModuleKind::Harmonics | ModuleKind::FilteredNoise => PITCH_INPUT,
             ModuleKind::Compressor => COMPRESSOR_INPUTS,
             ModuleKind::Mixer => MIXER_INPUTS,
             ModuleKind::Pan => PAN_INPUTS,
@@ -882,6 +924,8 @@ impl ModuleKind {
             ModuleKind::Oscillator
             | ModuleKind::Filter
             | ModuleKind::Vca
+            | ModuleKind::Harmonics
+            | ModuleKind::FilteredNoise
             | ModuleKind::Noise
             | ModuleKind::Percussion
             | ModuleKind::Sampler
@@ -915,6 +959,8 @@ impl ModuleKind {
             ModuleKind::Vca => VCA_PARAMS,
             ModuleKind::Output => OUTPUT_PARAMS,
             ModuleKind::Noise => NOISE_PARAMS,
+            ModuleKind::Harmonics => HARMONICS_PARAMS,
+            ModuleKind::FilteredNoise => FILTERED_NOISE_PARAMS,
             ModuleKind::Percussion => PERCUSSION_PARAMS,
             ModuleKind::Sampler => SAMPLER_PARAMS,
             ModuleKind::Wavetable => WAVETABLE_PARAMS,

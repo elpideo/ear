@@ -142,6 +142,25 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
              un VCA. Branchez un LFO ou une enveloppe sur « Position » pour que le timbre \
              évolue.",
         ),
+        ModuleKind::Harmonics => (
+            "Oscillateur additif : à partir d'une hauteur, une sinusoïde (la fondamentale) \
+             et ses cinq harmoniques suivantes, à 2, 3, 4, 5 et 6 fois sa fréquence. \
+             Chacune a son niveau, comme les tirettes d'un orgue : c'est leur dosage qui \
+             fait le timbre. Au-delà d'un total de 1, le volume est ramené à 1.",
+            "Comme un oscillateur : « Hauteur » depuis un clavier ou un motif, sortie vers \
+             un VCA. Branchez une enveloppe sur la prise d'un niveau pour qu'une harmonique \
+             s'éteigne avant les autres.",
+        ),
+        ModuleKind::FilteredNoise => (
+            "Bruit blanc entre deux filtres : le passe-haut retire ce qui est en dessous de \
+             sa coupure, le passe-bas ce qui est au-dessus de la sienne. Les coupures \
+             affichées valent pour le do central (c4) ; la hauteur reçue les déplace \
+             ensemble. Coupures proches et résonance forte : le souffle chante la note. \
+             Coupures éloignées : un simple souffle coloré. Passe-haut au-dessus du \
+             passe-bas : il ne reste presque rien.",
+            "« Hauteur » depuis un clavier ou un motif (facultatif), sortie vers un VCA \
+             piloté par une enveloppe. Pour un vent, un LFO lent sur « Hauteur ».",
+        ),
         ModuleKind::Noise => (
             "Bruit blanc : un souffle qui contient toutes les fréquences. Utile pour les \
              percussions, le vent, les attaques.",
@@ -697,6 +716,34 @@ pub(crate) fn param_help(kind: ModuleKind, param: &str) -> Option<&'static str> 
         (ModuleKind::PianoRoll, "bars") => "Longueur de la boucle, en mesures de quatre temps.",
         (ModuleKind::Oscillator | ModuleKind::Lfo, "waveform") => "Forme de l'onde.",
         (ModuleKind::Oscillator, "fm") => "Profondeur de la modulation reçue sur l'entrée « FM ».",
+        (ModuleKind::Harmonics, "level1") => "Niveau de la fondamentale, la note elle-même.",
+        (ModuleKind::Harmonics, "level2") => "Niveau à 2 fois la fréquence : l'octave.",
+        (ModuleKind::Harmonics, "level3") => {
+            "Niveau à 3 fois la fréquence : une octave et une quinte."
+        }
+        (ModuleKind::Harmonics, "level4") => "Niveau à 4 fois la fréquence : deux octaves.",
+        (ModuleKind::Harmonics, "level5") => {
+            "Niveau à 5 fois la fréquence : deux octaves et une tierce majeure."
+        }
+        (ModuleKind::Harmonics, "level6") => {
+            "Niveau à 6 fois la fréquence : deux octaves et une quinte."
+        }
+        (ModuleKind::FilteredNoise, "highpass") => {
+            "Fréquence en dessous de laquelle les graves sont retirés, pour un do central."
+        }
+        (ModuleKind::FilteredNoise, "lowpass") => {
+            "Fréquence au-dessus de laquelle les aigus sont retirés, pour un do central."
+        }
+        (ModuleKind::FilteredNoise, "resonance") => {
+            "Accentue les fréquences proches des deux coupures : le bruit prend une hauteur."
+        }
+        (ModuleKind::FilteredNoise, "slope") => {
+            "Force des filtres : 24 dB par octave coupe plus net que 12."
+        }
+        (ModuleKind::FilteredNoise, "tracking") => {
+            "Part de la hauteur suivie par les filtres : à 1, une octave plus haut double \
+             les coupures ; à 0, elles ne bougent pas."
+        }
         (ModuleKind::Wavetable, "table") => "Famille de formes d'onde parcourue.",
         (ModuleKind::Wavetable, "position") => "Point de la table : du premier au dernier timbre.",
         (ModuleKind::Percussion, "kit") => {
@@ -727,6 +774,7 @@ pub(crate) fn param_help(kind: ModuleKind, param: &str) -> Option<&'static str> 
         (ModuleKind::Output, "volume") => "Volume général.",
         (
             ModuleKind::Noise
+            | ModuleKind::FilteredNoise
             | ModuleKind::Percussion
             | ModuleKind::Sampler
             | ModuleKind::Distortion,

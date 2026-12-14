@@ -69,6 +69,11 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   voix que de notes jouées ensemble, et ses notes jouées s'allument dans le
   texte. Ses réglages : la durée du gate, une transposition et la graine du
   hasard.
+- Le module « Harmoniques » est un oscillateur additif : une sinusoïde et ses
+  cinq harmoniques suivantes, dont les six niveaux se règlent.
+- Le module « Bruit filtré » passe un bruit blanc entre un passe-haut et un
+  passe-bas (résonance, pente de 12 ou 24 dB) que l'entrée « Hauteur » déplace
+  ensemble : du souffle coloré au bruit qui chante la note.
 - Le module « Percussions » est une boîte à rythmes écrite dans la même
   mini-notation : `bd sd [bd bd] sd, hh*8`. Les noms sont ceux de Strudel :
   `bd` grosse caisse, `sd` caisse claire, `rim`, `cp`, `hh` et `oh`

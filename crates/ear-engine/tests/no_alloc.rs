@@ -106,6 +106,8 @@ fn audio_thread_never_allocates() {
     for kind in [
         ModuleKind::Noise,
         ModuleKind::Wavetable,
+        ModuleKind::Harmonics,
+        ModuleKind::FilteredNoise,
         ModuleKind::Percussion,
     ] {
         let source = patch.add_node(kind, [0.0, 0.0]);
