@@ -173,6 +173,8 @@ autonome »).
   répété tous les 16 cycles, polymétrie (`{ }`, `%n`), poids dans `< >`
 - [x] Motif : vélocité (`:v`, sortie « Vélocité ») et durée par note (`:d`) ;
   entrée « Vélocité » de l'enveloppe, qui règle la hauteur du pic
+- [x] Motif : trois réglages libres par note (`:x`, `:y`, `:z`, de -1 à 1) avec
+  leurs sorties « X », « Y » et « Z »
 - [ ] Vélocité du clavier MIDI, du Clavier, du Séquenceur et du Piano roll
 - [x] Boucle de lecture en mesures (barre du haut), gardée avec le projet
 - [x] Métronome : le bouton de lecture s'allume à chaque temps

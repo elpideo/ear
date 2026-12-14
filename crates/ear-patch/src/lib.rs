@@ -118,6 +118,10 @@ pub struct ClipNote {
     /// Vélocité, de 0 à 1.
     #[serde(default = "full_velocity", skip_serializing_if = "is_full_velocity")]
     pub velocity: f32,
+    /// Réglages libres X, Y et Z, de -1 à 1 : seul le Motif en donne, par
+    /// `:x`, `:y` et `:z`. Ils ne s'enregistrent pas avec un piano roll.
+    #[serde(skip)]
+    pub controls: [f32; 3],
 }
 
 fn full_velocity() -> f32 {

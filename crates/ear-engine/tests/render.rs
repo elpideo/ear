@@ -535,6 +535,7 @@ fn a_piano_roll_plays_chords_without_any_keyboard() {
         length: 4.0,
         note,
         velocity: 1.0,
+        controls: [0.0; 3],
     };
     patch
         .set_notes(roll, vec![note(60), note(64), note(67)])
@@ -927,6 +928,26 @@ fn a_pattern_gives_each_note_its_velocity_and_duration() {
         0.0,
         "la note s'arrête à mi-pas"
     );
+}
+
+#[test]
+fn a_pattern_gives_its_free_controls_to_its_own_outputs() {
+    let playing = Transport {
+        playing: true,
+        tempo: 120.0,
+        beats: 0.0,
+    };
+    // Deux pas d'une seconde ; chaque réglage sort par sa prise.
+    let text = "c4:x0.5:y-1 e4:z0.25:d0.5";
+    for (port, first, second) in [("x", 0.5, 0.0), ("y", -1.0, 0.0), ("z", 0.0, 0.25)] {
+        let (patch, _) = pattern_patch(text, port);
+        let out = render_with(&patch, SR, 2.0, &[], playing).unwrap();
+        let at = |t: f64| out[(t * f64::from(SR)) as usize];
+        assert!((at(0.5) - first).abs() < 1e-6, "{port} : {}", at(0.5));
+        assert!((at(1.25) - second).abs() < 1e-6, "{port} : {}", at(1.25));
+        // Tenu pendant le silence qui suit la note.
+        assert!((at(1.75) - second).abs() < 1e-6, "{port} : {}", at(1.75));
+    }
 }
 
 #[test]

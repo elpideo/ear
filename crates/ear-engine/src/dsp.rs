@@ -24,7 +24,7 @@ pub const MAX_BLOCK: usize = 64;
 /// Nombre maximal d'entrées d'un module.
 pub(crate) const MAX_INPUTS: usize = 4;
 /// Nombre maximal de sorties d'un module.
-pub(crate) const MAX_OUTPUTS: usize = 4;
+pub(crate) const MAX_OUTPUTS: usize = 6;
 /// Note MIDI de référence : hauteur d'un oscillateur dont l'entrée de
 /// hauteur vaut zéro (do central).
 pub(crate) const REFERENCE_NOTE: f32 = 60.0;
@@ -459,6 +459,8 @@ pub(crate) struct PianoRoll {
     pitch: f32,
     /// Vélocité de la dernière note jouée, tenue de même.
     velocity: f32,
+    /// Réglages X, Y et Z de la dernière note jouée, tenus de même.
+    controls: [f32; 3],
     clock: ClockReader,
     /// Part de chaque note pendant laquelle le gate reste ouvert.
     gate: f64,
@@ -484,6 +486,7 @@ impl PianoRoll {
             playing: None,
             pitch: 0.0,
             velocity: 1.0,
+            controls: [0.0; 3],
             clock: ClockReader::default(),
             gate: 1.0,
             transpose: 0.0,
@@ -508,13 +511,15 @@ impl PianoRoll {
             .collect()
     }
 
+    /// `extras` : les sorties que seul le Motif possède, vélocité puis X, Y
+    /// et Z ; vide pour le piano roll.
     fn process(
         &mut self,
         ctx: &Context,
         clock: Option<&[f32]>,
         pitch: &mut [f32],
         gate: &mut [f32],
-        mut velocity: Option<&mut [f32]>,
+        extras: &mut [[f32; MAX_BLOCK]],
     ) {
         let transport = ctx.transport;
         let beats_per_sample = transport.tempo / 60.0 / f64::from(ctx.sample_rate);
@@ -537,9 +542,11 @@ impl PianoRoll {
                 let note = f32::from(self.notes[index].note) + self.transpose;
                 self.pitch = (note - REFERENCE_NOTE) / 12.0;
                 self.velocity = self.notes[index].velocity;
+                self.controls = self.notes[index].controls;
             }
-            if let Some(velocity) = velocity.as_deref_mut() {
-                velocity[i] = self.velocity;
+            let [x, y, z] = self.controls;
+            for (out, value) in extras.iter_mut().zip([self.velocity, x, y, z]) {
+                out[i] = value;
             }
             // Deux notes qui s'enchaînent : le gate retombe un échantillon
             // pour redéclencher les enveloppes.
@@ -1088,6 +1095,7 @@ impl Processor {
                 // Les notes ont pu changer : seule la hauteur tenue se reprend.
                 new.pitch = old.pitch;
                 new.velocity = old.velocity;
+                new.controls = old.controls;
                 new.clock = old.clock.clone();
             }
             (Processor::Sequencer(new), Processor::Sequencer(old)) => {
@@ -1154,6 +1162,7 @@ impl Processor {
                 roll.playing = None;
                 roll.pitch = 0.0;
                 roll.velocity = 1.0;
+                roll.controls = [0.0; 3];
             }
             Processor::Transcriber(transcriber) => transcriber.reset(),
             _ => {}
@@ -1197,7 +1206,7 @@ impl Processor {
             }
             return;
         }
-        // Modules à deux sorties : hauteur et gate.
+        // Sources de notes : hauteur et gate, puis les sorties du Motif.
         if matches!(
             self,
             Processor::Keyboard(_)
@@ -1205,18 +1214,16 @@ impl Processor {
                 | Processor::PianoRoll(_)
                 | Processor::Pattern(_)
         ) {
-            let [pitch, gate, rest @ ..] = outputs else {
+            let [pitch, gate, extras @ ..] = outputs else {
                 return;
             };
             let (pitch, gate) = (&mut pitch[..len], &mut gate[..len]);
-            // Troisième sortie, celle du Motif : la vélocité.
-            let velocity = rest.first_mut().map(|v| &mut v[..len]);
             let clock = connected[0].then(|| &inputs[0][..len]);
             match self {
                 Processor::Keyboard(keyboard) => keyboard.process(ctx, pitch, gate),
                 Processor::Sequencer(sequencer) => sequencer.process(ctx, clock, pitch, gate),
                 Processor::PianoRoll(roll) | Processor::Pattern(roll) => {
-                    roll.process(ctx, clock, pitch, gate, velocity);
+                    roll.process(ctx, clock, pitch, gate, extras);
                 }
                 _ => {}
             }
@@ -1505,6 +1512,7 @@ mod tests {
             length,
             note,
             velocity: 1.0,
+            controls: [0.0; 3],
         };
         // Un accord de trois notes, puis une note seule.
         let notes = [
@@ -1587,6 +1595,7 @@ mod tests {
             length,
             note,
             velocity: 1.0,
+            controls: [0.0; 3],
         };
         // Une mesure : do, puis mi et sol enchaînés, puis un silence.
         let notes = [note(0.0, 0.5, 60), note(1.0, 1.0, 64), note(2.0, 0.5, 67)];

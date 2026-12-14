@@ -86,6 +86,7 @@ impl Take {
                 length: (position - start) as f32,
                 note,
                 velocity: 1.0,
+                controls: [0.0; 3],
             });
         }
     }

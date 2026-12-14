@@ -352,6 +352,25 @@ const PATTERN_RULES: Rules = &[
         ],
     ),
     (
+        "Réglages libres",
+        &[
+            (
+                "c3:x0.5",
+                "Valeur de -1 à 1 (0 sans suffixe), sur la sortie « X », à câbler où l'on \
+                 veut : filtre, panoramique, dosage d'un vibrato…",
+            ),
+            ("c3:y-1:z0.2", "De même pour les sorties « Y » et « Z »."),
+            (
+                "[c3 e3:x1]:x0.2",
+                "Sur un groupe : pour ses notes qui n'ont pas la leur.",
+            ),
+            (
+                "",
+                "La valeur change au début de la note et tient jusqu'à la suivante.",
+            ),
+        ],
+    ),
+    (
         "Superposer",
         &[
             (
@@ -511,6 +530,11 @@ pub(crate) fn port_help(kind: ModuleKind, port: &str, input: bool) -> Option<&'s
         (ModuleKind::Pattern, "velocity", false) => {
             "Vélocité de la note jouée, de 0 à 1 (« :v » dans le texte, 1 sinon) : vers \
              l'entrée « Vélocité » d'une enveloppe."
+        }
+        (ModuleKind::Pattern, "x" | "y" | "z", false) => {
+            "Réglage libre de la note jouée, de -1 à 1 (« :x », « :y » ou « :z » dans le \
+             texte, 0 sinon), tenu jusqu'à la note suivante : vers l'entrée à régler note \
+             par note."
         }
         (ModuleKind::Envelope | ModuleKind::Lfo, "out", false) => {
             "Signal de modulation, de 0 à 1 pour l'enveloppe, de -1 à 1 pour le LFO."

@@ -149,7 +149,7 @@ fn tools() -> Value {
         },
         {
             "name": "ear_set_program",
-            "description": "Remplace le texte d'un module à programme : « Motif » (mini-notation de Strudel, par exemple « <c3 e3> [g3 b3]:v0.6 »), « Tempo » ou « Courbe ». Un texte invalide est refusé avec l'erreur.",
+            "description": "Remplace le texte d'un module à programme : « Motif » (mini-notation de Strudel, par exemple « <c3 e3> [g3 b3]:v0.6 » ; « :x », « :y », « :z » de -1 à 1 vers les sorties « x », « y », « z »), « Tempo » ou « Courbe ». Un texte invalide est refusé avec l'erreur.",
             "inputSchema": {
                 "type": "object",
                 "properties": { "node": node, "text": { "type": "string" } },

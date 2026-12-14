@@ -31,6 +31,9 @@
 //!   part du pas (0,5 : staccato ; au-delà de 1, la note chevauche la
 //!   suivante). Sur un groupe, ils valent pour ses notes qui n'ont pas les
 //!   leurs : `[c3 e3:v1]:v0.5` ;
+//! - `:x0.5`, `:y-1`, `:z0.2` : trois réglages libres, de -1 à 1 (0 par
+//!   défaut), lus sur les sorties « X », « Y » et « Z » ; sur un groupe,
+//!   même règle que `:v` ;
 //! - `//` : commentaire jusqu'à la fin de la ligne.
 //!
 //! Le motif boucle sur le plus petit nombre de cycles au bout duquel il se
@@ -68,6 +71,8 @@ pub struct PatternNote {
     pub note: u8,
     /// Vélocité, de 0 à 1.
     pub velocity: f32,
+    /// Réglages libres X, Y et Z, de -1 à 1.
+    pub controls: [f32; 3],
     /// Place de la note dans le texte, en octets.
     pub span: Range<usize>,
 }
@@ -123,6 +128,7 @@ impl Pattern {
                 length: n.length as f32,
                 note: n.note,
                 velocity: n.velocity,
+                controls: n.controls,
             })
             .collect()
     }
@@ -188,12 +194,13 @@ pub fn parse_pattern(text: &str, seed: u64) -> Result<Pattern, ProgramError> {
         .out
         .into_iter()
         .map(|e| {
-            let end = e.start + (e.end - e.start) * e.duration.unwrap_or(1.0);
+            let end = e.start + (e.end - e.start) * e.shape.duration.unwrap_or(1.0);
             PatternNote {
                 start: e.start * beats,
                 length: (end.min(loop_end) - e.start) * beats,
                 note: e.note,
-                velocity: e.velocity.unwrap_or(1.0) as f32,
+                velocity: e.shape.velocity.unwrap_or(1.0) as f32,
+                controls: e.shape.controls.map(|c| c.unwrap_or(0.0) as f32),
                 span: e.span,
             }
         })
@@ -218,15 +225,35 @@ fn total_weight(steps: &[(Term, f64)]) -> f64 {
     steps.iter().map(|(_, w)| w).sum()
 }
 
+/// Mise en forme d'une note ou d'un groupe ; `None` : rien d'écrit.
+#[derive(Copy, Clone, Debug, Default)]
+struct Shape {
+    /// `:v`.
+    velocity: Option<f64>,
+    /// `:d`, en part du pas.
+    duration: Option<f64>,
+    /// `:x`, `:y` et `:z`.
+    controls: [Option<f64>; 3],
+}
+
+impl Shape {
+    /// Complète ce qui n'est pas écrit par ce que donne `other`.
+    fn or(self, other: Shape) -> Shape {
+        Shape {
+            velocity: self.velocity.or(other.velocity),
+            duration: self.duration.or(other.duration),
+            controls: std::array::from_fn(|i| self.controls[i].or(other.controls[i])),
+        }
+    }
+}
+
 /// Note trouvée en parcourant le motif, en cycles.
 #[derive(Clone, Debug)]
 struct Event {
     start: f64,
     end: f64,
     note: u8,
-    /// Vélocité et durée (en part du pas) données par `:v` et `:d`.
-    velocity: Option<f64>,
-    duration: Option<f64>,
+    shape: Shape,
     span: Range<usize>,
 }
 
@@ -263,8 +290,8 @@ enum Term {
     Degrade(Box<Term>, f64, u64),
     /// Un élément tiré au sort à chaque cycle.
     Choice(Vec<Term>, u64),
-    /// Vélocité et durée de ses notes qui n'ont pas les leurs.
-    Shape(Box<Term>, Option<f64>, Option<f64>),
+    /// Mise en forme de ses notes qui n'ont pas la leur.
+    Shape(Box<Term>, Shape),
 }
 
 fn gcd(a: u64, b: u64) -> u64 {
@@ -354,8 +381,7 @@ impl Term {
                             start: at,
                             end: at + 1.0,
                             note: *note,
-                            velocity: None,
-                            duration: None,
+                            shape: Shape::default(),
                             span: span.clone(),
                         });
                     }
@@ -425,15 +451,14 @@ impl Term {
                 true
             }
             Term::Stack(terms) => terms.iter().all(|t| t.query(begin, end, query)),
-            Term::Shape(term, velocity, duration) => {
+            Term::Shape(term, shape) => {
                 let from = query.out.len();
                 if !term.query(begin, end, query) {
                     return false;
                 }
                 // Les notes plus intérieures gardent les leurs.
                 for event in &mut query.out[from..] {
-                    event.velocity = event.velocity.or(*velocity);
-                    event.duration = event.duration.or(*duration);
+                    event.shape = event.shape.or(*shape);
                 }
                 true
             }
@@ -708,13 +733,12 @@ impl<'a> Parser<'a> {
                 }
                 Some(':') => {
                     self.position += 1;
-                    let (velocity, duration) = match self.peek() {
+                    let mut shape = Shape::default();
+                    match self.peek() {
                         Some('v') => {
                             self.position += 1;
-                            (
-                                Some(self.amount(at, 0.0, 1.0, "une vélocité va de 0 à 1")?),
-                                None,
-                            )
+                            let message = "une vélocité va de 0 à 1";
+                            shape.velocity = Some(self.amount(at, 0.0, 1.0, message)?);
                         }
                         Some('d') => {
                             self.position += 1;
@@ -723,21 +747,25 @@ impl<'a> Parser<'a> {
                             if duration <= 0.0 {
                                 return Err(self.error(at..self.position, message));
                             }
-                            (None, Some(duration))
+                            shape.duration = Some(duration);
+                        }
+                        Some(name @ 'x'..='z') => {
+                            self.position += 1;
+                            let message = "un réglage libre va de -1 à 1";
+                            let value = self.amount(at, -1.0, 1.0, message)?;
+                            shape.controls[name as usize - 'x' as usize] = Some(value);
                         }
                         _ => {
                             return Err(self.error(
                                 at..self.position + self.peek().map_or(0, char::len_utf8),
-                                "« : » s'écrit « :v » (vélocité) ou « :d » (durée)",
+                                "« : » s'écrit « :v » (vélocité), « :d » (durée), « :x », « :y » ou « :z »",
                             ));
                         }
-                    };
+                    }
                     term = match term {
                         // `c3:v0.5:d0.3` : une seule mise en forme.
-                        Term::Shape(inner, v, d) => {
-                            Term::Shape(inner, velocity.or(v), duration.or(d))
-                        }
-                        other => Term::Shape(Box::new(other), velocity, duration),
+                        Term::Shape(inner, before) => Term::Shape(inner, shape.or(before)),
+                        other => Term::Shape(Box::new(other), shape),
                     };
                 }
                 _ => break,
@@ -746,8 +774,8 @@ impl<'a> Parser<'a> {
         Ok((term, weight, count))
     }
 
-    /// Nombre décimal entre `min` et `max`, pour `:v` et `:d` ; `at` est le
-    /// début du modificateur, pour situer une erreur.
+    /// Nombre décimal entre `min` et `max`, pour un modificateur
+    /// « : » ; `at` est son début, pour situer une erreur.
     fn amount(
         &mut self,
         at: usize,
@@ -756,9 +784,10 @@ impl<'a> Parser<'a> {
         message: &str,
     ) -> Result<f64, ProgramError> {
         let rest = self.rest();
-        let length = rest
+        let sign = usize::from(min < 0.0 && rest.starts_with('-'));
+        let length = rest[sign..]
             .find(|c: char| !(c.is_ascii_digit() || c == '.'))
-            .unwrap_or(rest.len());
+            .map_or(rest.len(), |end| sign + end);
         let value = rest[..length].parse::<f64>().ok();
         self.position += length;
         match value {
@@ -1353,12 +1382,40 @@ mod tests {
     }
 
     #[test]
+    fn free_controls_shape_each_note() {
+        let controls = |text: &str| -> Vec<[f32; 3]> {
+            let pattern = parse_pattern(text, 0).unwrap();
+            pattern.notes.iter().map(|n| n.controls).collect()
+        };
+        assert_eq!(controls("c3"), [[0.0; 3]]);
+        assert_eq!(
+            controls("c3:x0.5 e3:y-1:z.25"),
+            [[0.5, 0.0, 0.0], [0.0, -1.0, 0.25]]
+        );
+        // Sur un groupe, chaque réglage complète ceux que la note n'a pas.
+        assert_eq!(
+            controls("[c3:x1 e3:y0.5]:x0.2:y-0.2"),
+            [[1.0, -0.2, 0.0], [0.2, 0.5, 0.0]]
+        );
+        // Avec les autres modificateurs, et un silence « - » juste après.
+        assert_eq!(controls("c3:x-0.5*2 -"), [[-0.5, 0.0, 0.0]; 2]);
+        let shaped = parse_pattern("c3:v0.5:x1:d0.5@3 e3", 0).unwrap();
+        assert_eq!(shaped.notes[0].velocity, 0.5);
+        assert_eq!(shaped.notes[0].length, 1.5);
+        assert_eq!(shaped.clip_notes()[0].controls, [1.0, 0.0, 0.0]);
+        for bad in ["c3:x2", "c3:y-1.5", "c3:z", "c3:x-", "c3:x--1", "c3:v-0.5"] {
+            assert!(parse_pattern(bad, 0).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn played_notes_are_written_back_as_a_pattern() {
         let note = |start: f32, length: f32, note: u8| ClipNote {
             start,
             length,
             note,
             velocity: 1.0,
+            controls: [0.0; 3],
         };
         assert_eq!(write_pattern(&[]), "~");
         assert_eq!(
@@ -1426,7 +1483,7 @@ mod tests {
         );
         assert!(error("c3:d0").message.starts_with("une durée"));
         assert!(error("c3:d20").message.starts_with("une durée"));
-        assert!(error("c3:x").message.contains("« :v »"));
+        assert!(error("c3:q").message.contains("« :v »"));
         assert!(error("c3:v").message.starts_with("une vélocité"));
         let e = error("c3(5,4)");
         assert!(e.message.starts_with("rythme euclidien"));

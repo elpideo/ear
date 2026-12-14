@@ -61,7 +61,10 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   sur la sortie « Vélocité » (à brancher sur l'entrée de même nom d'une
   enveloppe, dont le pic suit), et `c3:d0.3` fait sonner la note 0,3 de son
   pas (au-delà de 1, elle chevauche la suivante) ; sur un groupe,
-  `[c3 e3]:v0.4` vaut pour ses notes qui n'ont pas les leurs. Les notes s'écrivent `c3`, `eb4`, `f#2` (octave 3 par défaut) ou
+  `[c3 e3]:v0.4` vaut pour ses notes qui n'ont pas les leurs. Réglages libres :
+  `c3:x0.5:y-1:z0.2` donne des valeurs de -1 à 1 (0 par défaut) sur les
+  sorties « X », « Y » et « Z », à câbler où l'on veut (filtre, panoramique,
+  dosage d'un vibrato). Les notes s'écrivent `c3`, `eb4`, `f#2` (octave 3 par défaut) ou
   par leur numéro MIDI. Le motif boucle dès qu'il se répète, prend autant de
   voix que de notes jouées ensemble, et ses notes jouées s'allument dans le
   texte. Ses réglages : la durée du gate, une transposition et la graine du

@@ -260,6 +260,7 @@ fn melody() -> Patch {
             length: 0.5,
             note,
             velocity: 1.0,
+            controls: [0.0; 3],
         })
         .collect();
     notes.push(ClipNote {
@@ -267,6 +268,7 @@ fn melody() -> Patch {
         length: 2.0,
         note: 67,
         velocity: 1.0,
+        controls: [0.0; 3],
     });
     b.patch
         .set_notes(roll, notes)

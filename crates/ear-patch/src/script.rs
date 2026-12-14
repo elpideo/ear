@@ -536,6 +536,7 @@ impl Parser {
                 length,
                 note: note as u8,
                 velocity: 1.0,
+                controls: [0.0; 3],
             });
             if !self.accept(',') && self.peek() != Some(&Token::Symbol(']')) {
                 return self.unexpected("« , » ou « ] »");
@@ -934,12 +935,14 @@ mod tests {
                         length: 0.5,
                         note: 60,
                         velocity: 1.0,
+                        controls: [0.0; 3],
                     },
                     ClipNote {
                         start: 1.25,
                         length: 2.0,
                         note: 67,
                         velocity: 1.0,
+                        controls: [0.0; 3],
                     },
                 ],
             )

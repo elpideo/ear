@@ -461,6 +461,7 @@ fn piano_roll_notes_are_sorted_checked_and_saved() {
         length,
         note,
         velocity: 1.0,
+        controls: [0.0; 3],
     };
     patch
         .set_notes(

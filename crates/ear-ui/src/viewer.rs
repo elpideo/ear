@@ -2009,6 +2009,7 @@ const PATTERN_SYNTAX: &str = "Un cycle dure une mesure ; ses pas le partagent à
     <c3@3 e3> : c3 tenu trois cycles ; {c3 e3 g3, c2 g2} : polymétrie\n\
     c3? : une fois sur deux, au hasard ; [c3 | e3] : l'un ou l'autre\n\
     c3:v0.5 : vélocité (sortie « Vélocité ») ; c3:d0.3 : durée, en part du pas\n\
+    c3:x0.5:y-1 : réglages libres de -1 à 1 (sorties « X », « Y » et « Z »)\n\
     // commentaire\n\
     Ctrl+Entrée (⌘+Entrée) ou un clic ailleurs : appliquer";
 

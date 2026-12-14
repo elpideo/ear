@@ -288,8 +288,18 @@ const KEYBOARD_OUTPUTS: &[Port] = &[
     port("pitch", "Hauteur", Control),
     port("gate", "Gate", Control),
 ];
-/// Le Motif donne aussi la vélocité de chaque note.
+/// Le Motif donne aussi la vélocité de chaque note, et trois réglages libres
+/// de -1 à 1 (`:x`, `:y` et `:z` dans son texte).
 const PATTERN_OUTPUTS: &[Port] = &[
+    port("pitch", "Hauteur", Control),
+    port("gate", "Gate", Control),
+    port("velocity", "Vélocité", Control),
+    port("x", "X", Control),
+    port("y", "Y", Control),
+    port("z", "Z", Control),
+];
+/// Le Transcripteur donne la force de chaque note entendue.
+const TRANSCRIBER_OUTPUTS: &[Port] = &[
     port("pitch", "Hauteur", Control),
     port("gate", "Gate", Control),
     port("velocity", "Vélocité", Control),
@@ -839,7 +849,8 @@ impl ModuleKind {
             ModuleKind::Keyboard | ModuleKind::Sequencer | ModuleKind::PianoRoll => {
                 KEYBOARD_OUTPUTS
             }
-            ModuleKind::Pattern | ModuleKind::Transcriber => PATTERN_OUTPUTS,
+            ModuleKind::Pattern => PATTERN_OUTPUTS,
+            ModuleKind::Transcriber => TRANSCRIBER_OUTPUTS,
             ModuleKind::Oscillator
             | ModuleKind::Filter
             | ModuleKind::Vca
