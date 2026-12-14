@@ -203,6 +203,7 @@ fn per_voice(kind: ModuleKind) -> bool {
             | ModuleKind::Recorder
             | ModuleKind::Microphone
             | ModuleKind::Transcriber
+            | ModuleKind::Percussion
     )
 }
 
@@ -337,7 +338,7 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
                 record_total += 1;
                 (record_total <= RECORD_SLOTS).then_some(record_total - 1)
             }
-            ModuleKind::Pattern => {
+            kind if kind.plays_pattern() => {
                 pattern_total += 1;
                 (pattern_total <= PATTERN_SLOTS).then_some(pattern_total - 1)
             }

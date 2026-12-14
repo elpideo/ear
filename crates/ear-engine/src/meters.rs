@@ -292,7 +292,7 @@ pub fn meter_layout(patch: &Patch) -> Result<MeterLayout, PatchError> {
             }
             next_heard += 1;
         }
-        if node.node.kind == ModuleKind::Pattern {
+        if node.node.kind.plays_pattern() {
             if next_pattern < PATTERN_SLOTS {
                 layout.patterns.insert(node.id, next_pattern);
             }

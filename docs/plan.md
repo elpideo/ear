@@ -175,6 +175,8 @@ autonome »).
   entrée « Vélocité » de l'enveloppe, qui règle la hauteur du pic
 - [x] Motif : trois réglages libres par note (`:x`, `:y`, `:z`, de -1 à 1) avec
   leurs sorties « X », « Y » et « Z »
+- [x] Module « Percussions » : quatorze percussions de synthèse (808 ou 909)
+  jouées par la mini-notation de Strudel (`bd sd, hh*8`), rythmes tout prêts
 - [ ] Vélocité du clavier MIDI, du Clavier, du Séquenceur et du Piano roll
 - [x] Boucle de lecture en mesures (barre du haut), gardée avec le projet
 - [x] Métronome : le bouton de lecture s'allume à chaque temps

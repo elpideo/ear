@@ -1145,7 +1145,7 @@ impl Viewer<'_> {
         let error = read_program(node.kind, &draft).err();
         let lit: Vec<std::ops::Range<usize>> = if draft != applied {
             Vec::new()
-        } else if node.kind == ModuleKind::Pattern {
+        } else if node.kind.plays_pattern() {
             self.pattern_positions
                 .get(&id)
                 .map(|&position| node.pattern().playing(position))
@@ -1157,15 +1157,28 @@ impl Viewer<'_> {
                 .collect()
         };
         let small = |text: &str| egui::RichText::new(text).small();
+        let mut rhythm = None;
         ui.add_space(4.0 * scale);
         ui.horizontal(|ui| {
             let (title, syntax) = match node.kind {
                 ModuleKind::Pattern => ("Motif", PATTERN_SYNTAX),
+                ModuleKind::Percussion => ("Rythme", PERCUSSION_SYNTAX),
                 _ => ("Programme", PROGRAM_SYNTAX),
             };
             ui.label(small(title).strong()).on_hover_text(syntax);
             if let Some((tempo, _)) = reading {
                 ui.label(small(&format!("▶ {tempo:.0} bpm")));
+            }
+            if node.kind == ModuleKind::Percussion {
+                // Un rythme tout prêt remplace le texte (Annuler le rend).
+                ui.menu_button(small("Rythmes"), |ui| {
+                    for (name, text) in ear_patch::RHYTHMS {
+                        if ui.button(*name).on_hover_text(*text).clicked() {
+                            rhythm = Some(*text);
+                            ui.close_menu();
+                        }
+                    }
+                });
             }
         });
         let commit_key = ui.memory(|m| m.has_focus(edit_id))
@@ -1200,6 +1213,7 @@ impl Viewer<'_> {
                     egui::RichText::new(match node.kind {
                         ModuleKind::Tempo => "vide · ex. : 60@20s 120@10s >40@5s",
                         ModuleKind::Pattern => "vide · ex. : c3 [e3 g3] <a3 b3> ~",
+                        ModuleKind::Percussion => "vide · ex. : bd sd [bd bd] sd, hh*8",
                         _ => "vide · ex. : 0..1@2s 1@1m >0@4t",
                     })
                     .italics()
@@ -1218,6 +1232,13 @@ impl Viewer<'_> {
             && error.is_none()
             && self.patch.set_program(id, draft.clone()).is_ok()
         {
+            self.changes.push(Change::Structure);
+        }
+        if let Some(text) = rhythm
+            && text != applied
+            && self.patch.set_program(id, text.to_owned()).is_ok()
+        {
+            draft = text.to_owned();
             self.changes.push(Change::Structure);
         }
         let applied_now = self.patch.node(id).is_some_and(|n| n.program() == draft);
@@ -2010,6 +2031,17 @@ const PATTERN_SYNTAX: &str = "Un cycle dure une mesure ; ses pas le partagent à
     c3? : une fois sur deux, au hasard ; [c3 | e3] : l'un ou l'autre\n\
     c3:v0.5 : vélocité (sortie « Vélocité ») ; c3:d0.3 : durée, en part du pas\n\
     c3:x0.5:y-1 : réglages libres de -1 à 1 (sorties « X », « Y » et « Z »)\n\
+    // commentaire\n\
+    Ctrl+Entrée (⌘+Entrée) ou un clic ailleurs : appliquer";
+
+const PERCUSSION_SYNTAX: &str = "Un cycle dure une mesure ; ses pas le partagent à parts égales.\n\
+    bd grosse caisse · sd caisse claire · rim cercle · cp claquement de mains\n\
+    hh charleston fermé · oh ouvert · cr crash · rd ride\n\
+    lt mt ht : toms · cb cloche · sh shaker · tb tambourin\n\
+    bd [sd sd] : deux coups dans un pas ; hh*8 : huit coups ; ~ : un silence\n\
+    bd sd, hh*8 : ensemble ; <bd cp> : un par mesure ; bd(3,8) : euclidien\n\
+    hh? : une fois sur deux, au hasard ; [bd | cp] : l'un ou l'autre\n\
+    bd:v0.5 : vélocité ; oh:d0.3 : résonance ; bd:3 : variante, de 0 à 7\n\
     // commentaire\n\
     Ctrl+Entrée (⌘+Entrée) ou un clic ailleurs : appliquer";
 

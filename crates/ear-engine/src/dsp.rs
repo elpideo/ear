@@ -17,6 +17,7 @@ use crate::engine::Transport;
 use crate::listen::Transcriber;
 use crate::meters::MeterBank;
 use crate::modules::{Chorus, Compressor, Phaser, Wavetable};
+use crate::percussion::Percussion;
 use crate::timeline::Timeline;
 
 /// Taille maximale d'un bloc traité d'un seul tenant.
@@ -379,7 +380,7 @@ pub(crate) struct ClockReader {
 }
 
 impl ClockReader {
-    fn beats(&mut self, position: f32, playing: bool) -> f64 {
+    pub fn beats(&mut self, position: f32, playing: bool) -> f64 {
         if playing && !self.was_playing {
             self.turns = 0.0;
         } else if position < self.previous - CLOCK_WRAP / 2.0 {
@@ -770,6 +771,7 @@ pub(crate) enum Processor {
     /// Panoramique : position lissée, de -1 (gauche) à 1 (droite).
     Pan(Smoothed),
     Noise(Noise),
+    Percussion(Box<Percussion>),
     Sampler(Sampler),
     Delay(Delay),
     /// En boîte : bien plus gros que les autres modules.
@@ -789,6 +791,7 @@ macro_rules! with_module {
     ($processor:expr, $module:ident => $action:expr, $other:pat => $fallback:expr) => {
         match $processor {
             Processor::Noise($module) => $action,
+            Processor::Percussion($module) => $action,
             Processor::Sampler($module) => $action,
             Processor::Delay($module) => $action,
             Processor::Reverb($module) => $action,
@@ -898,6 +901,7 @@ impl Processor {
                 Processor::Mixer(Mixer::new())
             }
             ModuleKind::Noise => Processor::Noise(Noise::new(voice)),
+            ModuleKind::Percussion => Processor::Percussion(Box::new(Percussion::new(scope))),
             ModuleKind::Sampler => Processor::Sampler(Sampler::new(sample)),
             ModuleKind::Delay => Processor::Delay(Delay::new()),
             ModuleKind::Reverb => Processor::Reverb(Box::new(Reverb::new())),
@@ -937,7 +941,7 @@ impl Processor {
         *current = timeline;
     }
 
-    /// Donne ses notes à un module « Motif » (`notes` trié par début, sur
+    /// Donne ses notes à un module « Motif » ou « Percussions » (`notes` trié par début, sur
     /// une boucle de `length` temps, réparties entre `voices` voix) ; sans
     /// effet ailleurs.
     pub fn set_pattern(&mut self, notes: &[ClipNote], length: f64, voices: usize, voice: usize) {
@@ -945,6 +949,9 @@ impl Processor {
             let fresh = PianoRoll::new(notes, voice, voices);
             roll.notes = fresh.notes;
             roll.length = length.max(f64::EPSILON);
+        }
+        if let Processor::Percussion(percussion) = self {
+            percussion.set_pattern(notes, length);
         }
     }
 
@@ -1117,6 +1124,7 @@ impl Processor {
             | (Processor::Microphone(new), Processor::Microphone(old)) => new.adopt(old),
             (Processor::Transcriber(new), Processor::Transcriber(old)) => new.adopt(old),
             (Processor::Noise(new), Processor::Noise(old)) => new.adopt(old),
+            (Processor::Percussion(new), Processor::Percussion(old)) => new.adopt(old),
             (Processor::Sampler(new), Processor::Sampler(old)) => new.adopt(old),
             (Processor::Delay(new), Processor::Delay(old)) => new.adopt(old),
             (Processor::Reverb(new), Processor::Reverb(old)) => new.adopt(old),

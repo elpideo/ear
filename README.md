@@ -69,6 +69,14 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   voix que de notes jouées ensemble, et ses notes jouées s'allument dans le
   texte. Ses réglages : la durée du gate, une transposition et la graine du
   hasard.
+- Le module « Percussions » est une boîte à rythmes écrite dans la même
+  mini-notation : `bd sd [bd bd] sd, hh*8`. Les noms sont ceux de Strudel :
+  `bd` grosse caisse, `sd` caisse claire, `rim`, `cp`, `hh` et `oh`
+  charlestons, `lt`, `mt`, `ht` toms, `cr`, `rd` cymbales, `cb`, `sh`, `tb`.
+  Les sons sont synthétisés, à la manière d'une 808 ou d'une 909, et la sortie
+  se branche directement sur la sortie générale. `bd:v0.5` règle la vélocité,
+  `oh:d0.3` la résonance, `bd:3` choisit une des huit variantes ; le bouton
+  « Rythmes » propose des motifs tout prêts.
 - Le module « Tempo » règle le tempo du patch : il remplace celui de la barre
   du haut, qui le reprend et le modifie, et sa prise permet de le faire
   varier. Ses sorties « Temps » et « Mesure » battent chaque temps et le

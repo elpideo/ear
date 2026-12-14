@@ -9,6 +9,7 @@ mod factory;
 mod group;
 mod module;
 mod pattern;
+mod percussion;
 mod program;
 mod script;
 
@@ -27,8 +28,9 @@ pub use module::{
 };
 pub use pattern::{
     MAX_CYCLES, Pattern, PatternNote, RANDOM_CYCLES, WRITE_STEPS_PER_BEAT, note_name,
-    parse_pattern, write_pattern,
+    parse_pattern, parse_percussion, write_pattern,
 };
+pub use percussion::{DRUM_KITS, DRUM_VARIANTS, DRUMS, Drum, RHYTHMS, drum_by_id};
 
 pub use program::{BEATS_PER_BAR, ProgramError, Segment, Unit, parse_program, write_program};
 pub use script::{ScriptError, from_script, to_script};
@@ -119,7 +121,7 @@ pub struct ClipNote {
     #[serde(default = "full_velocity", skip_serializing_if = "is_full_velocity")]
     pub velocity: f32,
     /// Réglages libres X, Y et Z, de -1 à 1 : seul le Motif en donne, par
-    /// `:x`, `:y` et `:z`. Ils ne s'enregistrent pas avec un piano roll.
+    /// `:x`, `:y` et `:z`. Pour une percussion : sa variante et sa résonance. Ils ne s'enregistrent pas avec un piano roll.
     #[serde(skip)]
     pub controls: [f32; 3],
 }
@@ -171,8 +173,10 @@ impl Node {
         };
         node.fill_defaults();
         // Un motif neuf joue tout de suite quelque chose.
-        if kind == ModuleKind::Pattern {
-            node.program = DEFAULT_PATTERN.to_owned();
+        match kind {
+            ModuleKind::Pattern => node.program = DEFAULT_PATTERN.to_owned(),
+            ModuleKind::Percussion => node.program = RHYTHMS[0].1.to_owned(),
+            _ => {}
         }
         node
     }
@@ -207,16 +211,16 @@ impl Node {
         &self.program
     }
 
-    /// Motif déroulé d'un module « Motif » ; muet pour les autres. Le texte
+    /// Motif déroulé d'un module « Motif » ou « Percussions » ; muet pour les autres. Le texte
     /// est vérifié quand il est donné : il se relit toujours.
     pub fn pattern(&self) -> Pattern {
-        match self.kind {
-            ModuleKind::Pattern => {
-                let seed = self.param("seed").unwrap_or(0.0).max(0.0) as u64;
-                parse_pattern(&self.program, seed).unwrap_or_default()
-            }
-            _ => Pattern::default(),
-        }
+        let parse = match self.kind {
+            ModuleKind::Pattern => parse_pattern,
+            ModuleKind::Percussion => parse_percussion,
+            _ => return Pattern::default(),
+        };
+        let seed = self.param("seed").unwrap_or(0.0).max(0.0) as u64;
+        parse(&self.program, seed).unwrap_or_default()
     }
 
     /// Segments du programme ; aucun sans programme. Le texte est vérifié
@@ -1098,11 +1102,13 @@ fn check_program(kind: ModuleKind, program: &str) -> Result<(), String> {
 }
 
 /// Lit le programme `text` d'un module du type `kind`, dans le langage qui
-/// lui revient : des valeurs ([`parse_program`]) ou un motif
-/// ([`parse_pattern`]). L'erreur dit où le texte pèche.
+/// lui revient : des valeurs ([`parse_program`]), un motif
+/// ([`parse_pattern`]) ou un rythme ([`parse_percussion`]). L'erreur dit où le texte pèche.
 pub fn read_program(kind: ModuleKind, text: &str) -> Result<(), ProgramError> {
-    if kind == ModuleKind::Pattern {
-        return parse_pattern(text, 0).map(|_| ());
+    match kind {
+        ModuleKind::Pattern => return parse_pattern(text, 0).map(|_| ()),
+        ModuleKind::Percussion => return parse_percussion(text, 0).map(|_| ()),
+        _ => {}
     }
     match kind.program_range() {
         Some(range) => parse_program(text, range).map(|_| ()),

@@ -103,7 +103,11 @@ fn audio_thread_never_allocates() {
             ear_patch::PortRef::new(out, "right"),
         )
         .unwrap();
-    for kind in [ModuleKind::Noise, ModuleKind::Wavetable] {
+    for kind in [
+        ModuleKind::Noise,
+        ModuleKind::Wavetable,
+        ModuleKind::Percussion,
+    ] {
         let source = patch.add_node(kind, [0.0, 0.0]);
         patch
             .connect(

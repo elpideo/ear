@@ -153,11 +153,24 @@ pub const RANDOM_CYCLES: u64 = 16;
 /// donne un motif muet d'un cycle. `seed` fixe le tirage du hasard (`?`,
 /// `|`) : une autre graine donne un autre tirage.
 pub fn parse_pattern(text: &str, seed: u64) -> Result<Pattern, ProgramError> {
+    parse(text, seed, false)
+}
+
+/// Comme [`parse_pattern`], avec des percussions ([`crate::DRUMS`]) à la
+/// place des notes : `bd sd`. `:3` choisit une variante, `:d` la résonance
+/// du coup ; ils se lisent dans `controls`, dans cet ordre, car un coup n'a
+/// pas de réglage libre.
+pub fn parse_percussion(text: &str, seed: u64) -> Result<Pattern, ProgramError> {
+    parse(text, seed, true)
+}
+
+fn parse(text: &str, seed: u64, drums: bool) -> Result<Pattern, ProgramError> {
     let mut parser = Parser {
         text,
         position: 0,
         depth: 0,
         draws: 0,
+        drums,
     };
     let term = parser.group(None)?;
     let whole = || {
@@ -194,13 +207,19 @@ pub fn parse_pattern(text: &str, seed: u64) -> Result<Pattern, ProgramError> {
         .out
         .into_iter()
         .map(|e| {
-            let end = e.start + (e.end - e.start) * e.shape.duration.unwrap_or(1.0);
+            let duration = e.shape.duration.unwrap_or(1.0);
+            // Un coup garde la longueur de son pas.
+            let end = e.start + (e.end - e.start) * if drums { 1.0 } else { duration };
             PatternNote {
                 start: e.start * beats,
                 length: (end.min(loop_end) - e.start) * beats,
                 note: e.note,
                 velocity: e.shape.velocity.unwrap_or(1.0) as f32,
-                controls: e.shape.controls.map(|c| c.unwrap_or(0.0) as f32),
+                controls: if drums {
+                    [e.shape.variant.unwrap_or(0.0) as f32, duration as f32, 0.0]
+                } else {
+                    e.shape.controls.map(|c| c.unwrap_or(0.0) as f32)
+                },
                 span: e.span,
             }
         })
@@ -234,6 +253,8 @@ struct Shape {
     duration: Option<f64>,
     /// `:x`, `:y` et `:z`.
     controls: [Option<f64>; 3],
+    /// `:3`, variante d'une percussion.
+    variant: Option<f64>,
 }
 
 impl Shape {
@@ -243,6 +264,7 @@ impl Shape {
             velocity: self.velocity.or(other.velocity),
             duration: self.duration.or(other.duration),
             controls: std::array::from_fn(|i| self.controls[i].or(other.controls[i])),
+            variant: self.variant.or(other.variant),
         }
     }
 }
@@ -484,6 +506,8 @@ struct Parser<'a> {
     depth: usize,
     /// Nombre de tirages au sort (`?`, `|`) déjà lus : chacun a le sien.
     draws: u64,
+    /// Le texte nomme des percussions, pas des notes.
+    drums: bool,
 }
 
 /// Façon de jouer les pas d'un groupe, d'après ses délimiteurs.
@@ -749,16 +773,24 @@ impl<'a> Parser<'a> {
                             }
                             shape.duration = Some(duration);
                         }
-                        Some(name @ 'x'..='z') => {
+                        Some(name @ 'x'..='z') if !self.drums => {
                             self.position += 1;
                             let message = "un réglage libre va de -1 à 1";
                             let value = self.amount(at, -1.0, 1.0, message)?;
                             shape.controls[name as usize - 'x' as usize] = Some(value);
                         }
+                        Some('0'..='9') if self.drums => {
+                            let last = u64::from(crate::DRUM_VARIANTS) - 1;
+                            shape.variant = Some(self.integer(0, last)? as f64);
+                        }
                         _ => {
                             return Err(self.error(
                                 at..self.position + self.peek().map_or(0, char::len_utf8),
-                                "« : » s'écrit « :v » (vélocité), « :d » (durée), « :x », « :y » ou « :z »",
+                                if self.drums {
+                                    "« : » s'écrit « :v » (vélocité), « :d » (résonance) ou « :2 » (variante)"
+                                } else {
+                                "« : » s'écrit « :v » (vélocité), « :d » (durée), « :x », « :y » ou « :z »"
+                                },
                             ));
                         }
                     }
@@ -813,12 +845,20 @@ impl<'a> Parser<'a> {
                 self.position += 1;
                 Ok(Term::Rest)
             }
+            Some(c) if self.drums && c.is_ascii_alphanumeric() => self.drum(),
             Some(c) if c.is_ascii_digit() => {
                 let note = self.integer(0, 127)?;
                 Ok(Term::Note(note as u8, at..self.position))
             }
             Some(c) if c.is_ascii_alphabetic() => self.note(),
-            _ => Err(self.error(self.word(), format!("{} au lieu d'une note", self.found()))),
+            _ => Err(self.error(
+                self.word(),
+                format!(
+                    "{} au lieu d'une {}",
+                    self.found(),
+                    if self.drums { "percussion" } else { "note" }
+                ),
+            )),
         }
     }
 
@@ -834,6 +874,26 @@ impl<'a> Parser<'a> {
         let term = inner(self);
         self.depth -= 1;
         term
+    }
+
+    /// Nom de percussion.
+    fn drum(&mut self) -> Result<Term, ProgramError> {
+        let rest = self.rest();
+        let length = rest
+            .find(|c: char| !c.is_alphanumeric())
+            .unwrap_or(rest.len());
+        let span = self.position..self.position + length;
+        let Some(drum) = crate::drum_by_id(&rest[..length]) else {
+            let known: Vec<&str> = crate::DRUMS.iter().map(|drum| drum.id).collect();
+            let message = format!(
+                "« {} » : percussion inconnue ({})",
+                &rest[..length],
+                known.join(", ")
+            );
+            return Err(self.error(span, message));
+        };
+        self.position = span.end;
+        Ok(Term::Note(drum.note, span))
     }
 
     /// Nom de note : lettre, altérations, octave.

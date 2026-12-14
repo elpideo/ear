@@ -18,6 +18,7 @@ mod graph;
 mod listen;
 mod meters;
 mod modules;
+mod percussion;
 mod render;
 mod samples;
 mod timeline;

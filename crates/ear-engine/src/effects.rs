@@ -44,6 +44,21 @@ pub(crate) trait Module {
     }
 }
 
+/// Échantillon suivant d'un bruit blanc, de -1 à 1 (xorshift32) ; `state`
+/// n'est jamais nul.
+pub(crate) fn white(state: &mut u32) -> f32 {
+    *state ^= *state << 13;
+    *state ^= *state >> 17;
+    *state ^= *state << 5;
+    (*state >> 8) as f32 / (1u32 << 23) as f32 - 1.0
+}
+
+/// Graine du bruit d'une voix : chacune a sa suite, pour que les voix ne
+/// s'additionnent pas en un seul bruit plus fort.
+pub(crate) fn noise_seed(voice: usize) -> u32 {
+    0x9E37_79B9u32.wrapping_mul(voice as u32 + 1) | 1
+}
+
 /// Bruit blanc.
 #[derive(Clone, Debug)]
 pub(crate) struct Noise {
@@ -53,10 +68,8 @@ pub(crate) struct Noise {
 }
 
 impl Noise {
-    /// Chaque voix a sa propre suite, pour que les voix ne s'additionnent pas
-    /// en un seul bruit plus fort.
     pub fn new(voice: usize) -> Self {
-        let seed = 0x9E37_79B9u32.wrapping_mul(voice as u32 + 1) | 1;
+        let seed = noise_seed(voice);
         Self {
             level: Smoothed::new(1.0),
             seed,
@@ -93,12 +106,7 @@ impl Module for Noise {
         out: &mut [f32],
     ) {
         for out in out.iter_mut() {
-            // xorshift32
-            self.state ^= self.state << 13;
-            self.state ^= self.state >> 17;
-            self.state ^= self.state << 5;
-            let white = (self.state >> 8) as f32 / (1u32 << 23) as f32 - 1.0;
-            *out = white * self.level.next();
+            *out = white(&mut self.state) * self.level.next();
         }
     }
 }

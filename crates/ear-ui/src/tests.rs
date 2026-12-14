@@ -1189,6 +1189,20 @@ fn drawing_a_playing_pattern_changes_nothing_by_itself() {
 }
 
 #[test]
+fn drawing_playing_drums_changes_nothing_by_itself() {
+    let mut patch = Patch::new();
+    let drums = patch.add_node(ModuleKind::Percussion, [0.0, 0.0]);
+    let original = patch.clone();
+    let mut editor = editor(&patch);
+    editor.set_pattern_positions(std::collections::HashMap::from([(drums, 0.1)]));
+    let ctx = egui::Context::default();
+    for _ in 0..3 {
+        assert_eq!(frame(&ctx, &mut editor, &mut patch), []);
+    }
+    assert_eq!(patch, original);
+}
+
+#[test]
 fn a_renamed_module_and_a_stretched_field_are_drawn_as_they_are() {
     let mut patch = Patch::new();
     let pattern = patch.add_node(ModuleKind::Pattern, [0.0, 0.0]);

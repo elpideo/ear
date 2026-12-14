@@ -87,6 +87,20 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
              l'enveloppe. Il ne joue que pendant la lecture ; branché sur la sortie \
              « Position » d'un module « Tempo », il joue à ce tempo.",
         ),
+        ModuleKind::Percussion => (
+            "Boîte à rythmes écrite en texte, dans la mini-notation de Strudel : « bd sd, \
+             hh*8 ». Les sons sont synthétisés dans le module, à la manière d'une 808 ou \
+             d'une 909, sans fichier à fournir. Le bouton « Rythmes » propose des motifs \
+             tout prêts, à modifier ensuite. Le texte s'applique par Ctrl+Entrée \
+             (⌘+Entrée) ou en quittant le champ ; pendant la lecture, les coups joués \
+             s'allument. Un charleston fermé étouffe l'ouvert. Les noms et les règles \
+             d'écriture sont listés plus bas.",
+            "Sa sortie est un son : branchez-la directement sur la sortie générale, un \
+             mixeur ou un effet, sans oscillateur ni enveloppe. Il ne joue que pendant la \
+             lecture ; branché sur la sortie « Position » d'un module « Tempo », il joue à \
+             ce tempo. Pour traiter la grosse caisse à part, mettez-la dans un second \
+             module.",
+        ),
         ModuleKind::Transcriber => (
             "Écoute un son, le micro par exemple, et en tire des notes, une à la fois : \
              il cherche la hauteur de ce qu'il entend et la ramène au demi-ton le plus \
@@ -265,6 +279,74 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
 /// un exemple et ce qu'il fait.
 pub(crate) type Rules = &'static [(&'static str, &'static [(&'static str, &'static str)])];
 
+/// Règles d'écriture du module « Percussions ».
+const PERCUSSION_RULES: Rules = &[
+    (
+        "Percussions",
+        &[
+            ("bd", "Grosse caisse."),
+            ("sd", "Caisse claire."),
+            ("rim", "Cercle de la caisse claire."),
+            ("cp", "Claquement de mains."),
+            ("hh  oh", "Charleston fermé, charleston ouvert."),
+            ("lt  mt  ht", "Toms grave, médium et aigu."),
+            ("cr  rd", "Cymbales crash et ride."),
+            ("cb  sh  tb", "Cloche à vache, shaker, tambourin."),
+            ("~  -", "Silence."),
+        ],
+    ),
+    (
+        "Rythme",
+        &[
+            (
+                "bd sd bd sd",
+                "Les pas se partagent la mesure : ici, un par temps.",
+            ),
+            ("bd [sd sd]", "Deux coups dans un même pas."),
+            ("hh*8", "Huit coups dans la mesure."),
+            ("bd sd, hh*8", "Deux lignes jouées ensemble."),
+            ("<bd cp> sd", "Un coup différent à chaque mesure."),
+            ("bd@3 sd", "Un pas trois fois plus long."),
+            ("bd!3 sd", "Un pas répété trois fois."),
+            (
+                "bd(3,8)",
+                "Rythme euclidien : trois coups répartis sur huit pas.",
+            ),
+            ("bd(3,8,2)", "Le même, décalé de deux pas."),
+        ],
+    ),
+    (
+        "Nuances et variantes",
+        &[
+            (
+                "sd:v0.4",
+                "Vélocité de 0 à 1 (1 sans suffixe) : un coup fantôme.",
+            ),
+            (
+                "oh:d0.3",
+                "Résonance : le coup s'éteint plus vite (au-delà de 1, moins vite).",
+            ),
+            (
+                "bd:3",
+                "Variante du son, de 0 à 7 : plus grave, plus aiguë, plus courte ou plus \
+                 longue.",
+            ),
+            (
+                "[hh hh:v1]*4:v0.5",
+                "Sur un groupe : pour ses coups qui n'ont pas la leur.",
+            ),
+        ],
+    ),
+    (
+        "Hasard",
+        &[
+            ("hh?", "Joue une fois sur deux."),
+            ("hh*8?0.2", "Chaque coup saute une fois sur cinq."),
+            ("[bd | cp]", "L'un ou l'autre, tiré à chaque mesure."),
+        ],
+    ),
+];
+
 /// Règles d'écriture du module « Motif ».
 const PATTERN_RULES: Rules = &[
     (
@@ -442,6 +524,7 @@ pub(crate) fn module_gestures(kind: ModuleKind) -> &'static [(&'static str, &'st
 pub(crate) fn module_rules(kind: ModuleKind) -> Rules {
     match kind {
         ModuleKind::Pattern => PATTERN_RULES,
+        ModuleKind::Percussion => PERCUSSION_RULES,
         _ => &[],
     }
 }
@@ -485,7 +568,14 @@ pub(crate) fn port_help(kind: ModuleKind, port: &str, input: bool) -> Option<&'s
              mesures) : branchez-la sur l'entrée « Horloge » d'un séquenceur ou d'un \
              piano roll pour le cadencer à ce tempo."
         }
-        (ModuleKind::Sequencer | ModuleKind::PianoRoll | ModuleKind::Pattern, "clock", true) => {
+        (
+            ModuleKind::Sequencer
+            | ModuleKind::PianoRoll
+            | ModuleKind::Pattern
+            | ModuleKind::Percussion,
+            "clock",
+            true,
+        ) => {
             "Sortie « Position » d'un module « Tempo » : il joue à ce tempo. Sans câble, \
              au tempo du patch."
         }
@@ -600,7 +690,7 @@ pub(crate) fn param_help(kind: ModuleKind, param: &str) -> Option<&'static str> 
              touchent. Elle multiplie la durée « :d » écrite dans le texte."
         }
         (ModuleKind::Pattern, "transpose") => "Transpose tout le motif, en demi-tons.",
-        (ModuleKind::Pattern, "seed") => {
+        (ModuleKind::Pattern | ModuleKind::Percussion, "seed") => {
             "Graine du hasard (« ? », « | ») : chaque valeur donne un autre tirage, \
              toujours le même pour une valeur donnée."
         }
@@ -609,6 +699,14 @@ pub(crate) fn param_help(kind: ModuleKind, param: &str) -> Option<&'static str> 
         (ModuleKind::Oscillator, "fm") => "Profondeur de la modulation reçue sur l'entrée « FM ».",
         (ModuleKind::Wavetable, "table") => "Famille de formes d'onde parcourue.",
         (ModuleKind::Wavetable, "position") => "Point de la table : du premier au dernier timbre.",
+        (ModuleKind::Percussion, "kit") => {
+            "Boîte à rythmes imitée : 808 (ronde, longue) ou 909 (claquante, sèche)."
+        }
+        (ModuleKind::Percussion, "tune") => "Transpose toutes les percussions, en demi-tons.",
+        (ModuleKind::Percussion, "decay") => {
+            "Durée des coups, multipliée par celle du texte (« :d ») : à partir du coup \
+             suivant."
+        }
         (_, "tune") => "Transposition, en demi-tons.",
         (_, "fine") => "Accord fin, en centièmes de demi-ton.",
         (ModuleKind::Filter, "cutoff") => "Fréquence au-dessus de laquelle les aigus sont retirés.",
@@ -627,9 +725,13 @@ pub(crate) fn param_help(kind: ModuleKind, param: &str) -> Option<&'static str> 
         (ModuleKind::Chorus | ModuleKind::Phaser, "depth") => "Ampleur du mouvement.",
         (ModuleKind::Vca, "gain") => "Volume, multiplié par l'entrée « Niveau ».",
         (ModuleKind::Output, "volume") => "Volume général.",
-        (ModuleKind::Noise | ModuleKind::Sampler | ModuleKind::Distortion, "level") => {
-            "Volume en sortie."
-        }
+        (
+            ModuleKind::Noise
+            | ModuleKind::Percussion
+            | ModuleKind::Sampler
+            | ModuleKind::Distortion,
+            "level",
+        ) => "Volume en sortie.",
         (ModuleKind::Sampler, "loop") => "Relit le fichier en boucle tant que la note est tenue.",
         (ModuleKind::Mixer, _) => "Niveau de l'entrée de même numéro.",
         (ModuleKind::Pan, "pan") => "Position : -1 à gauche, 0 au centre, 1 à droite.",
@@ -898,7 +1000,7 @@ pub(crate) fn show_general_help(ui: &mut Ui) {
          simple ne désélectionne pas).",
         "Double-clic sur le titre d'un module : le renommer (Entrée pour valider, Échap \
          pour annuler ; un nom vide rend celui du type).",
-        "Poignée en bas à droite d'un champ de programme (Motif, Tempo, Courbe) : le \
+        "Poignée en bas à droite d'un champ de programme (Motif, Percussions, Tempo, Courbe) : le \
          glisser pour l'étirer ; double-clic : taille automatique.",
         "Tab : entrer dans le groupe sélectionné, ou en sortir.",
         "« ? » en haut d'un module : son aide. « − » / « + » : masquer ou afficher ses \
@@ -916,16 +1018,16 @@ mod tests {
 
     #[test]
     fn every_example_of_the_pattern_rules_is_valid() {
-        for (_, lines) in module_rules(ModuleKind::Pattern) {
-            for (example, _) in *lines {
+        for kind in [ModuleKind::Pattern, ModuleKind::Percussion] {
+            for (example, _) in module_rules(kind).iter().flat_map(|(_, lines)| *lines) {
                 if example.is_empty() || example.starts_with("//") {
                     continue;
                 }
                 for text in example.split("  ") {
                     assert!(
-                        ear_patch::parse_pattern(text, 0).is_ok(),
+                        ear_patch::read_program(kind, text).is_ok(),
                         "{text}: {:?}",
-                        ear_patch::parse_pattern(text, 0).err()
+                        ear_patch::read_program(kind, text).err()
                     );
                 }
             }

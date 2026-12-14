@@ -229,6 +229,8 @@ pub enum ModuleKind {
     Vca,
     Output,
     Noise,
+    /// Boîte à rythmes jouée par un motif écrit en texte.
+    Percussion,
     /// Lecteur d'échantillon (fichier WAV), déclenché par un gate.
     Sampler,
     /// Oscillateur dont le timbre se déplace entre plusieurs formes d'onde.
@@ -603,6 +605,18 @@ const PATTERN_PARAMS: &[Param] = &[
         .structural(),
 ];
 
+/// Réglages des percussions : la boîte à rythmes imitée, puis un accord et
+/// une résonance pour toutes, et la graine du hasard.
+const PERCUSSION_PARAMS: &[Param] = &[
+    Param::choice("kit", "Boîte", crate::DRUM_KITS, 0),
+    Param::continuous("level", "Niveau", 0.0, 1.0, 0.8, "", Linear),
+    Param::continuous("tune", "Accord", -12.0, 12.0, 0.0, "dt", Linear),
+    Param::continuous("decay", "Résonance", 0.2, 4.0, 1.0, "×", Logarithmic),
+    Param::continuous("seed", "Hasard", 0.0, 999.0, 0.0, "", Linear)
+        .stepped()
+        .structural(),
+];
+
 /// Gain appliqué au son du micro.
 const MICROPHONE_PARAMS: &[Param] = &[Param::continuous("gain", "Gain", 0.0, 4.0, 1.0, "", Linear)];
 /// Réglages du transcripteur : le niveau sous lequel il n'entend rien, et le
@@ -629,11 +643,17 @@ impl ModuleKind {
     /// Le module a un programme écrit en texte : des valeurs dans le temps
     /// (voir [`ModuleKind::program_range`]) ou un motif de notes.
     pub fn has_program(self) -> bool {
-        self == ModuleKind::Pattern || self.program_range().is_some()
+        self.plays_pattern() || self.program_range().is_some()
+    }
+
+    /// Le programme du module est un motif en mini-notation : de notes ou de
+    /// percussions.
+    pub fn plays_pattern(self) -> bool {
+        matches!(self, ModuleKind::Pattern | ModuleKind::Percussion)
     }
 
     /// Tous les modules, dans l'ordre du menu d'ajout.
-    pub const ALL: [ModuleKind; 28] = [
+    pub const ALL: [ModuleKind; 29] = [
         ModuleKind::Tempo,
         ModuleKind::Keyboard,
         ModuleKind::Sequencer,
@@ -643,6 +663,7 @@ impl ModuleKind {
         ModuleKind::Oscillator,
         ModuleKind::Wavetable,
         ModuleKind::Noise,
+        ModuleKind::Percussion,
         ModuleKind::Sampler,
         ModuleKind::Microphone,
         ModuleKind::Filter,
@@ -665,7 +686,7 @@ impl ModuleKind {
     ];
 
     /// Tous les types de module, y compris ceux des sous-patchs.
-    pub const EVERY: [ModuleKind; 31] = [
+    pub const EVERY: [ModuleKind; 32] = [
         ModuleKind::Tempo,
         ModuleKind::Keyboard,
         ModuleKind::Sequencer,
@@ -675,6 +696,7 @@ impl ModuleKind {
         ModuleKind::Oscillator,
         ModuleKind::Wavetable,
         ModuleKind::Noise,
+        ModuleKind::Percussion,
         ModuleKind::Sampler,
         ModuleKind::Microphone,
         ModuleKind::Filter,
@@ -710,6 +732,7 @@ impl ModuleKind {
             ModuleKind::Vca => "vca",
             ModuleKind::Output => "output",
             ModuleKind::Noise => "noise",
+            ModuleKind::Percussion => "percussion",
             ModuleKind::Sampler => "sampler",
             ModuleKind::Wavetable => "wavetable",
             ModuleKind::Chorus => "chorus",
@@ -749,6 +772,7 @@ impl ModuleKind {
             ModuleKind::Oscillator
             | ModuleKind::Wavetable
             | ModuleKind::Noise
+            | ModuleKind::Percussion
             | ModuleKind::Sampler => ModuleCategory::Sound,
             ModuleKind::Envelope | ModuleKind::Lfo | ModuleKind::Curve => {
                 ModuleCategory::Modulation
@@ -785,6 +809,7 @@ impl ModuleKind {
             ModuleKind::Vca => "VCA",
             ModuleKind::Output => "Sortie",
             ModuleKind::Noise => "Bruit",
+            ModuleKind::Percussion => "Percussions",
             ModuleKind::Sampler => "Échantillonneur",
             ModuleKind::Wavetable => "Table d'ondes",
             ModuleKind::Chorus => "Chorus",
@@ -823,7 +848,10 @@ impl ModuleKind {
             | ModuleKind::SubPatch
             | ModuleKind::SubInput => &[],
             ModuleKind::SubOutput => BOUNDARY_INPUTS,
-            ModuleKind::Sequencer | ModuleKind::PianoRoll | ModuleKind::Pattern => CLOCK_INPUTS,
+            ModuleKind::Sequencer
+            | ModuleKind::PianoRoll
+            | ModuleKind::Pattern
+            | ModuleKind::Percussion => CLOCK_INPUTS,
             ModuleKind::Curve => CURVE_INPUTS,
             ModuleKind::Scope => SCOPE_INPUTS,
             ModuleKind::Sampler => SAMPLER_INPUTS,
@@ -855,6 +883,7 @@ impl ModuleKind {
             | ModuleKind::Filter
             | ModuleKind::Vca
             | ModuleKind::Noise
+            | ModuleKind::Percussion
             | ModuleKind::Sampler
             | ModuleKind::Delay
             | ModuleKind::Wavetable
@@ -886,6 +915,7 @@ impl ModuleKind {
             ModuleKind::Vca => VCA_PARAMS,
             ModuleKind::Output => OUTPUT_PARAMS,
             ModuleKind::Noise => NOISE_PARAMS,
+            ModuleKind::Percussion => PERCUSSION_PARAMS,
             ModuleKind::Sampler => SAMPLER_PARAMS,
             ModuleKind::Wavetable => WAVETABLE_PARAMS,
             ModuleKind::Chorus => CHORUS_PARAMS,
