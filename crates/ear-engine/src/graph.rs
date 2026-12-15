@@ -22,6 +22,9 @@ struct Source {
     stride: usize,
     /// Nombre de voix du nœud source.
     voices: usize,
+    /// Source à une voix mêlée aux voix d'une source polyphonique (voir
+    /// [`CompiledGraph`]) : seule la première voix du nœud la reçoit.
+    joins_voices: bool,
 }
 
 /// Réglage d'un nœud piloté par des câbles branchés sur sa prise.
@@ -95,6 +98,14 @@ struct GraphNode {
 /// séquenceur qui joue un accord). Il a alors un traitement et des tampons
 /// par voix. Quand un nœud polyphonique alimente un nœud monophonique (la
 /// sortie, par exemple), ses voix sont additionnées.
+///
+/// Une source à une voix qui entre dans un nœud polyphonique y est en
+/// général recopiée dans chaque voix : un bourdon passé dans un VCA que
+/// chaque voix ouvre avec son enveloppe. Mais si elle y est mêlée à une
+/// source polyphonique, sur la même entrée ou sur une autre entrée d'un
+/// mixeur, elle ne fait que s'ajouter aux voix : recopiée, elle serait
+/// comptée autant de fois qu'il y a de voix une fois celles-ci additionnées.
+/// Elle n'entre alors que dans la première voix.
 pub struct CompiledGraph {
     nodes: Vec<GraphNode>,
     /// Tampons de sortie des nœuds, dans l'ordre des nœuds.
@@ -298,6 +309,7 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
                     buffer: source.first_buffer + output,
                     stride: source.buffer_count,
                     voices: source.processors.len(),
+                    joins_voices: false,
                 });
             }
             match node.kind.param_of_input(port) {
@@ -321,6 +333,18 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
         let polyphonic =
             voices > 1 && per_voice(node.kind) && (own_voices(node) > 1 || fed_by_voices);
         let node_voices = if polyphonic { voices } else { 1 };
+        // Points de mélange : une entrée qui reçoit déjà des voix, ou toutes
+        // les entrées d'un mixeur dès que l'une d'elles en reçoit.
+        let polyphonic_port = |sources: &[Source]| sources.iter().any(|s| s.voices > 1);
+        let mixer_mixes =
+            node.kind == ModuleKind::Mixer && inputs.iter().any(|port| polyphonic_port(port));
+        for port in &mut inputs {
+            if mixer_mixes || polyphonic_port(port) {
+                for source in port.iter_mut().filter(|s| s.voices == 1) {
+                    source.joins_voices = true;
+                }
+            }
+        }
         let buffer_count = match node.kind {
             ModuleKind::Output => 2,
             kind => kind.outputs().len().max(1),
@@ -619,8 +643,11 @@ impl CompiledGraph {
                     for source in cables {
                         // Une source polyphonique donne sa voix à un nœud
                         // polyphonique, et la somme de ses voix aux autres.
+                        // Une source à une voix mêlée à des voix ne va qu'à
+                        // la première.
                         let range = match (polyphonic, source.voices > 1) {
                             (true, true) => voice..voice + 1,
+                            (true, false) if source.joins_voices => 0..usize::from(voice == 0),
                             _ => 0..source.voices,
                         };
                         for source_voice in range {

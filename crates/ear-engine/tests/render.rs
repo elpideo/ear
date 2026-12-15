@@ -1000,3 +1000,86 @@ fn an_envelope_peaks_at_the_velocity_of_its_note() {
     let (soft, _) = envelope_peak("c4:v0.25 c4", false);
     assert!((soft - 1.0).abs() < 0.01, "{soft}");
 }
+
+/// Partie mono de [`mono_next_to_chords`] : un piano roll d'une voix joue un
+/// la tenu, par un VCA, sur `port` de `target`.
+fn mono_part(patch: &mut Patch, target: ear_patch::NodeId, port: &str) {
+    let note = ear_patch::ClipNote {
+        start: 0.0,
+        length: 4.0,
+        note: 69,
+        velocity: 1.0,
+        controls: [0.0; 3],
+    };
+    let roll = patch.add_node(ModuleKind::PianoRoll, [0.0, 0.0]);
+    let osc = patch.add_node(ModuleKind::Oscillator, [0.0, 0.0]);
+    let env = patch.add_node(ModuleKind::Envelope, [0.0, 0.0]);
+    let vca = patch.add_node(ModuleKind::Vca, [0.0, 0.0]);
+    patch.set_notes(roll, vec![note]).unwrap();
+    patch.set_param(roll, "voices", 0.0).unwrap();
+    patch.set_param(osc, "waveform", 0.0).unwrap();
+    patch.set_param(env, "sustain", 1.0).unwrap();
+    for (from, from_port, to, to_port) in [
+        (roll, "pitch", osc, "pitch"),
+        (roll, "gate", env, "gate"),
+        (osc, "out", vca, "in"),
+        (env, "out", vca, "cv"),
+        (vca, "out", target, port),
+    ] {
+        patch
+            .connect(PortRef::new(from, from_port), PortRef::new(to, to_port))
+            .unwrap();
+    }
+}
+
+/// Un accord muet (piano roll à quatre voix → oscillateur → VCA à gain nul)
+/// branché sur `chord_port` d'un mixeur, à côté d'une partie mono sur son
+/// entrée 2 : le mixeur devient polyphonique. Sans `chord_port`, l'accord
+/// est retiré et le patch reste monophonique.
+fn mono_next_to_chords(chord_port: Option<&str>) -> Patch {
+    let mut patch = Patch::new();
+    let mut chord_vca = None;
+    if chord_port.is_some() {
+        let roll;
+        (patch, roll) = played_by(ModuleKind::PianoRoll);
+        let note = |note| ear_patch::ClipNote {
+            start: 0.0,
+            length: 4.0,
+            note,
+            velocity: 1.0,
+            controls: [0.0; 3],
+        };
+        patch
+            .set_notes(roll, vec![note(60), note(64), note(67)])
+            .unwrap();
+        let find = |kind| patch.nodes().iter().find(|n| n.kind == kind).unwrap().id;
+        let (vca, out) = (find(ModuleKind::Vca), find(ModuleKind::Output));
+        patch.remove_node(out).unwrap();
+        patch.set_param(vca, "gain", 0.0).unwrap();
+        chord_vca = Some(vca);
+    }
+    let mixer = patch.add_node(ModuleKind::Mixer, [0.0, 0.0]);
+    let out = patch.add_node(ModuleKind::Output, [0.0, 0.0]);
+    patch
+        .connect(PortRef::new(mixer, "out"), PortRef::new(out, "in"))
+        .unwrap();
+    if let (Some(vca), Some(port)) = (chord_vca, chord_port) {
+        patch
+            .connect(PortRef::new(vca, "out"), PortRef::new(mixer, port))
+            .unwrap();
+    }
+    mono_part(&mut patch, mixer, "in2");
+    patch
+}
+
+#[test]
+fn a_mono_part_mixed_with_chords_keeps_its_level() {
+    let alone = played_level(&mono_next_to_chords(None));
+    assert!(alone > 0.1);
+    // L'accord sur une autre entrée du mixeur, puis sur la même entrée.
+    for port in ["in1", "in2"] {
+        let mixed = played_level(&mono_next_to_chords(Some(port)));
+        let db = 20.0 * (mixed / alone).log10();
+        assert!(db.abs() < 1.0, "{port} : {db} dB");
+    }
+}
