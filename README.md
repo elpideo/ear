@@ -29,7 +29,15 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   changent la forme du graphe, n'en ont pas. Un module replié garde à gauche
   ses prises câblées.
 - Glisser un potentiomètre pour le régler (Maj : réglage fin, double-clic :
-  valeur par défaut).
+  valeur par défaut). Un double-clic sur la valeur affichée dessous permet
+  de la saisir au clavier (« 2k » ou « 2 kHz » pour 2 000 Hz) ; Entrée
+  valide, Échap annule.
+- L'icône 🗁 de la barre d'un module ouvre ses préréglages : ceux de son type,
+  à appliquer d'un clic, et « Enregistrer un nouveau préréglage ». Ils sont
+  rangés en JSON dans `Presets de modules/<nom du module>/`, à côté du
+  dossier `Presets` des patchs.
+- Le module « Instrument » prend le nom de l'instrument choisi, tant qu'on
+  ne l'a pas renommé.
 - Le bouton × d'un module le supprime. « Annuler » et « Rétablir » couvrent
   toutes les modifications.
 - Les notes entrent dans le graphe par le module « Clavier » : sa sortie
@@ -75,9 +83,11 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   motif, et sa sortie directement sur la sortie générale.
 - Le module « Harmoniques » est un oscillateur additif : une sinusoïde et ses
   cinq harmoniques suivantes, dont les six niveaux se règlent.
-- Le module « Bruit filtré » passe un bruit blanc entre un passe-haut et un
-  passe-bas (résonance, pente de 12 ou 24 dB) que l'entrée « Hauteur » déplace
-  ensemble : du souffle coloré au bruit qui chante la note.
+- Le module « Bruit filtré » joue deux bandes de bruit blanc centrées sur la
+  note reçue, chacune réglée par son écart à la note (en pourcentage) et son
+  niveau. Très serrée (0,3 %), une bande chante comme une flûte ou une corne
+  de brume, sans gargouillis ; large (30 % et plus), elle fait un souffle
+  autour. Le volume d'une bande ne dépend que de son niveau.
 - Le module « Percussions » est une boîte à rythmes écrite dans la même
   mini-notation : `bd sd [bd bd] sd, hh*8`. Les noms sont ceux de Strudel :
   `bd` grosse caisse, `sd` caisse claire, `rim`, `cp`, `hh` et `oh`
@@ -138,8 +148,9 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   groupe peut en contenir d'autres. Les anciens groupes, avec leurs modules
   « Entrées » et « Sorties », sont convertis à la lecture.
 - Clic droit sur une prise : « Débrancher » retire tous ses câbles.
-- Chaque sortie audio porte un haut-parleur : un clic coupe son son, un
-  autre le rétablit.
+- Chaque sortie audio porte un haut-parleur : un clic coupe son son (il
+  devient gris), un autre le rétablit. Une sortie dont le signal dépasse 1
+  (et serait écrêté à la sortie générale) devient rouge pendant 3 secondes.
 - Le moteur ne calcule que les modules qui mènent quelque part (sortie,
   enregistreur, oscilloscope, tempo). Une voix silencieuse depuis un
   instant, sans note tenue, s'endort : sa chaîne n'est plus calculée
@@ -158,7 +169,7 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   en lecture, il s'allume à chaque temps (métronome), plus fort au premier
   de la mesure. « ⟲ Boucle », à côté du tempo, rejoue en boucle les mesures
   choisies (de la mesure 5 à la mesure 8, par exemple) : la lecture part du
-  début de la boucle, et la boucle est gardée avec le projet. Un clavier
+  début de la boucle. Le tempo et la boucle sont gardés avec le projet. Un clavier
   MIDI branché en cours de route est trouvé tout seul ; le bouton « ↻ »
   relance la recherche et reconnecte les claviers.
   Le patch est gardé d'un lancement à l'autre, avec le projet ouvert.

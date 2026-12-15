@@ -15,7 +15,7 @@ mod scope;
 mod theme;
 mod viewer;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
@@ -26,10 +26,12 @@ use egui_snarl::{NodeId as SnarlId, Snarl};
 
 pub use help::describe_modules;
 pub use history::History;
-pub use presets::{PresetError, PresetStore};
+pub use presets::{NodePresetStore, PresetError, PresetStore};
 pub use theme::{ACCENT, apply_theme};
 use viewer::{Viewer, build_snarl};
 
+/// Durée pendant laquelle une sortie qui a saturé reste rouge.
+const CLIP_HOLD: std::time::Duration = std::time::Duration::from_secs(3);
 /// Modification du patch à répercuter sur le moteur.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub enum Change {
@@ -102,10 +104,15 @@ pub struct PatchEditor {
     levels: HashMap<(NodeId, usize), f32>,
     /// Trace de chaque oscilloscope du niveau affiché.
     scopes: HashMap<NodeId, Vec<f32>>,
+    /// Dernière saturation de chaque sortie : chemin du niveau, module, rang
+    /// de sortie.
+    clipped: HashMap<(Vec<NodeId>, NodeId, usize), std::time::Instant>,
     /// Sous-patchs ouverts, du patch principal vers celui qui est affiché.
     path: Vec<NodeId>,
     /// Modules réutilisables : des sous-patchs enregistrés.
     modules: PresetStore,
+    /// Préréglages de modules, un dossier par type de module.
+    node_presets: NodePresetStore,
     /// Fenêtre du mode script, quand elle est ouverte.
     script: Option<ScriptWindow>,
     /// Boîte de dialogue de fichier, quand elle est ouverte.
@@ -231,6 +238,7 @@ impl PatchEditor {
             path: Vec::new(),
             levels: HashMap::new(),
             scopes: HashMap::new(),
+            clipped: HashMap::new(),
             script: None,
             dialog: None,
             help: None,
@@ -239,6 +247,7 @@ impl PatchEditor {
             recorder_requests: Vec::new(),
             project: None,
             modules: PresetStore::new(presets_dir.with_file_name("Modules")),
+            node_presets: NodePresetStore::new(presets_dir.with_file_name("Presets de modules")),
             snarl: build_snarl(patch, &[]),
             selected: Vec::new(),
             mirror: patch.clone(),
@@ -638,6 +647,15 @@ impl PatchEditor {
         levels: HashMap<(NodeId, usize), f32>,
         scopes: HashMap<NodeId, Vec<f32>>,
     ) {
+        // Au-delà de 1, le son est écrêté à la sortie générale.
+        let now = std::time::Instant::now();
+        for (&(node, output), &level) in &levels {
+            if level > 1.0 {
+                self.clipped.insert((self.path.clone(), node, output), now);
+            }
+        }
+        self.clipped
+            .retain(|_, at| now.duration_since(*at) < CLIP_HOLD);
         self.levels = levels;
         self.scopes = scopes;
     }
@@ -815,13 +833,19 @@ impl PatchEditor {
     }
 
     /// Remplace le patch par celui que décrit `source` ; l'opération est
-    /// annulable. En cas d'erreur, le patch est inchangé.
+    /// annulable. Le tempo et la boucle de lecture, absents du script,
+    /// restent. En cas d'erreur, le patch est inchangé.
     pub fn apply_script(
         &mut self,
         source: &str,
         patch: &mut Patch,
     ) -> Result<Vec<Change>, ear_patch::ScriptError> {
-        let new = ear_patch::from_script(source)?;
+        let mut new = ear_patch::from_script(source)?;
+        new.set_playback_loop(patch.playback_loop());
+        // Un module « Tempo » écrit dans le script garde le sien.
+        if new.tempo_module().is_none() {
+            new.set_tempo(patch.tempo());
+        }
         Ok(self.load_patch(new, patch))
     }
 
@@ -1067,8 +1091,12 @@ impl PatchEditor {
             });
             ui.menu_button("Presets", |ui| {
                 ui.label("Presets fournis");
-                for (name, preset) in ear_patch::factory_presets() {
+                for (name, mut preset) in ear_patch::factory_presets() {
                     if ui.button(name).clicked() {
+                        // Un preset fourni n'a pas de tempo à lui.
+                        if preset.tempo_module().is_none() {
+                            preset.set_tempo(patch.tempo());
+                        }
                         changes.extend(self.load_patch(preset, patch));
                         self.status = Some(format!("Preset « {name} » chargé."));
                         ui.close_menu();
@@ -1223,6 +1251,17 @@ impl PatchEditor {
             .filter(|(path, ..)| *path == self.path)
             .map(|(_, node, text)| (*node, text.clone()))
             .collect();
+        let clipping: HashSet<(NodeId, usize)> = self
+            .clipped
+            .iter()
+            .filter(|((path, ..), at)| *path == self.path && at.elapsed() < CLIP_HOLD)
+            .map(|((_, node, output), _)| (*node, *output))
+            .collect();
+        if !clipping.is_empty() {
+            // Le rouge s'éteint de lui-même, même sans nouvelle mesure.
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(250));
+        }
         if let Some(current) = patch.subpatch_mut(&self.path) {
             let mut removal = None;
             let view = self.view_id();
@@ -1243,7 +1282,9 @@ impl PatchEditor {
                 open: &mut open,
                 browse: &mut browse,
                 modules: &self.modules,
+                node_presets: &self.node_presets,
                 levels: &self.levels,
+                clipping: &clipping,
                 scopes: &self.scopes,
                 help: &mut help,
                 group_action: &mut group_action,

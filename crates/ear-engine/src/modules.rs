@@ -9,7 +9,7 @@ use std::sync::OnceLock;
 
 use ear_patch::HARMONICS;
 
-use crate::dsp::{Context, MAX_BLOCK, MAX_INPUTS, Smoothed, midi_to_hz};
+use crate::dsp::{Context, MAX_BLOCK, MAX_INPUTS, REFERENCE_NOTE, Smoothed, midi_to_hz};
 use crate::effects::{MAX_SAMPLE_RATE, Module, noise_seed, white};
 
 /// Chorus stéréo : deux lectures d'une même ligne à retard, modulées en
@@ -569,61 +569,216 @@ impl Module for Harmonics {
     }
 }
 
-/// Filtre du second ordre (variable d'état, forme trapézoïdale).
+/// Filtre du second ordre (variable d'état, forme trapézoïdale). En double
+/// précision : une bande de quelques hertz s'y perdrait sinon.
 #[derive(Copy, Clone, Debug, Default)]
 struct StateVariable {
-    ic1: f32,
-    ic2: f32,
+    ic1: f64,
+    ic2: f64,
 }
 
 impl StateVariable {
-    /// Sorties passe-bas et passe-haut ; `g` donne la coupure, `k`
-    /// l'amortissement.
-    fn next(&mut self, g: f32, k: f32, input: f32) -> (f32, f32) {
+    /// Sorties passe-bande (gain 1 à la fréquence propre) et passe-bas
+    /// multiplié par `k`, en quadrature avec elle autour de cette
+    /// fréquence ; `g` donne la fréquence, `k` l'amortissement.
+    fn next(&mut self, g: f64, k: f64, input: f64) -> (f64, f64) {
         let v3 = input - self.ic2;
         let v1 = (self.ic1 + g * v3) / (1.0 + g * (g + k));
         let v2 = self.ic2 + g * v1;
         self.ic1 = 2.0 * v1 - self.ic1;
         self.ic2 = 2.0 * v2 - self.ic2;
-        (v2, input - k * v1 - v2)
+        (k * v1, k * v2)
     }
 }
 
-/// Bruit blanc entre un passe-haut et un passe-bas, que la hauteur reçue
-/// déplace ensemble. Serrés l'un contre l'autre et résonants, ils en font un
-/// souffle qui chante la note.
+/// π en double précision.
+const PI64: f64 = std::f64::consts::PI;
+
+/// Bande de bruit blanc : un passe-bande de Butterworth entre deux
+/// fréquences.
+///
+/// Une bande étroite de bruit ondule au hasard, en volume comme en hauteur,
+/// ce qui sonne comme un gargouillis. Plus la bande est étroite, plus ces
+/// ondulations sont donc aplanies, à la manière du souffle régulier d'un
+/// instrument à vent.
 #[derive(Clone, Debug)]
-pub(crate) struct FilteredNoise {
-    highpass: Smoothed,
-    lowpass: Smoothed,
-    resonance: Smoothed,
-    tracking: Smoothed,
-    level: Smoothed,
-    /// Pente de 24 dB par octave : chaque filtre est doublé.
-    steep: bool,
-    high: [StateVariable; 2],
-    low: [StateVariable; 2],
+struct NoiseBand {
+    /// Bords de la bande pour lesquels le filtre a été calculé.
+    tuned: (f64, f64),
+    /// Fréquence et amortissement de chaque étage du passe-bande.
+    stages: [(f64, f64); Self::ORDER],
+    /// Gain qui rend au bruit filtré un niveau constant.
+    gain: f64,
+    /// Part de l'aplanissement, de 0 (bande large : aucun) à 1.
+    steadiness: f64,
+    /// Niveau moyen de l'enveloppe, sur une fraction de seconde.
+    average: f64,
+    filters: [StateVariable; Self::ORDER],
     seed: u32,
     state: u32,
 }
 
-impl FilteredNoise {
-    /// Amortissement d'un filtre sans résonance.
-    const FLAT: f32 = std::f32::consts::SQRT_2;
+impl NoiseBand {
+    /// Ordre du filtre de Butterworth de départ : 48 dB par octave de part
+    /// et d'autre d'une bande large. Chaque pôle donne un étage.
+    const ORDER: usize = 8;
+    /// Niveau efficace de la bande, quelle que soit sa largeur.
+    const LOUDNESS: f64 = 0.2;
+    /// Part des ondulations rapides retirée d'une bande étroite. Mesurée sur
+    /// une flûte de la banque d'instruments, celle qui reste est de même
+    /// ampleur.
+    const STEADINESS: f64 = 0.8;
+    /// Durée sur laquelle se mesure le niveau moyen, en secondes. Une bande
+    /// de quelques hertz met des secondes à se remplir : ce niveau-là est
+    /// toujours ramené à la normale.
+    const AVERAGING: f64 = 0.3;
 
+    fn new(seed: u32) -> Self {
+        Self {
+            tuned: Default::default(),
+            stages: [(0.0, 0.0); Self::ORDER],
+            gain: 0.0,
+            steadiness: 0.0,
+            average: 0.0,
+            filters: Default::default(),
+            seed,
+            state: seed,
+        }
+    }
+
+    /// Reprend l'état d'une bande en train de sonner.
+    fn adopt(&mut self, old: &Self) {
+        let seed = self.seed;
+        *self = old.clone();
+        self.seed = seed;
+    }
+
+    fn reset(&mut self) {
+        self.filters = Default::default();
+        self.average = 0.0;
+        self.state = self.seed;
+    }
+
+    /// Étages d'un passe-bande de Butterworth entre `low` et `high`
+    /// (fréquences déformées, `tan(πf/fe)`) : chaque pôle du passe-bas de
+    /// départ donne deux étages du second ordre.
+    fn design(low: f64, high: f64) -> [(f64, f64); Self::ORDER] {
+        let center2 = low * high;
+        let width = high - low;
+        let mut stages = [(0.0, 0.0); Self::ORDER];
+        for m in 0..Self::ORDER / 2 {
+            // Pôle du passe-bas de départ, dans le demi-plan gauche.
+            let angle =
+                std::f64::consts::FRAC_PI_2 + PI64 * (2 * m + 1) as f64 / (2 * Self::ORDER) as f64;
+            let (a_re, a_im) = (angle.cos() * width, angle.sin() * width);
+            // Racines de s² - a·s + centre² = 0.
+            let (d_re, d_im) = (a_re * a_re - a_im * a_im - 4.0 * center2, 2.0 * a_re * a_im);
+            let modulus = d_re.hypot(d_im).sqrt();
+            let half = d_im.atan2(d_re) / 2.0;
+            let (r_re, r_im) = (modulus * half.cos(), modulus * half.sin());
+            for (index, sign) in [(2 * m, 1.0), (2 * m + 1, -1.0)] {
+                let (re, im) = ((a_re + sign * r_re) / 2.0, (a_im + sign * r_im) / 2.0);
+                let g = re.hypot(im);
+                stages[index] = (g, -2.0 * re / g);
+            }
+        }
+        stages
+    }
+
+    /// Gain qui amène le bruit à [`Self::LOUDNESS`] et le passe-bande à un
+    /// gain de 1 en son centre. Sa puissance s'obtient en sommant sa réponse
+    /// `1 / (1 + u¹⁶)` sur le spectre, où `u = (x² - centre²) / (largeur·x)`.
+    fn makeup(low: f64, high: f64, stages: &[(f64, f64)]) -> f64 {
+        let center2 = low * high;
+        let width = high - low;
+        // Gain des étages au centre de la bande.
+        let center = center2.sqrt();
+        let peak: f64 = stages
+            .iter()
+            .map(|&(g, k)| {
+                let (re, im) = (g * g - center2, k * g * center);
+                k * g * center / re.hypot(im)
+            })
+            .product();
+        const STEP: f64 = 0.01;
+        let mut sum = 0.0;
+        let mut u = -3.0;
+        while u < 3.0 {
+            let x = (u * width + (u * u * width * width + 4.0 * center2).sqrt()) / 2.0;
+            let dx = width * x * x / (x * x + center2);
+            sum += dx / ((1.0 + (u * u).powi(Self::ORDER as i32)) * (1.0 + x * x));
+            u += STEP;
+        }
+        // Un bruit blanc uniforme entre -1 et 1 a une puissance d'un tiers.
+        let power = sum * STEP * std::f64::consts::FRAC_2_PI / 3.0;
+        Self::LOUDNESS / (power.sqrt() * peak.max(1e-30))
+    }
+
+    /// Accorde la bande sur `center` hertz, à `width` (une part) de part et
+    /// d'autre : de `center / (1 + width)` à `center × (1 + width)`.
+    fn tune(&mut self, center: f32, width: f32, sample_rate: f32, max_hz: f32) {
+        let high = (center * (1.0 + width)).clamp(20.0, max_hz);
+        let low = (center / (1.0 + width)).clamp(10.0, high * 0.99);
+        let warp = |hz: f32| (PI64 * f64::from(hz) / f64::from(sample_rate)).tan();
+        let band = (warp(low), warp(high));
+        if self.tuned != band {
+            self.tuned = band;
+            self.stages = Self::design(band.0, band.1);
+            self.gain = Self::makeup(band.0, band.1, &self.stages);
+            // Pleinement à ±3 %, plus du tout au-delà de ±25 %.
+            let relative = f64::from((high - low) / (high * low).sqrt());
+            self.steadiness = ((0.5 - relative) / 0.44).clamp(0.0, 1.0);
+        }
+    }
+
+    /// Échantillon suivant ; `steady` est le logarithme de l'enveloppe d'une
+    /// bande au bon niveau, `follow` le pas de la moyenne.
+    fn next(&mut self, steady: f64, follow: f64) -> f32 {
+        // Appliqué avant les filtres, le gain peut changer d'un coup : ce
+        // qui y résonne encore garde son niveau.
+        let mut signal = (f64::from(white(&mut self.state)) * self.gain, 0.0);
+        for (filter, &(g, k)) in self.filters.iter_mut().zip(&self.stages) {
+            signal = filter.next(g, k, signal.0);
+        }
+        let (band, quadrature) = signal;
+        let envelope = band.hypot(quadrature).max(1e-12);
+        self.average += (envelope - self.average) * follow;
+        // L'enveloppe est ramenée au niveau voulu, sauf une part de ses
+        // ondulations rapides (en logarithmes).
+        let average = self.average.max(envelope * 0.5).ln();
+        let wanted = steady + (1.0 - Self::STEADINESS) * (envelope.ln() - average);
+        let flatten = (self.steadiness * (wanted - envelope.ln())).exp();
+        (band * flatten) as f32
+    }
+}
+
+/// Deux bandes de bruit blanc centrées sur la note reçue, chacune réglée par
+/// son écart à la note et son niveau. Serrée au plus près, une bande chante
+/// comme une flûte ; plus large, elle fait un souffle autour.
+#[derive(Clone, Debug)]
+pub(crate) struct FilteredNoise {
+    width: Smoothed,
+    level: Smoothed,
+    width2: Smoothed,
+    level2: Smoothed,
+    tracking: Smoothed,
+    bands: [NoiseBand; 2],
+}
+
+impl FilteredNoise {
     pub fn new(voice: usize) -> Self {
         let seed = noise_seed(voice);
         Self {
-            highpass: Smoothed::new(200.0),
-            lowpass: Smoothed::new(1_000.0),
-            resonance: Smoothed::new(0.3),
-            tracking: Smoothed::new(1.0),
+            width: Smoothed::new(0.3),
             level: Smoothed::new(1.0),
-            steep: false,
-            high: Default::default(),
-            low: Default::default(),
-            seed,
-            state: seed,
+            width2: Smoothed::new(30.0),
+            level2: Smoothed::new(0.3),
+            tracking: Smoothed::new(1.0),
+            // La seconde bande a son propre bruit.
+            bands: [
+                NoiseBand::new(seed),
+                NoiseBand::new(seed.rotate_left(16) | 1),
+            ],
         }
     }
 }
@@ -631,39 +786,38 @@ impl FilteredNoise {
 impl Module for FilteredNoise {
     fn set_param(&mut self, index: usize, value: f32) {
         match index {
-            0 => self.highpass.set(value),
-            1 => self.lowpass.set(value),
-            2 => self.resonance.set(value),
-            3 => self.steep = value >= 0.5,
+            0 => self.width.set(value),
+            1 => self.level.set(value),
+            2 => self.width2.set(value),
+            3 => self.level2.set(value),
             4 => self.tracking.set(value),
-            5 => self.level.set(value),
             _ => {}
         }
     }
 
     fn smoothed(&mut self, f: &mut dyn FnMut(&mut Smoothed)) {
-        f(&mut self.highpass);
-        f(&mut self.lowpass);
-        f(&mut self.resonance);
-        f(&mut self.tracking);
+        f(&mut self.width);
         f(&mut self.level);
+        f(&mut self.width2);
+        f(&mut self.level2);
+        f(&mut self.tracking);
     }
 
     fn adopt(&mut self, old: &Self) {
-        self.high = old.high;
-        self.low = old.low;
-        self.state = old.state;
-        self.highpass.adopt(&old.highpass);
-        self.lowpass.adopt(&old.lowpass);
-        self.resonance.adopt(&old.resonance);
-        self.tracking.adopt(&old.tracking);
+        for (band, old) in self.bands.iter_mut().zip(&old.bands) {
+            band.adopt(old);
+        }
+        self.width.adopt(&old.width);
         self.level.adopt(&old.level);
+        self.width2.adopt(&old.width2);
+        self.level2.adopt(&old.level2);
+        self.tracking.adopt(&old.tracking);
     }
 
     fn reset(&mut self) {
-        self.high = Default::default();
-        self.low = Default::default();
-        self.state = self.seed;
+        for band in &mut self.bands {
+            band.reset();
+        }
     }
 
     fn process(
@@ -674,23 +828,24 @@ impl Module for FilteredNoise {
         out: &mut [f32],
     ) {
         let max_hz = (ctx.sample_rate * 0.45).min(20_000.0);
+        let reference = midi_to_hz(REFERENCE_NOTE);
+        // Enveloppe d'un bruit au niveau voulu.
+        let steady = (std::f64::consts::SQRT_2 * NoiseBand::LOUDNESS).ln();
+        let follow = 1.0 - (-1.0 / (NoiseBand::AVERAGING * f64::from(ctx.sample_rate))).exp();
         for (i, out) in out.iter_mut().enumerate() {
             let shift = (self.tracking.next() * inputs[0][i])
                 .clamp(-10.0, 10.0)
                 .exp2();
-            let g = |hz: f32| (PI * (hz * shift).clamp(20.0, max_hz) / ctx.sample_rate).tan();
-            let (high, low) = (g(self.highpass.next()), g(self.lowpass.next()));
-            let k = Self::FLAT - (Self::FLAT - 0.06) * self.resonance.next();
-            let mut x = white(&mut self.state);
-            if self.steep {
-                x = self.high[1].next(high, Self::FLAT, x).1;
-                x = self.low[1].next(low, Self::FLAT, x).0;
+            let widths = [self.width.next(), self.width2.next()];
+            // Les filtres sont recalculés une fois par bloc, si besoin.
+            if i == 0 {
+                for (band, width) in self.bands.iter_mut().zip(widths) {
+                    band.tune(reference * shift, width / 100.0, ctx.sample_rate, max_hz);
+                }
             }
-            x = self.high[0].next(high, k, x).1;
-            x = self.low[0].next(low, k, x).0;
-            // La résonance gonfle le bruit : `k` compense, et une saturation
-            // douce arrête les pointes qui restent.
-            *out = (x * k / Self::FLAT * self.level.next()).tanh();
+            let [first, second] = &mut self.bands;
+            *out = first.next(steady, follow) * self.level.next()
+                + second.next(steady, follow) * self.level2.next();
         }
     }
 }
@@ -795,61 +950,179 @@ mod tests {
         assert!(component(&out, aliased) < 0.001);
     }
 
+    /// Réglages du bruit filtré : écart et niveau de chaque bande, puis le
+    /// suivi de la hauteur.
+    fn bands(width: f32, level: f32, width2: f32, level2: f32) -> [f32; 5] {
+        [width, level, width2, level2, 1.0]
+    }
+
     #[test]
-    fn filtered_noise_follows_the_pitch() {
-        // Bruit serré autour du do central, en pente raide.
-        let crossings = |pitch: f32, tracking: f32| {
-            let params = [261.6, 261.6, 0.8, 1.0, tracking, 1.0];
-            let mut noise = ready(FilteredNoise::new(0), &params);
+    fn filtered_noise_plays_the_pitch_and_its_filters_follow() {
+        let crossings = |params: &[f32], pitch: f32| {
+            let mut noise = ready(FilteredNoise::new(0), params);
             let [out, _] = run(&mut noise, &[&|_| pitch], 96_000);
-            rising_crossings(&out[4_800..]) as f32 / (91_200.0 / SR)
+            rising_crossings(&out[24_000..]) as f32 / (72_000.0 / SR)
         };
-        for (pitch, tracking, wanted) in [(0.0, 1.0, 261.6), (2.0, 1.0, 1_046.5), (2.0, 0.0, 261.6)]
-        {
-            let hz = crossings(pitch, tracking);
-            assert!((hz / wanted - 1.0).abs() < 0.1, "{hz} au lieu de {wanted}");
+        // Bande serrée : le bruit chante à la hauteur reçue, sauf si le
+        // filtre ne la suit pas.
+        let follow = bands(0.3, 1.0, 30.0, 0.0);
+        let mut still = follow;
+        still[4] = 0.0;
+        for (params, pitch, wanted) in [
+            (follow, 0.0, 261.6),
+            (follow, 2.0, 1_046.5),
+            (follow, -2.0, 65.4),
+            (still, 2.0, 261.6),
+        ] {
+            let hz = crossings(&params, pitch);
+            assert!(
+                (hz / wanted - 1.0).abs() < 0.005,
+                "{hz} au lieu de {wanted}"
+            );
         }
     }
 
-    #[test]
-    fn filtered_noise_keeps_what_lies_between_its_filters() {
-        // Énergie de part et d'autre de 1 kHz, par un passe-bas et un
-        // passe-haut de mesure.
-        let split = |params: &[f32]| {
-            let [out, _] = run(&mut ready(FilteredNoise::new(0), params), &[], 96_000);
-            let g = (PI * 1_000.0 / SR).tan();
-            let mut filter = StateVariable::default();
-            let parts: Vec<(f32, f32)> = out
+    /// Densité du bruit autour de `hz`, en décibels.
+    fn density(samples: &[f32], hz: f32, window: usize) -> f32 {
+        let mut sum = 0.0;
+        let mut count = 0.0;
+        let step = SR / window as f32;
+        for chunk in samples.chunks_exact(window) {
+            // Fenêtre de Hann au carré : les fuites des fréquences voisines
+            // ne masquent pas ce que le filtre a vraiment retiré.
+            let shaped: Vec<f32> = chunk
                 .iter()
-                .map(|&x| filter.next(g, FilteredNoise::FLAT, x))
+                .enumerate()
+                .map(|(i, x)| x * (PI * i as f32 / window as f32).sin().powi(4))
                 .collect();
-            let low: Vec<f32> = parts.iter().map(|p| p.0).collect();
-            let high: Vec<f32> = parts.iter().map(|p| p.1).collect();
-            (rms(&low), rms(&high))
-        };
-        let (low, high) = split(&[20.0, 200.0, 0.0, 1.0]);
-        assert!(low > high * 10.0, "grave : {low} {high}");
-        let (low, high) = split(&[5_000.0, 20_000.0, 0.0, 1.0]);
-        assert!(high > low * 10.0, "aigu : {low} {high}");
-        // La pente raide coupe davantage.
-        let (_, gentle) = split(&[20.0, 200.0, 0.0, 0.0]);
-        let (_, steep) = split(&[20.0, 200.0, 0.0, 1.0]);
-        assert!(steep < gentle * 0.5, "{steep} {gentle}");
+            for bin in -2..=2 {
+                sum += component(&shaped, hz + step * bin as f32).powi(2);
+                count += 1.0;
+            }
+        }
+        10.0 * (sum / count).log10()
     }
 
+    /// Hors de la bande, le bruit est retiré pour de bon : 48 dB par octave
+    /// au-delà d'une bande large, ici d'une octave de part et d'autre.
     #[test]
-    fn filtered_noise_stays_audible_and_bounded() {
-        for resonance in [0.0, 0.5, 1.0] {
-            for (high, low) in [(200.0, 1_000.0), (261.6, 261.6), (8_000.0, 8_000.0)] {
-                for steep in [0.0, 1.0] {
-                    let params = [high, low, resonance, steep, 1.0, 1.0];
+    fn filtered_noise_removes_lows_and_highs() {
+        for params in [bands(100.0, 1.0, 30.0, 0.0), bands(0.3, 0.0, 100.0, 1.0)] {
+            let mut noise = ready(FilteredNoise::new(0), &params);
+            let [out, _] = run(&mut noise, &[&|_| 2.0], 192_000);
+            let out = &out[9_600..];
+            let kept = density(out, 1_046.5, 4_800);
+            for (hz, wanted) in [
+                (261.6, 45.0),
+                (130.8, 85.0),
+                (4_186.0, 45.0),
+                (8_372.0, 85.0),
+            ] {
+                let removed = kept - density(out, hz, 4_800);
+                assert!(
+                    removed > wanted,
+                    "{params:?}, {hz} Hz : {removed} dB de moins"
+                );
+            }
+        }
+    }
+
+    /// Au plus serré, la bande ne fait que ±0,2 %. Un demi-ton plus loin, il
+    /// ne reste presque rien : ce qui s'y entend, de 35 à 50 dB plus bas
+    /// selon le hasard, vient de l'aplanissement des ondulations.
+    #[test]
+    fn filtered_noise_can_be_very_narrow() {
+        let mut noise = ready(FilteredNoise::new(0), &bands(0.2, 1.0, 30.0, 0.0));
+        let [out, _] = run(&mut noise, &[&|_| 0.75], 480_000);
+        let out = &out[48_000..];
+        let kept = density(out, 440.0, 48_000);
+        for hz in [440.0 / 1.06, 440.0 * 1.06] {
+            let removed = kept - density(out, hz, 48_000);
+            assert!(removed > 30.0, "{hz} Hz : {removed} dB de moins");
+        }
+    }
+
+    /// La seconde bande ajoute son souffle autour de la note, là où la
+    /// première n'a rien.
+    #[test]
+    fn filtered_noise_second_band_breathes_around() {
+        let around = |level2: f32| {
+            let mut noise = ready(FilteredNoise::new(0), &bands(0.3, 1.0, 30.0, level2));
+            let [out, _] = run(&mut noise, &[&|_| 0.75], 240_000);
+            let out = &out[48_000..];
+            density(out, 440.0 * 1.15, 4_800) - density(out, 440.0, 4_800)
+        };
+        let (alone, breath) = (around(0.0), around(0.5));
+        assert!(alone < -40.0, "{alone}");
+        assert!(breath > alone + 30.0, "{alone} puis {breath}");
+    }
+
+    /// Une bande étroite ne gargouille pas : son volume reste régulier, comme
+    /// le souffle d'une flûte.
+    #[test]
+    fn filtered_noise_is_steady_when_narrow() {
+        for width in [0.2, 0.3] {
+            let mut noise = ready(FilteredNoise::new(0), &bands(width, 1.0, 30.0, 0.0));
+            let [out, _] = run(&mut noise, &[&|_| 0.75], 240_000);
+            // Niveau efficace par tranches de 20 ms.
+            let levels: Vec<f32> = out[48_000..].chunks_exact(960).map(rms).collect();
+            let mean = levels.iter().sum::<f32>() / levels.len() as f32;
+            let spread = levels.iter().map(|l| (l - mean).powi(2)).sum::<f32>();
+            let ripple = (spread / levels.len() as f32).sqrt() / mean;
+            assert!(ripple < 0.2, "{width} : {ripple}");
+        }
+    }
+
+    /// Ni la largeur des bandes ni la hauteur ne changent leur volume ; deux
+    /// bandes au même niveau s'additionnent comme deux bruits indépendants.
+    #[test]
+    fn filtered_noise_keeps_its_loudness() {
+        for width in [0.2, 0.3, 3.0, 30.0, 100.0, 1_000.0] {
+            for pitch in [-2.0, 0.0, 2.0] {
+                for (params, wanted) in [
+                    (bands(width, 1.0, 30.0, 0.0), 0.2),
+                    (bands(0.3, 0.0, width, 1.0), 0.2),
+                    (bands(0.3, 1.0, width, 1.0), 0.2 * std::f32::consts::SQRT_2),
+                ] {
                     let mut noise = ready(FilteredNoise::new(0), &params);
-                    let [out, _] = run(&mut noise, &[], 48_000);
-                    let level = rms(&out[4_800..]);
-                    assert!((0.005..0.7).contains(&level), "{params:?} : {level}");
-                    assert!(peak(&out) <= 1.0);
+                    let [out, _] = run(&mut noise, &[&|_| pitch], 240_000);
+                    let level = rms(&out[48_000..]) / wanted;
+                    assert!(
+                        (0.75..1.25).contains(&level),
+                        "{params:?}, {pitch} : {level}"
+                    );
+                    let peak = peak(&out) / wanted;
+                    assert!(peak < 5.0, "{params:?}, {pitch} : {peak}");
                 }
             }
+        }
+    }
+
+    /// Une bande de moins d'un hertz met des secondes à se remplir : une
+    /// note grave sonne pourtant tout de suite.
+    #[test]
+    fn filtered_noise_sounds_at_once() {
+        let mut noise = ready(FilteredNoise::new(0), &bands(0.3, 1.0, 30.0, 0.0));
+        let [out, _] = run(&mut noise, &[&|_| -2.0], 24_000);
+        let level = rms(&out[4_800..]);
+        assert!((0.15..0.25).contains(&level), "{level}");
+    }
+
+    /// Une note lointaine ne fait pas sauter le volume.
+    #[test]
+    fn filtered_noise_survives_wide_leaps() {
+        let mut noise = ready(FilteredNoise::new(0), &bands(0.3, 1.0, 30.0, 1.0));
+        let leaps = |i: usize| {
+            if (i / 4_800).is_multiple_of(2) {
+                3.0
+            } else {
+                -3.0
+            }
+        };
+        let [out, _] = run(&mut noise, &[&leaps], 96_000);
+        assert!(out.iter().all(|x| x.is_finite()));
+        for part in out[4_800..].chunks_exact(4_800) {
+            assert!(rms(part) < 0.6, "{}", rms(part));
         }
     }
 

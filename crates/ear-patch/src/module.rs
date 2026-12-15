@@ -631,16 +631,17 @@ const HARMONICS_PARAMS: &[Param] = &[
     Param::continuous("fine", "Fin", -100.0, 100.0, 0.0, "ct", Linear),
 ];
 
-/// Réglages du bruit filtré. Les coupures valent pour le do central : la
-/// hauteur reçue les déplace, selon le suivi.
+/// Réglages du bruit filtré : deux bandes de bruit centrées sur la note
+/// reçue (ou le do central sans câble), chacune avec son écart et son niveau.
+/// L'écart est en pourcentage de la note, de part et d'autre : à 100 %, la
+/// bande va d'une octave en dessous à une octave au-dessus.
 #[rustfmt::skip]
 const FILTERED_NOISE_PARAMS: &[Param] = &[
-    Param::continuous("highpass", "Passe-haut", 20.0, 20_000.0, 200.0, "Hz", Logarithmic),
-    Param::continuous("lowpass", "Passe-bas", 20.0, 20_000.0, 1_000.0, "Hz", Logarithmic),
-    Param::continuous("resonance", "Résonance", 0.0, 1.0, 0.3, "", Linear),
-    Param::choice("slope", "Pente", &["12 dB", "24 dB"], 0),
-    Param::continuous("tracking", "Suivi", 0.0, 1.0, 1.0, "", Linear),
+    Param::continuous("width", "Écart", 0.2, 1_000.0, 0.3, "%", Logarithmic),
     Param::continuous("level", "Niveau", 0.0, 4.0, 1.0, "", Linear),
+    Param::continuous("width2", "Écart 2", 0.2, 1_000.0, 30.0, "%", Logarithmic),
+    Param::continuous("level2", "Niveau 2", 0.0, 4.0, 0.3, "", Linear),
+    Param::continuous("tracking", "Suivi", 0.0, 1.0, 1.0, "", Linear),
 ];
 
 /// Réglages des percussions : la boîte à rythmes imitée, puis un accord et

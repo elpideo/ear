@@ -297,6 +297,52 @@ fn piano_rolls_saved_before_version_5_keep_a_single_voice() {
 }
 
 #[test]
+fn filtered_noise_saved_before_version_13_is_converted() {
+    let saved = |version: u32, params: &str| {
+        let json = format!(
+            r#"{{"version":{version},"next_id":3,
+            "macros":[{{"node":1,"param":"resonance"}},{{"node":1,"param":"level"}}],
+            "cables":[
+                {{"from":{{"node":2,"port":"out"}},"to":{{"node":1,"port":"param:lowpass"}}}},
+                {{"from":{{"node":2,"port":"out"}},"to":{{"node":1,"port":"param:level"}}}}],
+            "nodes":[{{"id":1,"kind":"filtered_noise","position":[0,0],"params":{{{params}}}}},
+                {{"id":2,"kind":"lfo","position":[0,0],"params":{{}}}}]}}"#
+        );
+        let patch = Patch::from_json(&json).unwrap();
+        // Enregistré de nouveau, il n'est pas converti une seconde fois.
+        assert_eq!(Patch::from_json(&patch.to_json()).unwrap(), patch);
+        // Ce qui menait aux réglages disparus est retiré, le reste demeure.
+        assert_eq!(patch.cables().len(), 1);
+        assert_eq!(patch.macro_of(NodeId(1), "level"), Some(1));
+        assert_eq!(patch.macro_of(NodeId(1), "resonance"), None);
+        let node = patch.node(NodeId(1)).unwrap();
+        for gone in ["resonance", "air", "highpass", "lowpass"] {
+            assert_eq!(node.param(gone), None);
+        }
+        // La seconde bande se tait : le son reste celui d'une bande.
+        assert_eq!(node.param("level2"), Some(0.0));
+        node.param("width").unwrap()
+    };
+    let near = |width: f32, wanted: f32| (width - wanted).abs() < 0.05;
+    // Jusqu'en version 9, des hertz, pour le do central : 100 % et 200 %.
+    let params = r#""highpass":261.62557,"lowpass":523.25113,"resonance":1,"slope":1"#;
+    assert!(near(saved(9, params), 41.42));
+    // Valeurs par défaut de la version 9 : 200 et 1 000 Hz.
+    assert!(near(saved(9, ""), 123.61));
+    // En version 10 et 11, déjà des pourcentages.
+    let params = r#""highpass":70,"lowpass":140,"resonance":0.9,"slope":0"#;
+    assert!(near(saved(10, params), 41.42));
+    assert!(near(
+        saved(11, r#""highpass":50,"lowpass":200,"air":0.2"#),
+        100.0
+    ));
+    // En version 12, une bande serrée reste serrée.
+    assert!(near(saved(12, r#""highpass":99.7,"lowpass":100.3"#), 0.3));
+    // Des coupures croisées donnent la bande la plus étroite.
+    assert_eq!(saved(11, r#""highpass":150,"lowpass":80"#), 0.2);
+}
+
+#[test]
 fn version_1_patches_gain_a_keyboard_wired_like_the_implicit_midi() {
     let patch = Patch::from_json(V1_PATCH).unwrap();
     let keyboard = patch
@@ -819,6 +865,28 @@ fn the_playback_loop_is_saved_with_the_patch() {
         end: 0,
     });
     assert_eq!(patch.playback_loop().beats(), Some((0.0, 4.0)));
+}
+
+#[test]
+fn the_tempo_is_saved_with_the_patch() {
+    let mut patch = Patch::new();
+    assert_eq!(patch.tempo(), 120.0);
+    assert!(!patch.to_json().contains("tempo"), "rien d'écrit à 120");
+    patch.set_tempo(87.5);
+    let restored = Patch::from_json(&patch.to_json()).unwrap();
+    assert_eq!(restored.tempo(), 87.5);
+    assert_eq!(restored, patch);
+    patch.set_tempo(5_000.0);
+    assert_eq!(patch.tempo(), crate::TEMPO_RANGE.1);
+
+    // Un module « Tempo » l'emporte, et suit ce qu'on règle.
+    let module = patch.add_node(ModuleKind::Tempo, [0.0, 0.0]);
+    patch.set_param(module, "bpm", 90.0).unwrap();
+    assert_eq!(patch.tempo(), 90.0);
+    patch.set_tempo(100.0);
+    assert_eq!(patch.node(module).unwrap().param("bpm"), Some(100.0));
+    let restored = Patch::from_json(&patch.to_json()).unwrap();
+    assert_eq!(restored.tempo(), 100.0);
 }
 
 #[test]

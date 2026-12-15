@@ -14,10 +14,12 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use crate::keys::keyboard;
-use crate::knob::{KNOB_DIAMETER, format_value, knob};
+use crate::knob::{KNOB_DIAMETER, format_value, knob, value_field};
 use crate::roll::{HIGHEST_LOW, MIDDLE_C, octave_label, piano_roll};
 use crate::scope::scope;
-use crate::{Change, Devices, PresetStore, RecorderKey, RecorderRequest, RecorderStatus};
+use crate::{
+    Change, Devices, NodePresetStore, PresetStore, RecorderKey, RecorderRequest, RecorderStatus,
+};
 
 /// Largeur de la colonne d'un réglage, avant mise à l'échelle.
 const COLUMN_WIDTH: f32 = 62.0;
@@ -63,6 +65,27 @@ pub(crate) fn wire_color(color: Color32, level: f32) -> Color32 {
     let brightness = 0.3 + 0.7 * glow;
     let scale = |channel: u8| (f32::from(channel) * brightness) as u8;
     Color32::from_rgb(scale(color.r()), scale(color.g()), scale(color.b()))
+}
+
+/// Nom d'un module qu'on n'a pas renommé : celui de son type, ou, pour un
+/// instrument, celui de l'instrument choisi.
+pub(crate) fn default_title(node: &ear_patch::Node) -> String {
+    if node.kind == ModuleKind::Instrument {
+        let program = node.param("program").unwrap_or(0.0) as usize;
+        if let Some(name) = ear_patch::INSTRUMENTS.get(program) {
+            return (*name).to_owned();
+        }
+    }
+    node.kind.label().to_owned()
+}
+
+/// Indique si un module a des préréglages : des réglages ou un contenu à
+/// garder. Un groupe s'enregistre plutôt dans « Mes modules ».
+fn has_presets(kind: ModuleKind) -> bool {
+    kind != ModuleKind::SubPatch
+        && (!kind.params().is_empty()
+            || kind.has_program()
+            || matches!(kind, ModuleKind::PianoRoll | ModuleKind::Sampler))
 }
 
 /// Indique si un module a des réglages à afficher sous ses ports.
@@ -153,6 +176,8 @@ pub(crate) struct Jack {
     /// Sortie audio : un bouton son, coupé ou non, à la place du cercle. Le
     /// dessin note où il se trouve.
     speaker: Option<(bool, Place)>,
+    /// La sortie a saturé il y a peu : elle est rouge.
+    clipping: bool,
     /// Prise montrée sur le groupe, vue de l'intérieur : un T pointe dans
     /// cette direction, hors du module.
     tee: Option<Vec2>,
@@ -173,6 +198,7 @@ impl Jack {
             center: None,
             hidden: false,
             speaker: None,
+            clipping: false,
             tee: None,
             direction: None,
             warning: None,
@@ -201,19 +227,25 @@ fn draw_tee(painter: &Painter, rect: Rect, toward: Vec2, color: Color32, scale: 
     );
 }
 
+/// Couleur d'une sortie qui vient de saturer.
+pub(crate) const CLIP_COLOR: Color32 = Color32::from_rgb(0xE5, 0x3E, 0x3E);
+/// Couleur d'une sortie coupée.
+const MUTED_COLOR: Color32 = Color32::from_gray(0x90);
+
 /// Dessine un haut-parleur dans `rect` : des ondes quand le son passe, une
-/// croix quand il est coupé.
-fn draw_speaker(painter: &Painter, rect: Rect, muted: bool, color: Color32) {
+/// croix quand il est coupé, et tout en gris. `color` est celle du son, ou
+/// le rouge d'une saturation, qui l'emporte sur le gris.
+fn draw_speaker(painter: &Painter, rect: Rect, muted: bool, clipping: bool, color: Color32) {
     let center = rect.center();
     let r = rect.width().min(rect.height()) * 0.5;
     let background = Color32::from_gray(0x24);
-    painter.circle(center, r, background, egui::Stroke::new(1.5, color));
-    let at = |x: f32, y: f32| pos2(center.x + x * r, center.y + y * r);
-    let ink = if muted {
-        Color32::from_gray(0x90)
-    } else {
-        color
+    let ink = match (clipping, muted) {
+        (true, _) => CLIP_COLOR,
+        (false, true) => MUTED_COLOR,
+        (false, false) => color,
     };
+    painter.circle(center, r, background, egui::Stroke::new(1.5, ink));
+    let at = |x: f32, y: f32| pos2(center.x + x * r, center.y + y * r);
     // Le corps et le pavillon.
     painter.add(egui::Shape::convex_polygon(
         vec![
@@ -282,7 +314,7 @@ impl SnarlPin for Jack {
             // La couleur du câble, sans dessiner le cercle.
             let hidden = painter.with_clip_rect(Rect::NOTHING);
             let wire = self.info.draw(scale, snarl_style, style, rect, &hidden);
-            draw_speaker(painter, rect, *muted, AUDIO_COLOR);
+            draw_speaker(painter, rect, *muted, self.clipping, AUDIO_COLOR);
             place.set(rect);
             return wire;
         }
@@ -420,8 +452,12 @@ pub(crate) struct Viewer<'a> {
     pub browse: &'a mut Option<NodeId>,
     /// Modules réutilisables enregistrés.
     pub modules: &'a PresetStore,
+    /// Préréglages de modules, un dossier par type de module.
+    pub node_presets: &'a NodePresetStore,
     /// Niveau de chaque sortie : (module, rang de sortie).
     pub levels: &'a HashMap<(NodeId, usize), f32>,
+    /// Sorties qui ont saturé il y a peu.
+    pub clipping: &'a std::collections::HashSet<(NodeId, usize)>,
     /// Trace de chaque oscilloscope.
     pub scopes: &'a HashMap<NodeId, Vec<f32>>,
     /// Module dont l'aide est à afficher.
@@ -798,10 +834,11 @@ impl Viewer<'_> {
             ui.data_mut(|d| d.remove::<String>(memory));
         } else if response.lost_focus() {
             ui.data_mut(|d| d.remove::<String>(memory));
-            let kind = self.patch.node(id).map(|n| n.kind);
+            let default = self.patch.node(id).map(default_title);
             let name = text.trim();
-            // Le nom du type n'est pas un nom donné.
-            let label = (Some(name) != kind.map(|k| k.label())).then(|| name.to_owned());
+            // Le nom par défaut n'est pas un nom donné : il suit le module.
+            let label =
+                (Some(name) != default.as_deref() && !name.is_empty()).then(|| name.to_owned());
             let _ = self.patch.set_label(id, label);
         } else {
             ui.data_mut(|d| d.insert_temp(memory, text));
@@ -1447,11 +1484,88 @@ impl Viewer<'_> {
                     if knob(ui, &params[pitch], &mut value, scale).0 {
                         self.set_param(id, pitch, &params[pitch], value);
                     }
-                    ui.small(format!("{value:+.0}"));
+                    let shown = format!("{value:+.0}");
+                    if value_field(ui, (id.0, pitch), &params[pitch], &mut value, &shown) {
+                        self.set_param(id, pitch, &params[pitch], value);
+                    }
                     self.jack_spot(id, Some(pitch), width, ui, scale);
                 });
             }
         });
+    }
+
+    /// Menu des préréglages d'un module, dans sa barre de titre : ceux de son
+    /// type, à appliquer d'un clic, et l'enregistrement d'un nouveau.
+    fn show_presets_menu(&mut self, id: NodeId, kind: ModuleKind, ui: &mut Ui) {
+        let label = egui::RichText::new("🗁").small();
+        ui.menu_button(label, |ui| {
+            ui.set_min_width(200.0);
+            ui.strong(format!("Préréglages « {} »", kind.label()));
+            let names = self.node_presets.list(kind);
+            if names.is_empty() {
+                ui.weak("Aucun préréglage enregistré");
+            }
+            for name in names {
+                if ui.button(&name).clicked() {
+                    self.apply_node_preset(id, kind, &name);
+                    ui.close_menu();
+                }
+            }
+            ui.separator();
+            ui.label("Enregistrer un nouveau préréglage");
+            let memory = ui.id().with(("ear-preset-name", id.0));
+            let mut name = ui
+                .data(|d| d.get_temp::<String>(memory))
+                .unwrap_or_default();
+            let (field, save) = ui
+                .horizontal(|ui| {
+                    let field = ui.add(
+                        egui::TextEdit::singleline(&mut name)
+                            .hint_text("Nom")
+                            .desired_width(130.0),
+                    );
+                    let save =
+                        ui.add_enabled(!name.trim().is_empty(), egui::Button::new("Enregistrer"));
+                    (field, save)
+                })
+                .inner;
+            let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if (save.clicked() || entered) && !name.trim().is_empty() {
+                let saved = self
+                    .patch
+                    .node_preset(id)
+                    .map_err(crate::PresetError::Patch)
+                    .and_then(|preset| self.node_presets.save(&name, &preset));
+                *self.status = Some(match saved {
+                    Ok(()) => format!("Préréglage « {} » enregistré.", name.trim()),
+                    Err(error) => format!("Préréglage non enregistré : {error}."),
+                });
+                name.clear();
+                ui.close_menu();
+            }
+            ui.data_mut(|d| d.insert_temp(memory, name));
+            ui.small(format!(
+                "Dossier : {}",
+                self.node_presets.dir(kind).display()
+            ));
+        })
+        .response
+        .on_hover_text("Préréglages de ce module : en choisir un, ou enregistrer celui-ci");
+    }
+
+    /// Applique au module `id` le préréglage `name` de son type.
+    fn apply_node_preset(&mut self, id: NodeId, kind: ModuleKind, name: &str) {
+        let applied = self.node_presets.load(kind, name).and_then(|preset| {
+            self.patch
+                .apply_node_preset(id, &preset)
+                .map_err(crate::PresetError::Patch)
+        });
+        match applied {
+            Ok(()) => self.changes.push(Change::Structure),
+            Err(error) => {
+                *self.status = Some(format!("Préréglage « {name} » illisible : {error}."))
+            }
+        }
     }
 
     /// Menu d'un potentiomètre : le confier à une macro, ou l'en retirer.
@@ -1533,7 +1647,8 @@ impl Viewer<'_> {
                 if !param.structural {
                     response.context_menu(|ui| self.show_macro_menu(id, param, macro_index, ui));
                 }
-                ui.small(format_value(param, value));
+                let shown = format_value(param, value);
+                value_field(ui, (id.0, param.id), param, &mut value, &shown);
             } else {
                 let centered = Layout::centered_and_justified(egui::Direction::LeftToRight);
                 ui.allocate_ui_with_layout(control, centered, |ui| {
@@ -1575,9 +1690,7 @@ impl Viewer<'_> {
 impl SnarlViewer<NodeId> for Viewer<'_> {
     fn title(&mut self, node: &NodeId) -> String {
         self.patch.node(*node).map_or_else(String::new, |node| {
-            node.label
-                .clone()
-                .unwrap_or_else(|| node.kind.label().to_owned())
+            node.label.clone().unwrap_or_else(|| default_title(node))
         })
     }
 
@@ -1609,6 +1722,9 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
             if ui.small_button(label).on_hover_text(hint).clicked() {
                 let _ = self.patch.set_collapsed(id, !collapsed);
             }
+        }
+        if has_presets(kind) {
+            self.show_presets_menu(id, kind, ui);
         }
         if ui
             .small_button("?")
@@ -1738,6 +1854,7 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
             let (tip, exposed) = self.pin_text(id, false, &port);
             let muted = self.speaker_button(id, &port.id, tip.as_deref(), place.get(), ui);
             jack.speaker = Some((muted, place));
+            jack.clipping = self.clipping.contains(&(id, output));
             jack.tee = exposed.then_some(right);
         } else {
             self.decorate(&mut jack, id, false, output, &port, right, ui);

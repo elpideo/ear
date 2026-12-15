@@ -54,6 +54,7 @@ fn act(
     let mut removal = None;
     let macros = Vec::new();
     let heard = HashMap::new();
+    let clipping = HashSet::new();
     let mut viewer = Viewer {
         patch,
         changes: &mut changes,
@@ -71,7 +72,9 @@ fn act(
         open: &mut None,
         browse: &mut None,
         modules: &editor.modules,
+        node_presets: &editor.node_presets,
         levels: &editor.levels,
+        clipping: &clipping,
         scopes: &editor.scopes,
         help: &mut None,
         group_action: &mut None,
@@ -1553,4 +1556,38 @@ fn what_the_transcriber_hears_becomes_a_pattern_wired_in_its_place() {
     assert!(from.contains(&(pattern, "velocity")));
     assert!(from.contains(&(mic, "out")));
     assert!(!from.iter().any(|&(node, _)| node == ear));
+}
+
+#[test]
+fn an_instrument_is_named_after_its_sound() {
+    let mut patch = Patch::new();
+    let instrument = patch.add_node(ModuleKind::Instrument, [0.0, 0.0]);
+    patch.set_param(instrument, "program", 40.0).unwrap();
+    let mut editor = editor(&patch);
+    let mut title = String::new();
+    act(&mut editor, &mut patch, |viewer, _| {
+        title = viewer.title(&instrument)
+    });
+    assert_eq!(title, ear_patch::INSTRUMENTS[40]);
+    // Un nom donné l'emporte sur celui de l'instrument.
+    patch
+        .set_label(instrument, Some("Mes cordes".to_owned()))
+        .unwrap();
+    act(&mut editor, &mut patch, |viewer, _| {
+        title = viewer.title(&instrument)
+    });
+    assert_eq!(title, "Mes cordes");
+}
+
+#[test]
+fn a_saturated_output_is_remembered_for_a_while() {
+    let patch = Patch::default_synth();
+    let mut editor = editor(&patch);
+    let node = patch.nodes()[0].id;
+    let levels = HashMap::from([((node, 0), 1.4), ((node, 1), 0.9)]);
+    editor.set_meters(levels, HashMap::new());
+    // Le signal redevient sage : la saturation reste notée.
+    editor.set_meters(HashMap::from([((node, 0), 0.2)]), HashMap::new());
+    let clipped: Vec<_> = editor.clipped.keys().map(|(_, n, o)| (*n, *o)).collect();
+    assert_eq!(clipped, [(node, 0)]);
 }

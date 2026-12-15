@@ -37,7 +37,8 @@ fn angle(t: f32) -> f32 {
 pub(crate) const KNOB_DIAMETER: f32 = 34.0;
 
 /// Dessine un potentiomètre. Glisser verticalement pour régler (Maj pour un
-/// réglage fin), double-clic pour revenir à la valeur par défaut. Renvoie
+/// réglage fin), double-clic pour revenir à la valeur par défaut ; la
+/// valeur se saisit au clavier sous le potentiomètre (voir [`value_field`]). Renvoie
 /// `true` si la valeur a changé, et la réponse du contrôle.
 pub(crate) fn knob(
     ui: &mut Ui,
@@ -110,6 +111,77 @@ pub(crate) fn knob(
     (*value != before, response)
 }
 
+/// Valeur saisie au clavier pour `param`, dans l'unité affichée ou sa
+/// version de base : « 2 kHz », « 2k » ou « 2000 » pour 2 000 Hz, « 0,5 »
+/// avec une virgule. `None` si le texte n'est pas un nombre.
+pub(crate) fn parse_value(param: &Param, text: &str) -> Option<f32> {
+    let text = text.trim().to_lowercase().replace(',', ".");
+    let unit = param.unit.to_lowercase();
+    let text = text.strip_suffix(unit.as_str()).unwrap_or(&text).trim();
+    let (text, factor) = match text.strip_suffix('k') {
+        Some(rest) => (rest.trim(), 1_000.0),
+        None => (text, 1.0),
+    };
+    let value: f32 = text.parse().ok()?;
+    value.is_finite().then(|| param.clamp(value * factor))
+}
+
+/// Texte proposé à la saisie : la valeur, sans unité ni arrondi d'affichage.
+fn editable_text(value: f32) -> String {
+    let text = format!("{value:.4}");
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    text.to_owned()
+}
+
+/// Valeur d'un réglage, sous son contrôle : `shown` au repos, un champ de
+/// saisie après un double-clic. Entrée ou un clic ailleurs valide, Échap
+/// annule. Renvoie `true` si `value` a changé.
+pub(crate) fn value_field(
+    ui: &mut Ui,
+    salt: impl std::hash::Hash,
+    param: &Param,
+    value: &mut f32,
+    shown: &str,
+) -> bool {
+    let memory = ui.id().with(("ear-value", salt));
+    let editing = ui.data(|d| d.get_temp::<String>(memory));
+    let Some(mut text) = editing else {
+        let response = ui
+            .add(egui::Label::new(egui::RichText::new(shown).small()).sense(Sense::click()))
+            .on_hover_text("Double-clic : saisir une valeur");
+        if response.double_clicked() {
+            ui.data_mut(|d| d.insert_temp(memory, editable_text(*value)));
+        }
+        return false;
+    };
+    let edit = memory.with("edit");
+    let response = ui.add(
+        egui::TextEdit::singleline(&mut text)
+            .id(edit)
+            .font(egui::TextStyle::Small)
+            .horizontal_align(egui::Align::Center)
+            .desired_width(ui.available_width() - 6.0),
+    );
+    if !response.has_focus() && !response.lost_focus() {
+        response.request_focus();
+    }
+    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        ui.data_mut(|d| d.remove::<String>(memory));
+        return false;
+    }
+    if response.lost_focus() {
+        ui.data_mut(|d| d.remove::<String>(memory));
+        if let Some(typed) = parse_value(param, &text) {
+            let changed = typed != *value;
+            *value = typed;
+            return changed;
+        }
+        return false;
+    }
+    ui.data_mut(|d| d.insert_temp(memory, text));
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use ear_patch::ModuleKind;
@@ -125,5 +197,24 @@ mod tests {
         assert_eq!(format_value(waveform, 2.0), "Carré");
         let sustain = &ModuleKind::Envelope.params()[2];
         assert_eq!(format_value(sustain, 0.7), "0.70");
+    }
+
+    #[test]
+    fn typed_values_are_read_in_their_unit() {
+        let cutoff = &ModuleKind::Filter.params()[0];
+        assert_eq!(parse_value(cutoff, "440"), Some(440.0));
+        assert_eq!(parse_value(cutoff, " 2 kHz "), Some(2_000.0));
+        assert_eq!(parse_value(cutoff, "2,5k"), Some(2_500.0));
+        assert_eq!(
+            parse_value(cutoff, "1e9"),
+            Some(20_000.0),
+            "ramené dans les limites"
+        );
+        assert_eq!(parse_value(cutoff, "beaucoup"), None);
+        assert_eq!(parse_value(cutoff, "NaN"), None);
+        let sustain = &ModuleKind::Envelope.params()[2];
+        assert_eq!(parse_value(sustain, "0,25"), Some(0.25));
+        assert_eq!(editable_text(0.25), "0.25");
+        assert_eq!(editable_text(440.0), "440");
     }
 }

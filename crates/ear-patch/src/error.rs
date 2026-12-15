@@ -47,6 +47,8 @@ pub enum PatchError {
     /// Le câblage forme une boucle sans retard.
     Cycle,
     UnsupportedVersion(u32),
+    /// Préréglage d'un autre type de module : celui du préréglage.
+    WrongModule(crate::ModuleKind),
     /// Le texte n'est pas un patch lisible.
     Format(String),
 }
@@ -88,6 +90,13 @@ impl fmt::Display for PatchError {
             Self::UnknownMacro(index) => write!(f, "macro {} invalide", index + 1),
             Self::Cycle => write!(f, "le câblage forme une boucle"),
             Self::UnsupportedVersion(v) => write!(f, "version de format {v} non prise en charge"),
+            Self::WrongModule(kind) => {
+                write!(
+                    f,
+                    "ce préréglage est fait pour un module « {} »",
+                    kind.label()
+                )
+            }
             Self::Format(message) => write!(f, "patch illisible : {message}"),
         }
     }

@@ -9,6 +9,7 @@ mod factory;
 mod group;
 mod instrument;
 mod module;
+mod node_preset;
 mod pattern;
 mod percussion;
 mod program;
@@ -28,6 +29,7 @@ pub use module::{
     Param, Port, SCOPE_DECIMATIONS, SEQUENCER_CHORDS, SEQUENCER_FIRST_STEP_PARAM, SEQUENCER_RATES,
     SEQUENCER_STEPS, Scale, SignalKind, TEMPO_RANGE, WAVEFORMS, WAVETABLES,
 };
+pub use node_preset::NodePreset;
 pub use pattern::{
     MAX_CYCLES, Pattern, PatternNote, RANDOM_CYCLES, WRITE_STEPS_PER_BEAT, note_name,
     parse_pattern, parse_percussion, write_pattern,
@@ -52,7 +54,12 @@ pub use script::{ScriptError, from_script, to_script};
 ///   place des modules « Entrées » et « Sorties ».
 /// - 8 : programme de tempo, en segments.
 /// - 9 : programme écrit en texte, à la manière de Strudel.
-pub const FORMAT_VERSION: u32 = 9;
+/// - 10 : coupures du bruit filtré en pourcentage de la note.
+/// - 11 : bruit filtré sans résonance ni pente.
+/// - 12 : bruit filtré en passe-bande autour de la note, sans le réglage
+///   « Air » propre à la version 11.
+/// - 13 : bruit filtré en deux bandes réglées par leur écart à la note.
+pub const FORMAT_VERSION: u32 = 13;
 
 /// Identifiant stable d'un nœud : jamais réutilisé au sein d'un patch.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -289,6 +296,20 @@ pub struct Patch {
     /// Boucle de lecture de l'application autonome.
     #[serde(default, skip_serializing_if = "PlaybackLoop::is_default")]
     playback_loop: PlaybackLoop,
+    /// Tempo de lecture de l'application autonome, en battements par minute.
+    #[serde(default = "default_tempo", skip_serializing_if = "is_default_tempo")]
+    tempo: f32,
+}
+
+/// Tempo d'un patch neuf, en battements par minute.
+const DEFAULT_TEMPO: f32 = 120.0;
+
+fn default_tempo() -> f32 {
+    DEFAULT_TEMPO
+}
+
+fn is_default_tempo(tempo: &f32) -> bool {
+    *tempo == DEFAULT_TEMPO
 }
 
 /// Boucle de lecture : de la mesure `start` à la mesure `end` comprise
@@ -369,6 +390,8 @@ struct RawPatch {
     connectors: Vec<Connector>,
     #[serde(default)]
     playback_loop: PlaybackLoop,
+    #[serde(default = "default_tempo")]
+    tempo: f32,
 }
 
 impl RawPatch {
@@ -417,6 +440,65 @@ impl RawPatch {
     }
 }
 
+impl RawPatch {
+    /// Avant la version 10, les coupures du bruit filtré étaient en hertz,
+    /// pour le do central.
+    fn migrate_from_v9(&mut self) {
+        const MIDDLE_C: f32 = 261.625_57;
+        for node in &mut self.nodes {
+            if node.kind != ModuleKind::FilteredNoise {
+                continue;
+            }
+            for (id, default) in [("highpass", 200.0), ("lowpass", 1_000.0)] {
+                let hz = node.params.entry(id.to_owned()).or_insert(default);
+                *hz = (*hz * 100.0 / MIDDLE_C).clamp(2.0, 5_000.0);
+            }
+        }
+    }
+}
+
+impl RawPatch {
+    /// Avant la version 13, le bruit filtré a eu une résonance, une pente au
+    /// choix, une part d'air, puis un passe-haut et un passe-bas. Ces deux-là
+    /// deviennent l'écart de la première bande (leur moyenne géométrique), la
+    /// seconde bande restant muette : le son ne change pas plus que le
+    /// filtre. Ce qui menait aux autres réglages est retiré.
+    fn migrate_from_v12(&mut self) {
+        const GONE: [&str; 5] = ["resonance", "slope", "air", "highpass", "lowpass"];
+        let mut changed = Vec::new();
+        for node in &mut self.nodes {
+            if node.kind == ModuleKind::FilteredNoise {
+                let percent =
+                    |id: &str, default: f32| node.params.get(id).copied().unwrap_or(default);
+                let ratio =
+                    (100.0 / percent("highpass", 99.7)) * (percent("lowpass", 100.3) / 100.0);
+                let width = (ratio.max(1.0).sqrt() - 1.0) * 100.0;
+                node.params.retain(|id, _| !GONE.contains(&id.as_str()));
+                node.params
+                    .insert("width".to_owned(), width.clamp(0.2, 1_000.0));
+                node.params.insert("level2".to_owned(), 0.0);
+                changed.push(node.id);
+            }
+        }
+        let gone = |node: NodeId, param: &str| changed.contains(&node) && GONE.contains(&param);
+        self.cables.retain(|cable| {
+            cable
+                .to
+                .port
+                .strip_prefix(PARAM_PORT_PREFIX)
+                .is_none_or(|param| !gone(cable.to.node, param))
+        });
+        for target in &mut self.macros {
+            if target
+                .as_ref()
+                .is_some_and(|t| t.path.is_empty() && gone(t.node, &t.param))
+            {
+                *target = None;
+            }
+        }
+    }
+}
+
 impl TryFrom<RawPatch> for Patch {
     type Error = PatchError;
 
@@ -431,6 +513,12 @@ impl TryFrom<RawPatch> for Patch {
         if raw.version < 5 {
             raw.migrate_from_v4();
         }
+        if raw.version < 10 {
+            raw.migrate_from_v9();
+        }
+        if raw.version < 13 {
+            raw.migrate_from_v12();
+        }
         let mut patch = Patch {
             version: FORMAT_VERSION,
             next_id: raw.next_id,
@@ -439,6 +527,7 @@ impl TryFrom<RawPatch> for Patch {
             macros: raw.macros,
             connectors: raw.connectors,
             playback_loop: raw.playback_loop.clamped(),
+            tempo: raw.tempo.clamp(TEMPO_RANGE.0, TEMPO_RANGE.1),
         };
         if patch.macros.len() < MACRO_COUNT {
             patch.macros.resize(MACRO_COUNT, None);
@@ -469,6 +558,7 @@ impl Patch {
             macros: vec![None; MACRO_COUNT],
             connectors: Vec::new(),
             playback_loop: PlaybackLoop::default(),
+            tempo: DEFAULT_TEMPO,
         }
     }
 
@@ -481,6 +571,26 @@ impl Patch {
     /// limites (`1 <= start <= end`).
     pub fn set_playback_loop(&mut self, playback_loop: PlaybackLoop) {
         self.playback_loop = playback_loop.clamped();
+    }
+
+    /// Tempo de lecture, en battements par minute : celui du module
+    /// « Tempo » du patch, ou à défaut celui de la barre du haut.
+    pub fn tempo(&self) -> f32 {
+        self.tempo_module()
+            .and_then(|id| self.node(id)?.param("bpm"))
+            .unwrap_or(self.tempo)
+    }
+
+    /// Règle le tempo de lecture, ramené dans [`TEMPO_RANGE`], et le module
+    /// « Tempo » s'il y en a un.
+    pub fn set_tempo(&mut self, tempo: f32) {
+        if !tempo.is_finite() {
+            return;
+        }
+        self.tempo = tempo.clamp(TEMPO_RANGE.0, TEMPO_RANGE.1);
+        if let Some(id) = self.tempo_module() {
+            let _ = self.set_param(id, "bpm", self.tempo);
+        }
     }
 
     /// Avant les connecteurs, un groupe recevait et rendait ses signaux par

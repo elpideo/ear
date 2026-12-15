@@ -169,7 +169,8 @@ struct EarApp {
     devices: Devices,
     last_scan: Option<Instant>,
     playing: bool,
-    tempo: f64,
+    /// Tempo déjà donné au moteur (`None` : rien d'envoyé).
+    sent_tempo: Option<f64>,
     /// Un envoi au moteur a échoué : le patch entier est à renvoyer.
     resync: bool,
     /// Boucle de lecture déjà donnée au moteur (`None` : rien d'envoyé).
@@ -217,7 +218,7 @@ impl EarApp {
             devices: Devices::default(),
             last_scan: None,
             playing: false,
-            tempo: 120.0,
+            sent_tempo: None,
             resync: false,
             sent_loop: None,
             remote: {
@@ -261,8 +262,9 @@ impl EarApp {
                     .set_engine(handle.shared_meters(), output.sample_rate);
                 let mut shared = self.handle.lock();
                 *shared = handle;
-                let _ = shared.set_playback(self.playing, self.tempo);
-                // Moteur neuf : la boucle est à lui redonner.
+                let _ = shared.set_playback(self.playing, f64::from(self.patch.tempo()));
+                // Moteur neuf : la boucle et le tempo sont à lui redonner.
+                self.sent_tempo = None;
                 self.sent_loop = None;
                 self.output = Some(output);
             }
@@ -388,7 +390,7 @@ impl EarApp {
                     "project": self.editor.project_name(),
                     "modified": self.editor.is_modified(&self.patch),
                     "playing": self.playing,
-                    "tempo": self.tempo,
+                    "tempo": self.patch.tempo(),
                     "playhead_beats": self.handle.lock().meters().beats(),
                     "loop": {
                         "enabled": playback_loop.enabled,
@@ -431,13 +433,10 @@ impl EarApp {
             }
             "set_patch" => {
                 let script = args["script"].as_str().ok_or("« script » manquant")?;
-                // La boucle n'est pas dans le script : elle reste.
-                let playback_loop = self.patch.playback_loop();
                 changes = self
                     .editor
                     .apply_script(script, &mut self.patch)
                     .map_err(|e| format!("script refusé, {e}"))?;
-                self.patch.set_playback_loop(playback_loop);
                 format!(
                     "Patch remplacé : {} modules, {} câbles (annulable dans Ear).",
                     self.patch.nodes().len(),
@@ -466,10 +465,8 @@ impl EarApp {
             }
             "transport" => {
                 if let Some(tempo) = args["tempo"].as_f64() {
-                    let (min, max) = TEMPO_RANGE;
-                    self.tempo = tempo.clamp(f64::from(min), f64::from(max));
-                    if let Some(id) = self.patch.tempo_module() {
-                        let _ = self.patch.set_param(id, "bpm", self.tempo as f32);
+                    self.patch.set_tempo(tempo as f32);
+                    if self.patch.tempo_module().is_some() {
                         changes.push(ear_ui::Change::Structure);
                     }
                 }
@@ -495,12 +492,14 @@ impl EarApp {
                 if self.handle.lock().set_loop(region).is_ok() {
                     self.sent_loop = Some(region);
                 }
-                let _ = self.handle.lock().set_playback(self.playing, self.tempo);
+                let tempo = f64::from(self.patch.tempo());
+                let sent = self.handle.lock().set_playback(self.playing, tempo);
+                self.sent_tempo = sent.is_ok().then_some(tempo);
                 let playback_loop = self.patch.playback_loop();
                 format!(
                     "{} à {} bpm ; boucle {} (mesures {} à {}).",
                     if self.playing { "Lecture" } else { "Arrêt" },
-                    self.tempo,
+                    self.patch.tempo(),
                     if playback_loop.enabled {
                         "active"
                     } else {
@@ -554,7 +553,10 @@ impl EarApp {
             .on_hover_text("Dernière mesure de la boucle, jouée en entier.");
             // Durée de la boucle au tempo affiché.
             let bars = f64::from(region.end.saturating_sub(region.start) + 1);
-            ui.weak(format!("{:.1} s", bars * 4.0 * 60.0 / self.tempo.max(1.0)));
+            ui.weak(format!(
+                "{:.1} s",
+                bars * 4.0 * 60.0 / f64::from(self.patch.tempo())
+            ));
         });
         // La fin ne passe pas avant le départ : elle le suit.
         if region.end < region.start {
@@ -613,30 +615,28 @@ impl EarApp {
             // Un module « Tempo » règle le tempo du patch : le champ le
             // reprend et le modifie.
             let module = self.patch.tempo_module();
-            if let Some(bpm) = module.and_then(|id| self.patch.node(id)?.param("bpm")) {
-                self.tempo = f64::from(bpm);
-            }
+            let mut tempo = self.patch.tempo();
             let (min, max) = TEMPO_RANGE;
             let field = ui
                 .add(
-                    egui::DragValue::new(&mut self.tempo)
-                        .range(f64::from(min)..=f64::from(max))
+                    egui::DragValue::new(&mut tempo)
+                        .range(min..=max)
                         .speed(0.5)
                         .suffix(" bpm"),
                 )
                 .on_hover_text(if module.is_some() {
                     "Réglé par le module « Tempo » du patch."
                 } else {
-                    "Tempo de lecture. Un module « Tempo » dans le patch le remplace."
+                    "Tempo de lecture, gardé avec le projet. Un module « Tempo » dans le patch le remplace."
                 });
-            if field.changed()
-                && let Some(id) = module
-                && let Ok(value) = self.patch.set_param(id, "bpm", self.tempo as f32)
-            {
-                // Le tempo est le premier réglage du module : rang 0.
-                self.resync |= self.handle.lock().set_param(id, 0, value).is_err();
+            if field.changed() {
+                self.patch.set_tempo(tempo);
+                if let Some(id) = module {
+                    // Le tempo est le premier réglage du module : rang 0.
+                    let tempo = self.patch.tempo();
+                    self.resync |= self.handle.lock().set_param(id, 0, tempo).is_err();
+                }
             }
-            changed |= field.changed();
             // Pendant un programme de tempo, le tempo joué à côté du réglage.
             let reading = {
                 let handle = self.handle.lock();
@@ -655,8 +655,11 @@ impl EarApp {
             if self.sent_loop != Some(region) && self.handle.lock().set_loop(region).is_ok() {
                 self.sent_loop = Some(region);
             }
-            if changed {
-                let _ = self.handle.lock().set_playback(self.playing, self.tempo);
+            // Le tempo aussi.
+            let tempo = f64::from(self.patch.tempo());
+            if changed || self.sent_tempo != Some(tempo) {
+                let sent = self.handle.lock().set_playback(self.playing, tempo);
+                self.sent_tempo = sent.is_ok().then_some(tempo);
             }
             ui.separator();
             match &self.output {
@@ -712,7 +715,8 @@ impl eframe::App for EarApp {
             &mut self.resync,
         );
         for request in self.editor.take_recorder_requests() {
-            self.recorders.handle(request, &self.patch, self.tempo);
+            self.recorders
+                .handle(request, &self.patch, f64::from(self.patch.tempo()));
         }
         self.recorders.sync(&self.patch);
         self.update_project(ctx);

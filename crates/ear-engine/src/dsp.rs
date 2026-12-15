@@ -787,7 +787,8 @@ pub(crate) enum Processor {
     Compressor(Compressor),
     Wavetable(Wavetable),
     Harmonics(Harmonics),
-    FilteredNoise(FilteredNoise),
+    // Ses filtres en double précision le font plus lourd que les autres.
+    FilteredNoise(Box<FilteredNoise>),
 }
 
 /// Applique la même expression à celui des modules de [`crate::effects`]
@@ -922,7 +923,9 @@ impl Processor {
             ModuleKind::Compressor => Processor::Compressor(Compressor::new()),
             ModuleKind::Wavetable => Processor::Wavetable(Wavetable::new()),
             ModuleKind::Harmonics => Processor::Harmonics(Harmonics::new()),
-            ModuleKind::FilteredNoise => Processor::FilteredNoise(FilteredNoise::new(voice)),
+            ModuleKind::FilteredNoise => {
+                Processor::FilteredNoise(Box::new(FilteredNoise::new(voice)))
+            }
         };
         for (index, value) in params.into_iter().enumerate() {
             processor.set_param(index, value);

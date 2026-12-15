@@ -152,14 +152,16 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
              s'éteigne avant les autres.",
         ),
         ModuleKind::FilteredNoise => (
-            "Bruit blanc entre deux filtres : le passe-haut retire ce qui est en dessous de \
-             sa coupure, le passe-bas ce qui est au-dessus de la sienne. Les coupures \
-             affichées valent pour le do central (c4) ; la hauteur reçue les déplace \
-             ensemble. Coupures proches et résonance forte : le souffle chante la note. \
-             Coupures éloignées : un simple souffle coloré. Passe-haut au-dessus du \
-             passe-bas : il ne reste presque rien.",
+            "Deux bandes de bruit blanc centrées sur la note reçue (le do central sans \
+             câble), chacune réglée par son écart à la note et son niveau. Très serrée \
+             (0,3 %), une bande chante comme une flûte, ou comme une corne de brume dans \
+             le grave, sans gargouillis ; large (30 % et plus), elle fait un souffle. La \
+             première donne ainsi la note, la seconde le souffle autour. Entre les deux \
+             (1 à 10 %), le bruit bouillonne, comme dans l'eau. Le volume d'une bande ne \
+             dépend que de son niveau.",
             "« Hauteur » depuis un clavier ou un motif (facultatif), sortie vers un VCA \
-             piloté par une enveloppe. Pour un vent, un LFO lent sur « Hauteur ».",
+             piloté par une enveloppe. Pour un vent, la première bande muette et un LFO \
+             lent sur « Hauteur ».",
         ),
         ModuleKind::Noise => (
             "Bruit blanc : un souffle qui contient toutes les fréquences. Utile pour les \
@@ -754,21 +756,19 @@ pub(crate) fn param_help(kind: ModuleKind, param: &str) -> Option<&'static str> 
         (ModuleKind::Harmonics, "level6") => {
             "Niveau à 6 fois la fréquence : deux octaves et une quinte."
         }
-        (ModuleKind::FilteredNoise, "highpass") => {
-            "Fréquence en dessous de laquelle les graves sont retirés, pour un do central."
+        (ModuleKind::FilteredNoise, "width") => {
+            "Largeur de la première bande, de part et d'autre de la note : à 0,3 %, une \
+             note de flûte ; à 100 %, d'une octave en dessous à une octave au-dessus."
         }
-        (ModuleKind::FilteredNoise, "lowpass") => {
-            "Fréquence au-dessus de laquelle les aigus sont retirés, pour un do central."
+        (ModuleKind::FilteredNoise, "level") => "Volume de la première bande.",
+        (ModuleKind::FilteredNoise, "width2") => {
+            "Largeur de la seconde bande, de part et d'autre de la note : un souffle \
+             autour de la première, à partir de 30 % environ."
         }
-        (ModuleKind::FilteredNoise, "resonance") => {
-            "Accentue les fréquences proches des deux coupures : le bruit prend une hauteur."
-        }
-        (ModuleKind::FilteredNoise, "slope") => {
-            "Force des filtres : 24 dB par octave coupe plus net que 12."
-        }
+        (ModuleKind::FilteredNoise, "level2") => "Volume de la seconde bande ; à 0, elle se tait.",
         (ModuleKind::FilteredNoise, "tracking") => {
-            "Part de la hauteur suivie par les filtres : à 1, une octave plus haut double \
-             les coupures ; à 0, elles ne bougent pas."
+            "Part de la hauteur suivie par les deux bandes : à 1, elles sont centrées sur \
+             la note ; à 0, elles restent calées sur le do central."
         }
         (ModuleKind::Instrument, "program") => {
             "Instrument joué, dans l'ordre de General MIDI : le rang 0 est le programme 1."
@@ -807,7 +807,6 @@ pub(crate) fn param_help(kind: ModuleKind, param: &str) -> Option<&'static str> 
         (ModuleKind::Output, "volume") => "Volume général.",
         (
             ModuleKind::Noise
-            | ModuleKind::FilteredNoise
             | ModuleKind::Percussion
             | ModuleKind::Instrument
             | ModuleKind::Sampler

@@ -176,13 +176,15 @@ autonome »).
 - [x] Motif : trois réglages libres par note (`:x`, `:y`, `:z`, de -1 à 1) avec
   leurs sorties « X », « Y » et « Z »
 - [x] Modules « Harmoniques » (oscillateur additif à six niveaux) et « Bruit
-  filtré » (passe-haut et passe-bas qui suivent la hauteur)
+  filtré » (deux bandes de bruit blanc autour de la note, réglées par leur
+  écart en pourcentage et leur niveau)
 - [x] Module « Percussions » : quatorze percussions de synthèse (808 ou 909)
   jouées par la mini-notation de Strudel (`bd sd, hh*8`), rythmes tout prêts
 - [x] Module « Instrument » : les 128 instruments de General MIDI, joués par
   une banque d'échantillons intégrée (MuseScore_General, crate `ear-bank`)
 - [ ] Vélocité du clavier MIDI, du Clavier, du Séquenceur et du Piano roll
-- [x] Boucle de lecture en mesures (barre du haut), gardée avec le projet
+- [x] Tempo et boucle de lecture en mesures (barre du haut), gardés avec le
+  projet
 - [x] Métronome : le bouton de lecture s'allume à chaque temps
 - [x] Claviers MIDI branchés en cours de route trouvés (boucle d'événements
   CoreMIDI sur un fil à part) ; bouton « ↻ » pour les rechercher
