@@ -464,6 +464,109 @@ fn pan_places_the_signal_between_left_and_right() {
     assert!(peak(&right) > centre);
 }
 
+/// Oscillateur → panoramique 5.1 → sortie 5.1.
+fn surround_patch(angle: f32) -> (Patch, ear_patch::NodeId) {
+    let mut patch = Patch::new();
+    let osc = patch.add_node(ModuleKind::Oscillator, [0.0, 0.0]);
+    let pan = patch.add_node(ModuleKind::SurroundPan, [0.0, 0.0]);
+    let out = patch.add_node(ModuleKind::SurroundOutput, [0.0, 0.0]);
+    patch.set_param(pan, "angle", angle).unwrap();
+    patch
+        .connect(PortRef::new(osc, "out"), PortRef::new(pan, "in"))
+        .unwrap();
+    let outputs = ModuleKind::SurroundPan.outputs().iter();
+    for (output, input) in outputs.zip(ModuleKind::SurroundOutput.inputs()) {
+        assert_eq!(output.label, input.label);
+        patch
+            .connect(PortRef::new(pan, output.id), PortRef::new(out, input.id))
+            .unwrap();
+    }
+    (patch, pan)
+}
+
+/// Niveau crête de chacun des six canaux.
+fn surround_peaks(patch: &Patch) -> [f32; 6] {
+    ear_engine::render_surround(patch, SR, 0.5, &[], Transport::default())
+        .unwrap()
+        .map(|channel| peak(&channel))
+}
+
+#[test]
+fn the_surround_pan_reaches_each_speaker() {
+    for (angle, speaker) in [(-30.0, 0), (30.0, 1), (0.0, 2), (-110.0, 4), (110.0, 5)] {
+        let peaks = surround_peaks(&surround_patch(angle).0);
+        for (channel, level) in peaks.into_iter().enumerate() {
+            if channel == speaker {
+                assert!(level > 0.3, "{angle}° : {peaks:?}");
+            } else {
+                assert!(level < 1e-3, "{angle}° : {peaks:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_lfe_channel_only_carries_lows() {
+    let level = |tune: f32| {
+        let (mut patch, pan) = surround_patch(0.0);
+        let osc = patch.nodes()[0].id;
+        patch.set_param(osc, "waveform", 0.0).unwrap();
+        patch.set_param(osc, "tune", tune).unwrap();
+        patch.set_param(pan, "lfe", 1.0).unwrap();
+        let out = ear_engine::render_surround(&patch, SR, 1.0, &[], Transport::default()).unwrap();
+        // Une fois le filtre établi.
+        let settled = out[3].len() / 2;
+        peak(&out[3][settled..]) / peak(&out[2][settled..])
+    };
+    // 33 Hz passe en entier, 262 Hz perd plus de 24 dB, 2 kHz disparaît.
+    assert!((level(-36.0) - 1.0).abs() < 0.02, "{}", level(-36.0));
+    assert!(level(0.0) < 0.06, "{}", level(0.0));
+    assert!(level(36.0) < 1e-3, "{}", level(36.0));
+}
+
+#[test]
+fn a_saw_lfo_turns_the_sound_around_the_listener() {
+    let (mut patch, pan) = surround_patch(0.0);
+    let lfo = patch.add_node(ModuleKind::Lfo, [0.0, 0.0]);
+    patch.set_param(lfo, "waveform", 1.0).unwrap();
+    patch.set_param(lfo, "rate", 2.0).unwrap();
+    patch
+        .connect(PortRef::new(lfo, "out"), PortRef::new(pan, "angle"))
+        .unwrap();
+    // Un tour en une demi-seconde : chaque haut-parleur a son moment.
+    let peaks = surround_peaks(&patch);
+    for speaker in [0, 1, 2, 4, 5] {
+        assert!(peaks[speaker] > 0.3, "{peaks:?}");
+    }
+}
+
+#[test]
+fn a_surround_patch_is_folded_down_to_stereo() {
+    // Devant : au centre de la stéréo. À gauche ou derrière à gauche : à
+    // gauche seulement.
+    let [left, right] = stereo(&surround_patch(0.0).0);
+    assert!(peak(&left) > 0.2);
+    assert_eq!(left, right);
+    for angle in [-30.0, -110.0] {
+        let [left, right] = stereo(&surround_patch(angle).0);
+        assert!(peak(&left) > 0.2 && peak(&right) < 1e-3, "{angle}°");
+    }
+}
+
+#[test]
+fn a_stereo_patch_only_uses_the_front_speakers() {
+    let cables = [("out", "in"), ("right", "right")];
+    let (mut patch, pan) = stereo_patch(ModuleKind::Pan, &cables);
+    patch.set_param(pan, "pan", 0.4).unwrap();
+    let channels = ear_engine::render_surround(&patch, SR, 0.5, &[], Transport::default()).unwrap();
+    let [left, right] = stereo(&patch);
+    assert_eq!(channels[0], left);
+    assert_eq!(channels[1], right);
+    for channel in &channels[2..] {
+        assert_eq!(peak(channel), 0.0);
+    }
+}
+
 #[test]
 fn only_the_right_input_of_the_output_can_differ_from_the_left() {
     // Seule la sortie droite du panoramique est câblée, sur l'entrée droite.

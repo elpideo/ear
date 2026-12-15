@@ -38,6 +38,14 @@ impl Builder {
         self.wire((from, "right"), (out, "right"));
     }
 
+    /// Câble les six canaux d'un panoramique 5.1 sur la sortie 5.1.
+    fn surround(&mut self, from: NodeId, out: NodeId) {
+        let outputs = SurroundPan.outputs().iter();
+        for (output, input) in outputs.zip(SurroundOutput.inputs()) {
+            self.wire((from, output.id), (out, input.id));
+        }
+    }
+
     /// Enchaîne des modules par leurs ports `out` et `in`.
     fn chain(&mut self, nodes: &[NodeId]) {
         for pair in nodes.windows(2) {
@@ -53,7 +61,7 @@ impl Builder {
 
 use ModuleKind::{
     Chorus, Compressor, Delay, Envelope, Filter, Keyboard, Lfo, Mixer, Noise, Oscillator, Output,
-    Phaser, PianoRoll, Reverb, Sequencer, Vca, Wavetable,
+    Phaser, PianoRoll, Reverb, Sequencer, SurroundOutput, SurroundPan, Vca, Wavetable,
 };
 
 const SAW: f32 = 1.0;
@@ -406,6 +414,35 @@ fn chords() -> Patch {
     b.finish()
 }
 
+/// Une note qui tourne autour de l'auditeur, en 5.1 : un tour en quatre
+/// secondes, par la scie d'un LFO.
+fn merry_go_round() -> Patch {
+    let mut b = Builder::new();
+    let keys = b.add(Keyboard, &[]);
+    let osc = b.add(Oscillator, &[("waveform", SAW)]);
+    let filter = b.add(Filter, &[("cutoff", 1_800.0), ("resonance", 0.3)]);
+    let env = b.add(
+        Envelope,
+        &[
+            ("attack", 0.05),
+            ("decay", 0.5),
+            ("sustain", 0.8),
+            ("release", 0.8),
+        ],
+    );
+    let vca = b.add(Vca, &[]);
+    let turn = b.add(Lfo, &[("waveform", SAW), ("rate", 0.25)]);
+    let pan = b.add(SurroundPan, &[("lfe", 0.3)]);
+    let out = b.add(SurroundOutput, &[("volume", 0.5)]);
+    b.wire((keys, "pitch"), (osc, "pitch"));
+    b.wire((keys, "gate"), (env, "gate"));
+    b.chain(&[osc, filter, vca, pan]);
+    b.wire((env, "out"), (vca, "cv"));
+    b.wire((turn, "out"), (pan, "angle"));
+    b.surround(pan, out);
+    b.finish()
+}
+
 /// Les presets fournis, avec leur nom.
 pub fn factory_presets() -> Vec<(&'static str, Patch)> {
     vec![
@@ -419,5 +456,6 @@ pub fn factory_presets() -> Vec<(&'static str, Patch)> {
         ("Piano électrique", electric_piano()),
         ("Table mouvante", moving_table()),
         ("Accords", chords()),
+        ("Manège 5.1", merry_go_round()),
     ]
 }

@@ -130,6 +130,16 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
 - Le signal d'un câble est mono. La sortie générale a une entrée gauche et
   une entrée droite ; sans câble à droite, la gauche alimente les deux
   canaux. Le panoramique, la réverbe et le chorus ont une sortie par canal.
+- Son 5.1 : le module « Panoramique 5.1 » place un son autour de l'auditeur
+  (« Angle » : 0° devant, 90° à droite, ±180° derrière ; « Étendue » : d'un
+  point à partout ; « Graves » : part envoyée au caisson), et le module
+  « Sortie 5.1 » reçoit les six canaux. Un câble tiré du panoramique dans le
+  vide, puis « Sortie 5.1 », branche les six d'un coup. La scie d'un LFO sur
+  l'entrée « Angle » fait tourner le son (preset « Manège 5.1 »).
+  L'application ouvre six canaux si la sortie audio les a, dans l'ordre
+  gauche, droite, centre, graves, arrière gauche, arrière droite. Ailleurs
+  (casque, plugin), il est réduit en stéréo, et la barre du haut l'indique.
+  L'enregistreur, lui, reste stéréo.
 - L'entrée « FM » d'un oscillateur module sa phase : on y branche un autre
   oscillateur, et « Indice FM » dose l'effet.
 - Le bouton « Parcourir… » de l'échantillonneur ouvre le sélecteur de
@@ -225,9 +235,9 @@ macro 1 = filtre.cutoff
 
 Les types de module sont ceux du format de fichier : `keyboard`,
 `sequencer`, `piano_roll`, `oscillator`, `wavetable`, `noise`, `sampler`,
-`filter`, `envelope`, `lfo`, `vca`, `mixer`, `pan`, `math`, `distortion`,
-`compressor`, `chorus`, `phaser`, `delay`, `reverb`, `scope`, `recorder`,
-`output`. Le périphérique d'une sortie ou d'un clavier s'écrit
+`filter`, `envelope`, `lfo`, `vca`, `mixer`, `pan`, `surround_pan`, `math`,
+`distortion`, `compressor`, `chorus`, `phaser`, `delay`, `reverb`, `scope`,
+`recorder`, `output`, `surround_output`. Le périphérique d'une sortie ou d'un clavier s'écrit
 `device="Nom"`, le dossier d'un enregistreur `folder="/chemin"`.
 
 ## Développement

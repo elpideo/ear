@@ -22,6 +22,7 @@ mod modules;
 mod percussion;
 mod render;
 mod samples;
+mod surround;
 mod timeline;
 
 pub use dsp::MAX_BLOCK;
@@ -34,7 +35,8 @@ pub use meters::{
     SCOPE_POINTS, SCOPE_SLOTS, meter_layout,
 };
 pub use render::{
-    NoteEvent, RenderError, render, render_recorder, render_stereo, render_to_wav, render_with,
-    write_wav, write_wav_stereo,
+    NoteEvent, RenderError, render, render_recorder, render_stereo, render_surround, render_to_wav,
+    render_with, write_wav, write_wav_stereo,
 };
 pub use samples::{SampleCache, SampleData, load_wav};
+pub use surround::CHANNELS as SURROUND_CHANNELS;

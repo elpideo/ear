@@ -12,12 +12,16 @@ use crate::graph::{CompiledGraph, compile_with};
 use crate::listen::InputTap;
 use crate::meters::MeterBank;
 use crate::samples::SampleCache;
+use crate::surround::{CHANNELS, downmix};
 
 /// Durée du fondu entre l'ancien et le nouveau graphe.
 const CROSSFADE_SECONDS: f32 = 0.02;
 const MESSAGE_CAPACITY: usize = 1024;
 const GARBAGE_CAPACITY: usize = 16;
 const MAX_HELD_NOTES: usize = 16;
+
+/// Un bloc de son sur les six canaux du 5.1.
+type Frame = [[f32; MAX_BLOCK]; CHANNELS];
 
 /// Position de lecture de l'hôte.
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -512,26 +516,52 @@ impl Engine {
     pub fn process(&mut self, out: &mut [f32]) {
         self.drain_messages();
         for chunk in out.chunks_mut(MAX_BLOCK) {
-            let mut right = [0.0; MAX_BLOCK];
-            let right = &mut right[..chunk.len()];
-            self.process_chunk(chunk, right);
-            for (left, &right) in chunk.iter_mut().zip(right.iter()) {
-                *left = (*left + right) * 0.5;
+            let [left, right, ..] = self.process_downmixed(chunk.len());
+            for ((out, left), right) in chunk.iter_mut().zip(left).zip(right) {
+                *out = (left + right) * 0.5;
             }
         }
     }
 
-    /// Calcule un bloc stéréo ; `left` et `right` ont la même longueur.
+    /// Calcule un bloc stéréo ; `left` et `right` ont la même longueur. Un
+    /// patch en 5.1 y est réduit à deux canaux.
     pub fn process_stereo(&mut self, left: &mut [f32], right: &mut [f32]) {
         debug_assert_eq!(left.len(), right.len());
         self.drain_messages();
         for (left, right) in left.chunks_mut(MAX_BLOCK).zip(right.chunks_mut(MAX_BLOCK)) {
-            self.process_chunk(left, right);
+            let frame = self.process_downmixed(left.len());
+            left.copy_from_slice(&frame[0][..left.len()]);
+            right.copy_from_slice(&frame[1][..right.len()]);
         }
     }
 
-    /// Calcule au plus [`MAX_BLOCK`] échantillons, fondu compris.
-    fn process_chunk(&mut self, left: &mut [f32], right: &mut [f32]) {
+    /// Calcule un bloc 5.1 : gauche, droite, centre, graves (LFE), arrière
+    /// gauche, arrière droite, de même longueur. Un patch stéréo n'occupe
+    /// que les deux premiers canaux.
+    pub fn process_surround(&mut self, mut channels: [&mut [f32]; CHANNELS]) {
+        self.drain_messages();
+        let total = channels[0].len();
+        debug_assert!(channels.iter().all(|channel| channel.len() == total));
+        for start in (0..total).step_by(MAX_BLOCK) {
+            let len = (total - start).min(MAX_BLOCK);
+            let mut frame = [[0.0; MAX_BLOCK]; CHANNELS];
+            self.process_chunk(&mut frame, len);
+            for (channel, block) in channels.iter_mut().zip(&frame) {
+                channel[start..start + len].copy_from_slice(&block[..len]);
+            }
+        }
+    }
+
+    fn process_downmixed(&mut self, len: usize) -> Frame {
+        let mut frame = [[0.0; MAX_BLOCK]; CHANNELS];
+        self.process_chunk(&mut frame, len);
+        downmix(&mut frame, len);
+        frame
+    }
+
+    /// Calcule au plus [`MAX_BLOCK`] échantillons, fondu compris, au début
+    /// de chaque canal.
+    fn process_chunk(&mut self, out: &mut Frame, len: usize) {
         self.meters.set_notes(self.down);
         let fade_len = self.fade_len();
         // Fin de la boucle atteinte pile à la fin du bloc précédent : retour
@@ -559,20 +589,22 @@ impl Engine {
                 && transport.beats < end
             {
                 let until_end = ((end - transport.beats) / beats_per_sample).ceil() as usize;
-                if until_end < left.len() {
-                    let (left_a, left_b) = left.split_at_mut(until_end);
-                    let (right_a, right_b) = right.split_at_mut(until_end);
+                if until_end < len {
                     // La première part s'arrête sur la fin ; la seconde
                     // repart du départ, au début du bloc suivant.
-                    self.process_chunk(left_a, right_a);
-                    self.process_chunk(left_b, right_b);
+                    self.process_chunk(out, until_end);
+                    let mut rest = [[0.0; MAX_BLOCK]; CHANNELS];
+                    self.process_chunk(&mut rest, len - until_end);
+                    for (out, rest) in out.iter_mut().zip(&rest) {
+                        out[until_end..len].copy_from_slice(&rest[..len - until_end]);
+                    }
                     return;
                 }
             }
-            self.transport.beats += beats_per_sample * left.len() as f64;
+            self.transport.beats += beats_per_sample * len as f64;
         }
         let mut input = [0.0; MAX_BLOCK];
-        let input = &mut input[..left.len()];
+        let input = &mut input[..len];
         if let Some(tap) = &mut self.input {
             tap.read(input);
         }
@@ -585,14 +617,10 @@ impl Engine {
                     &transport,
                     meters,
                     input,
-                    left,
-                    right,
+                    out,
                 );
             }
-            None => {
-                left.fill(0.0);
-                right.fill(0.0);
-            }
+            None => *out = [[0.0; MAX_BLOCK]; CHANNELS],
         }
         let program = self.current.as_ref().and_then(|g| g.program_segment());
         self.meters.set_tempo(transport.tempo, program);
@@ -601,9 +629,7 @@ impl Engine {
         if !self.fading {
             return;
         }
-        let mut old_left = [0.0; MAX_BLOCK];
-        let mut old_right = [0.0; MAX_BLOCK];
-        let (old_left, old_right) = (&mut old_left[..left.len()], &mut old_right[..left.len()]);
+        let mut old = [[0.0; MAX_BLOCK]; CHANNELS];
         if let Some(previous) = &mut self.previous {
             // Seul le graphe entrant publie ses mesures.
             previous.process_block(
@@ -612,14 +638,14 @@ impl Engine {
                 &transport,
                 None,
                 input,
-                old_left,
-                old_right,
+                &mut old,
             );
         }
-        for i in 0..left.len() {
+        for i in 0..len {
             let mix = (self.fade_pos as f32 / fade_len as f32).min(1.0);
-            left[i] = old_left[i] + (left[i] - old_left[i]) * mix;
-            right[i] = old_right[i] + (right[i] - old_right[i]) * mix;
+            for (out, old) in out.iter_mut().zip(&old) {
+                out[i] = old[i] + (out[i] - old[i]) * mix;
+            }
             self.fade_pos += 1;
         }
         if self.fade_pos >= fade_len {

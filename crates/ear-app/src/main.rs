@@ -115,13 +115,22 @@ fn all_nodes(patch: &Patch) -> Vec<&Node> {
     nodes
 }
 
-/// Sortie audio demandée par le patch : celle du premier module « Sortie »
-/// (`None` : celle du système).
+/// Sortie audio demandée par le patch : celle du premier module « Sortie
+/// 5.1 » ou, sans lui, du premier module « Sortie » (`None` : celle du
+/// système).
 fn wanted_output(patch: &Patch) -> Option<String> {
-    all_nodes(patch)
-        .into_iter()
-        .find(|node| node.kind == ModuleKind::Output)
+    let nodes = all_nodes(patch);
+    let first = |kind| nodes.iter().find(|node| node.kind == kind);
+    first(ModuleKind::SurroundOutput)
+        .or_else(|| first(ModuleKind::Output))
         .and_then(|node| node.device.clone())
+}
+
+/// Le patch joue en 5.1.
+fn wants_surround(patch: &Patch) -> bool {
+    all_nodes(patch)
+        .iter()
+        .any(|node| node.kind == ModuleKind::SurroundOutput)
 }
 
 /// Entrée audio demandée par le patch : celle du premier module « Micro »
@@ -230,21 +239,30 @@ impl EarApp {
         }
     }
 
-    /// Ouvre la sortie audio demandée par le patch si elle a changé, ou si
-    /// la sortie ouverte a disparu.
+    /// Ouvre la sortie audio demandée par le patch si elle a changé, si la
+    /// sortie ouverte a disparu, ou s'il faut la rouvrir en 5.1.
     fn update_output(&mut self) {
         let wanted = wanted_output(&self.patch);
         let lost = self
             .output
             .as_ref()
             .is_some_and(|output| output.failed.load(Ordering::Relaxed));
-        if self.opened_for.as_ref() == Some(&wanted) && !lost {
+        // Une sortie stéréo ne se rouvre pas : le son y est réduit. Et une
+        // sortie ouverte en 5.1 le reste, pour ne pas couper le son.
+        let surround = wants_surround(&self.patch);
+        let widen = surround
+            && self
+                .output
+                .as_ref()
+                .is_some_and(|output| output.surround_capable && !output.is_surround());
+        if self.opened_for.as_ref() == Some(&wanted) && !lost && !widen {
             return;
         }
         // L'ancienne sortie se ferme avant d'ouvrir la nouvelle.
         self.output = None;
         self.opened_for = Some(wanted.clone());
-        let opened = match audio::open_output(wanted.as_deref(), &self.patch, &self.feed) {
+        let opened = match audio::open_output(wanted.as_deref(), surround, &self.patch, &self.feed)
+        {
             Ok(opened) => {
                 self.audio_problem = None;
                 Ok(opened)
@@ -252,7 +270,7 @@ impl EarApp {
             Err(error) if wanted.is_some() => {
                 // Sortie absente : celle du système, en le signalant.
                 self.audio_problem = Some(format!("{error} : sortie du système utilisée"));
-                audio::open_output(None, &self.patch, &self.feed)
+                audio::open_output(None, surround, &self.patch, &self.feed)
             }
             Err(error) => Err(error),
         };
@@ -669,6 +687,18 @@ impl EarApp {
                 )),
                 None => ui.label("Sortie : aucune"),
             };
+            if let Some(output) = &self.output
+                && wants_surround(&self.patch)
+            {
+                if output.is_surround() {
+                    ui.label("5.1");
+                } else {
+                    ui.label("5.1 réduit en stéréo").on_hover_text(
+                        "Cette sortie audio a moins de six canaux : le centre et les arrières \
+                         sont mêlés à la gauche et à la droite, sans le canal des graves.",
+                    );
+                }
+            }
             if let Some(problem) = &self.audio_problem {
                 ui.colored_label(ui.visuals().warn_fg_color, problem);
             }
@@ -771,6 +801,14 @@ mod tests {
         // Un second clavier sans choix : tous les claviers sont écoutés.
         patch.add_node(ModuleKind::Keyboard, [0.0, 0.0]);
         assert_eq!(wanted_midi(&patch), MidiSelection::All);
+
+        // Une sortie 5.1 passe avant la sortie stéréo.
+        assert!(!wants_surround(&patch));
+        let mut both = patch.clone();
+        let surround = both.add_node(ModuleKind::SurroundOutput, [0.0, 0.0]);
+        both.set_device(surround, Some("Salon".into())).unwrap();
+        assert_eq!(wanted_output(&both).as_deref(), Some("Salon"));
+        assert!(wants_surround(&both));
 
         // Les modules rangés dans un groupe comptent aussi.
         let mut outer = Patch::new();

@@ -19,12 +19,13 @@ use crate::listen::Transcriber;
 use crate::meters::MeterBank;
 use crate::modules::{Chorus, Compressor, FilteredNoise, Harmonics, Phaser, Wavetable};
 use crate::percussion::Percussion;
+use crate::surround::{CHANNELS, SurroundPan};
 use crate::timeline::Timeline;
 
 /// Taille maximale d'un bloc traité d'un seul tenant.
 pub const MAX_BLOCK: usize = 64;
 /// Nombre maximal d'entrées d'un module.
-pub(crate) const MAX_INPUTS: usize = 4;
+pub(crate) const MAX_INPUTS: usize = 6;
 /// Nombre maximal de sorties d'un module.
 pub(crate) const MAX_OUTPUTS: usize = 6;
 /// Note MIDI de référence : hauteur d'un oscillateur dont l'entrée de
@@ -771,6 +772,11 @@ pub(crate) enum Processor {
     Output(Smoothed),
     /// Panoramique : position lissée, de -1 (gauche) à 1 (droite).
     Pan(Smoothed),
+    /// En boîte : ses filtres en double précision le font plus lourd que les
+    /// autres.
+    SurroundPan(Box<SurroundPan>),
+    /// Sortie 5.1 : volume lissé, commun aux six canaux.
+    SurroundOutput(Smoothed),
     Noise(Noise),
     Percussion(Box<Percussion>),
     Sampler(Sampler),
@@ -876,6 +882,8 @@ impl Processor {
             ModuleKind::Vca => Processor::Vca(Smoothed::new(1.0)),
             ModuleKind::Output => Processor::Output(Smoothed::new(0.5)),
             ModuleKind::Pan => Processor::Pan(Smoothed::new(0.0)),
+            ModuleKind::SurroundPan => Processor::SurroundPan(Box::new(SurroundPan::new())),
+            ModuleKind::SurroundOutput => Processor::SurroundOutput(Smoothed::new(0.5)),
             ModuleKind::Sequencer => Processor::Sequencer(Sequencer {
                 steps_per_beat: 4.0,
                 length: SEQUENCER_STEPS,
@@ -1035,7 +1043,8 @@ impl Processor {
             (Processor::Lfo(l), 1) => l.rate = value,
             (Processor::Lfo(l), 2) => l.depth.set(value),
             (Processor::Vca(gain), 0) => gain.set(value),
-            (Processor::Output(volume), 0) => volume.set(value),
+            (Processor::Output(volume) | Processor::SurroundOutput(volume), 0) => volume.set(value),
+            (Processor::SurroundPan(pan), index) => pan.set_param(index, value),
             (Processor::Pan(position), 0) => position.set(value),
             (Processor::Microphone(gain), 0) => gain.set(value),
             (Processor::Transcriber(t), 0) => t.threshold = value,
@@ -1066,8 +1075,10 @@ impl Processor {
             Processor::Lfo(l) => f(&mut l.depth),
             Processor::Vca(s)
             | Processor::Output(s)
+            | Processor::SurroundOutput(s)
             | Processor::Pan(s)
             | Processor::Microphone(s) => f(s),
+            Processor::SurroundPan(pan) => pan.smoothed(f),
             _ => {}
         }
         with_module!(self, module => module.smoothed(f), _ => {});
@@ -1082,6 +1093,9 @@ impl Processor {
         self.for_each_smoothed(&mut |s| s.prepare(sample_rate));
         if let Processor::Transcriber(transcriber) = self {
             transcriber.prepare(sample_rate);
+        }
+        if let Processor::SurroundPan(pan) = self {
+            pan.prepare(sample_rate);
         }
         with_module!(self, module => module.prepare(sample_rate), _ => {});
     }
@@ -1141,8 +1155,10 @@ impl Processor {
             }
             (Processor::Vca(new), Processor::Vca(old))
             | (Processor::Output(new), Processor::Output(old))
+            | (Processor::SurroundOutput(new), Processor::SurroundOutput(old))
             | (Processor::Pan(new), Processor::Pan(old))
             | (Processor::Microphone(new), Processor::Microphone(old)) => new.adopt(old),
+            (Processor::SurroundPan(new), Processor::SurroundPan(old)) => new.adopt(old),
             (Processor::Transcriber(new), Processor::Transcriber(old)) => new.adopt(old),
             (Processor::Noise(new), Processor::Noise(old)) => new.adopt(old),
             (Processor::Percussion(new), Processor::Percussion(old)) => new.adopt(old),
@@ -1197,6 +1213,7 @@ impl Processor {
                 roll.controls = [0.0; 3];
             }
             Processor::Transcriber(transcriber) => transcriber.reset(),
+            Processor::SurroundPan(pan) => pan.reset(),
             _ => {}
         }
         with_module!(self, module => module.reset(), _ => {});
@@ -1235,6 +1252,31 @@ impl Processor {
                     &mut gate[..len],
                     &mut velocity[..len],
                 );
+            }
+            return;
+        }
+        // Modules à six canaux (5.1).
+        if matches!(
+            self,
+            Processor::SurroundPan(_) | Processor::SurroundOutput(_)
+        ) {
+            let Some(outputs) = outputs.first_chunk_mut::<CHANNELS>() else {
+                return;
+            };
+            match self {
+                Processor::SurroundPan(pan) => {
+                    let turn = connected[1].then(|| &inputs[1][..len]);
+                    pan.process(&inputs[0][..len], turn, outputs);
+                }
+                Processor::SurroundOutput(volume) => {
+                    for i in 0..len {
+                        let volume = volume.next();
+                        for (out, input) in outputs.iter_mut().zip(inputs) {
+                            out[i] = input[i] * volume;
+                        }
+                    }
+                }
+                _ => {}
             }
             return;
         }
@@ -1380,7 +1422,7 @@ mod tests {
         let mut inputs = [[0.0; MAX_BLOCK]; MAX_INPUTS];
         inputs[0] = [input; MAX_BLOCK];
         inputs[1] = [modulation.unwrap_or(0.0); MAX_BLOCK];
-        let connected = [true, modulation.is_some(), false, false];
+        let connected = [true, modulation.is_some(), false, false, false, false];
         let mut result = [Vec::new(), Vec::new()];
         while result[0].len() < n {
             let mut outputs = [[0.0; MAX_BLOCK]; MAX_OUTPUTS];
@@ -1753,7 +1795,7 @@ mod tests {
             inputs[0].copy_from_slice(block);
             inputs[1] = [modulation.unwrap_or(0.0); MAX_BLOCK];
             let mut outputs = [[0.0; MAX_BLOCK]; 1];
-            let connected = [true, modulation.is_some(), false, false];
+            let connected = [true, modulation.is_some(), false, false, false, false];
             filter.process(&ctx, &inputs, connected, &mut outputs, MAX_BLOCK);
             all.extend_from_slice(&outputs[0]);
         }

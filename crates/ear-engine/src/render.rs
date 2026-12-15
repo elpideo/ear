@@ -4,10 +4,11 @@ use std::path::Path;
 
 use ear_patch::{NodeId, Patch, PatchError};
 
-use crate::engine::{Transport, engine};
+use crate::engine::{Engine, Transport, engine};
 use crate::flatten::flat_id_at;
 use crate::graph::compile;
 use crate::meters::meter_layout;
+use crate::surround::CHANNELS;
 
 /// Événement de note dans un rendu hors ligne.
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -74,6 +75,44 @@ pub fn render_stereo(
     events: &[NoteEvent],
     transport: Transport,
 ) -> Result<[Vec<f32>; 2], PatchError> {
+    render_channels(
+        patch,
+        sample_rate,
+        duration,
+        events,
+        transport,
+        |engine, [left, right]| engine.process_stereo(left, right),
+    )
+}
+
+/// Comme [`render_stereo`], sur les six canaux du 5.1 : gauche, droite,
+/// centre, graves (LFE), arrière gauche, arrière droite.
+pub fn render_surround(
+    patch: &Patch,
+    sample_rate: u32,
+    duration: f64,
+    events: &[NoteEvent],
+    transport: Transport,
+) -> Result<[Vec<f32>; CHANNELS], PatchError> {
+    render_channels(
+        patch,
+        sample_rate,
+        duration,
+        events,
+        transport,
+        Engine::process_surround,
+    )
+}
+
+/// Rend le patch sur `N` canaux, calculés par `process`.
+fn render_channels<const N: usize>(
+    patch: &Patch,
+    sample_rate: u32,
+    duration: f64,
+    events: &[NoteEvent],
+    transport: Transport,
+    process: impl Fn(&mut Engine, [&mut [f32]; N]),
+) -> Result<[Vec<f32>; N], PatchError> {
     let (_handle, mut engine) = engine(sample_rate as f32);
     engine.install(compile(patch)?);
     engine.set_transport(transport);
@@ -82,13 +121,13 @@ pub fn render_stereo(
     events.sort_by(|a, b| a.time.total_cmp(&b.time));
 
     let total = (duration * f64::from(sample_rate)).round() as usize;
-    let mut left = vec![0.0; total];
-    let mut right = vec![0.0; total];
+    let mut channels: [Vec<f32>; N] = std::array::from_fn(|_| vec![0.0; total]);
     let mut position = 0;
     for event in events {
         let at = ((event.time * f64::from(sample_rate)).round() as usize).min(total);
         if at > position {
-            engine.process_stereo(&mut left[position..at], &mut right[position..at]);
+            let block = channels.each_mut().map(|c| &mut c[position..at]);
+            process(&mut engine, block);
             position = at;
         }
         if event.on {
@@ -97,8 +136,9 @@ pub fn render_stereo(
             engine.note_off(event.note);
         }
     }
-    engine.process_stereo(&mut left[position..], &mut right[position..]);
-    Ok([left, right])
+    let block = channels.each_mut().map(|c| &mut c[position..]);
+    process(&mut engine, block);
+    Ok(channels)
 }
 
 /// Rend `duration` secondes du signal qui arrive à l'enregistreur `node`,

@@ -12,6 +12,7 @@ use crate::meters::{
     HEARD_SLOTS, METER_SLOTS, MeterBank, PATTERN_SLOTS, RECORD_SLOTS, SCOPE_SLOTS,
 };
 use crate::samples::SampleCache;
+use crate::surround::CHANNELS;
 
 /// Sortie d'un nœud, vue depuis une entrée qu'elle alimente.
 #[derive(Copy, Clone)]
@@ -70,8 +71,8 @@ struct GraphNode {
     /// Nombre de sorties du module.
     outputs: usize,
     /// Nombre de tampons par voix : un par sortie. Un module sans sortie en
-    /// a un quand même, et la sortie générale deux (gauche et droite, qu'elle
-    /// envoie au mix final).
+    /// a un quand même, et la sortie générale un par canal qu'elle envoie au
+    /// mix final : deux en stéréo, six en 5.1.
     buffer_count: usize,
     /// Le nœud mène à une sortie, un enregistreur, un oscilloscope ou règle
     /// le tempo. Sinon, il n'est pas calculé.
@@ -112,8 +113,8 @@ pub struct CompiledGraph {
     buffers: Vec<[f32; MAX_BLOCK]>,
     /// Rang de chaque nœud, trié par identifiant.
     lookup: Vec<(FlatId, usize)>,
-    /// Tampons des modules de sortie.
-    outputs: Vec<usize>,
+    /// Modules de sortie : rang du premier tampon et nombre de canaux.
+    outputs: Vec<(usize, usize)>,
     /// Nombre de voix que les claviers demandent au moteur. Un nœud
     /// polyphonique peut avoir plus de traitements, si un piano roll ou un
     /// accord de séquenceur en demande davantage.
@@ -158,6 +159,7 @@ fn sink(kind: ModuleKind) -> bool {
     matches!(
         kind,
         ModuleKind::Output
+            | ModuleKind::SurroundOutput
             | ModuleKind::Recorder
             | ModuleKind::Scope
             | ModuleKind::Tempo
@@ -205,6 +207,7 @@ fn per_voice(kind: ModuleKind) -> bool {
     !matches!(
         kind,
         ModuleKind::Output
+            | ModuleKind::SurroundOutput
             | ModuleKind::Tempo
             | ModuleKind::Delay
             | ModuleKind::Reverb
@@ -347,10 +350,11 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
         }
         let buffer_count = match node.kind {
             ModuleKind::Output => 2,
+            ModuleKind::SurroundOutput => CHANNELS,
             kind => kind.outputs().len().max(1),
         };
-        if node.kind == ModuleKind::Output {
-            outputs.push(buffer_total);
+        if node.kind.is_output() {
+            outputs.push((buffer_total, buffer_count));
         }
         // Un fichier illisible donne un échantillonneur muet, pas une erreur.
         let sample = node.sample.as_deref().and_then(|path| samples.get(path));
@@ -597,10 +601,10 @@ impl CompiledGraph {
     }
 
     /// Calcule au plus [`MAX_BLOCK`] échantillons : la somme des modules de
-    /// sortie est écrite dans `left` et `right`, de même longueur. `voices`
-    /// contient [`ear_patch::MAX_VOICES`] voix. `input` est le son de
-    /// l'entrée audio (micro), de la même longueur.
-    #[allow(clippy::too_many_arguments)]
+    /// sortie est écrite au début de chaque canal de `out` ; une sortie
+    /// stéréo n'occupe que les deux premiers. `voices` contient
+    /// [`ear_patch::MAX_VOICES`] voix. `input` est le son de l'entrée audio
+    /// (micro) : sa longueur donne celle du bloc.
     pub(crate) fn process_block(
         &mut self,
         sample_rate: f32,
@@ -608,11 +612,9 @@ impl CompiledGraph {
         transport: &Transport,
         meters: Option<&MeterBank>,
         input: &[f32],
-        left: &mut [f32],
-        right: &mut [f32],
+        out: &mut [[f32; MAX_BLOCK]; CHANNELS],
     ) {
-        let len = left.len();
-        debug_assert_eq!(len, right.len());
+        let len = input.len();
         debug_assert!(len <= MAX_BLOCK);
         // Voix dont un gate s'ouvre, et voix qu'on entend, dans ce bloc.
         let mut gate_open = [false; MAX_VOICES];
@@ -721,14 +723,14 @@ impl CompiledGraph {
         if let Some(meters) = meters {
             self.measure(meters, len);
         }
-        left.fill(0.0);
-        right.fill(0.0);
-        for &index in &self.outputs {
-            for (out, &x) in left.iter_mut().zip(&self.buffers[index]) {
-                *out += x;
-            }
-            for (out, &x) in right.iter_mut().zip(&self.buffers[index + 1]) {
-                *out += x;
+        for channel in out.iter_mut() {
+            channel[..len].fill(0.0);
+        }
+        for &(first, count) in &self.outputs {
+            for (channel, buffer) in out.iter_mut().zip(&self.buffers[first..first + count]) {
+                for (out, &x) in channel[..len].iter_mut().zip(buffer) {
+                    *out += x;
+                }
             }
         }
     }

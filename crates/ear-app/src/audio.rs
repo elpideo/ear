@@ -5,8 +5,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{FromSample, SampleFormat, SizedSample};
-use ear_engine::{Engine, EngineHandle, InputFeed, audio_input, compile, engine};
+use cpal::{
+    FromSample, SampleFormat, SizedSample, SupportedStreamConfig, SupportedStreamConfigRange,
+};
+use ear_engine::{
+    Engine, EngineHandle, InputFeed, SURROUND_CHANNELS, audio_input, compile, engine,
+};
 use ear_patch::Patch;
 use parking_lot::Mutex;
 
@@ -34,16 +38,58 @@ pub struct AudioOutput {
     /// Nom de la sortie ouverte.
     pub name: String,
     pub sample_rate: u32,
+    /// Nombre de canaux ouverts.
+    pub channels: u16,
+    /// La sortie peut s'ouvrir en 5.1 : elle l'est déjà, ou elle le serait
+    /// en la rouvrant.
+    pub surround_capable: bool,
     /// Passe à `true` si la sortie disparaît (casque débranché, par exemple).
     pub failed: Arc<AtomicBool>,
 }
 
+impl AudioOutput {
+    /// La sortie reçoit les six canaux du 5.1 ; sinon, il est réduit en
+    /// stéréo.
+    pub fn is_surround(&self) -> bool {
+        usize::from(self.channels) >= SURROUND_CHANNELS
+    }
+}
+
+/// Formats d'échantillon que le moteur sait écrire.
+fn is_supported(format: SampleFormat) -> bool {
+    matches!(
+        format,
+        SampleFormat::F32 | SampleFormat::I16 | SampleFormat::U16 | SampleFormat::I32
+    )
+}
+
+/// Parmi les réglages d'une sortie, le plus petit qui a au moins six canaux
+/// à la fréquence de `current` ; `None` si elle n'en a pas.
+fn surround_config(
+    current: &SupportedStreamConfig,
+    ranges: impl Iterator<Item = SupportedStreamConfigRange>,
+) -> Option<SupportedStreamConfig> {
+    if usize::from(current.channels()) >= SURROUND_CHANNELS {
+        return Some(current.clone());
+    }
+    ranges
+        .filter(|range| usize::from(range.channels()) >= SURROUND_CHANNELS)
+        .filter(|range| is_supported(range.sample_format()))
+        .filter_map(|range| range.try_with_sample_rate(current.sample_rate()))
+        .min_by_key(|config| {
+            let other_format = config.sample_format() != current.sample_format();
+            (config.channels(), other_format)
+        })
+}
+
 /// Ouvre la sortie `name` (`None` : celle du système) à sa fréquence
-/// actuelle, et y fait jouer un moteur neuf chargé de `patch`. Renvoie la
-/// sortie et la télécommande du moteur ; `feed` reçoit de quoi lui donner
-/// le son du micro.
+/// actuelle, et y fait jouer un moteur neuf chargé de `patch`. Avec
+/// `surround`, la sortie s'ouvre en 5.1 si elle le peut. Renvoie la sortie
+/// et la télécommande du moteur ; `feed` reçoit de quoi lui donner le son du
+/// micro.
 pub fn open_output(
     name: Option<&str>,
+    surround: bool,
     patch: &Patch,
     feed: &SharedFeed,
 ) -> Result<(AudioOutput, EngineHandle), String> {
@@ -59,7 +105,35 @@ pub fn open_output(
             .ok_or_else(|| "aucune sortie audio".to_owned())?,
     };
     let device_name = device.name().unwrap_or_else(|_| "Sortie audio".to_owned());
-    let config = device.default_output_config().map_err(|e| e.to_string())?;
+    let current = device.default_output_config().map_err(|e| e.to_string())?;
+    let wide = device
+        .supported_output_configs()
+        .ok()
+        .and_then(|ranges| surround_config(&current, ranges));
+    if let Some(wide) = wide {
+        let config = if surround { &wide } else { &current };
+        match start(&device, &device_name, config, patch, feed) {
+            Ok((mut output, handle)) => {
+                output.surround_capable = true;
+                return Ok((output, handle));
+            }
+            // Six canaux annoncés mais refusés : on se contente du réglage
+            // actuel.
+            Err(_) if surround && wide != current => {}
+            Err(error) => return Err(error),
+        }
+    }
+    start(&device, &device_name, &current, patch, feed)
+}
+
+/// Fait jouer un moteur neuf sur `device`, réglé par `config`.
+fn start(
+    device: &cpal::Device,
+    name: &str,
+    config: &SupportedStreamConfig,
+    patch: &Patch,
+    feed: &SharedFeed,
+) -> Result<(AudioOutput, EngineHandle), String> {
     let sample_rate = config.sample_rate().0;
     let (handle, mut engine) = engine(sample_rate as f32);
     engine.install(compile(patch).map_err(|e| e.to_string())?);
@@ -69,10 +143,10 @@ pub fn open_output(
     let format = config.sample_format();
     let config = config.config();
     let stream = match format {
-        SampleFormat::F32 => build::<f32>(&device, &config, engine, failed.clone()),
-        SampleFormat::I16 => build::<i16>(&device, &config, engine, failed.clone()),
-        SampleFormat::U16 => build::<u16>(&device, &config, engine, failed.clone()),
-        SampleFormat::I32 => build::<i32>(&device, &config, engine, failed.clone()),
+        SampleFormat::F32 => build::<f32>(device, &config, engine, failed.clone()),
+        SampleFormat::I16 => build::<i16>(device, &config, engine, failed.clone()),
+        SampleFormat::U16 => build::<u16>(device, &config, engine, failed.clone()),
+        SampleFormat::I32 => build::<i32>(device, &config, engine, failed.clone()),
         other => return Err(format!("format d'échantillon {other} non pris en charge")),
     }?;
     stream.play().map_err(|e| e.to_string())?;
@@ -80,16 +154,19 @@ pub fn open_output(
     Ok((
         AudioOutput {
             _stream: stream,
-            name: device_name,
+            name: name.to_owned(),
             sample_rate,
+            channels: config.channels,
+            surround_capable: usize::from(config.channels) >= SURROUND_CHANNELS,
             failed,
         },
         handle,
     ))
 }
 
-/// Crée le flux : le moteur calcule la gauche et la droite, recopiées sur
-/// les deux premiers canaux de la sortie (les autres restent muets).
+/// Crée le flux. Sur une sortie d'au moins six canaux, le moteur calcule les
+/// canaux du 5.1, recopiés dans l'ordre sur les six premiers ; ailleurs, la
+/// gauche et la droite, sur les deux premiers. Les autres restent muets.
 fn build<T>(
     device: &cpal::Device,
     config: &cpal::StreamConfig,
@@ -101,23 +178,23 @@ where
 {
     let channels = usize::from(config.channels.max(1));
     // Alloués ici : le fil audio n'alloue jamais.
-    let mut left = vec![0.0f32; CHUNK];
-    let mut right = vec![0.0f32; CHUNK];
+    let mut buffers: [Vec<f32>; SURROUND_CHANNELS] = std::array::from_fn(|_| vec![0.0; CHUNK]);
     device
         .build_output_stream(
             config,
             move |data: &mut [T], _| {
                 for frames in data.chunks_mut(CHUNK * channels) {
                     let count = frames.len() / channels;
-                    let (left, right) = (&mut left[..count], &mut right[..count]);
-                    engine.process_stereo(left, right);
+                    // En stéréo, les quatre derniers tampons restent muets.
+                    if channels >= SURROUND_CHANNELS {
+                        engine.process_surround(buffers.each_mut().map(|b| &mut b[..count]));
+                    } else {
+                        let [left, right, ..] = &mut buffers;
+                        engine.process_stereo(&mut left[..count], &mut right[..count]);
+                    }
                     for (i, frame) in frames.chunks_mut(channels).enumerate() {
                         for (channel, sample) in frame.iter_mut().enumerate() {
-                            let value = match channel {
-                                0 => left[i],
-                                1 => right[i],
-                                _ => 0.0,
-                            };
+                            let value = buffers.get(channel).map_or(0.0, |buffer| buffer[i]);
                             *sample = T::from_sample(value);
                         }
                     }
@@ -259,6 +336,43 @@ mod tests {
             resampler.push(x, step, |y| out.push(y));
         }
         out
+    }
+
+    #[test]
+    fn six_channels_are_opened_only_where_they_exist() {
+        use cpal::{SampleRate, SupportedBufferSize};
+
+        let range = |channels, min, max, format| {
+            SupportedStreamConfigRange::new(
+                channels,
+                SampleRate(min),
+                SampleRate(max),
+                SupportedBufferSize::Unknown,
+                format,
+            )
+        };
+        let stereo = range(2, 44_100, 96_000, SampleFormat::F32);
+        let current = stereo.with_sample_rate(SampleRate(48_000));
+        assert_eq!(surround_config(&current, [stereo].into_iter()), None);
+
+        // Le plus petit réglage qui convient, au format et à la fréquence en
+        // cours : ni huit canaux, ni une autre fréquence.
+        let ranges = [
+            stereo,
+            range(8, 44_100, 96_000, SampleFormat::F32),
+            range(6, 96_000, 96_000, SampleFormat::F32),
+            range(6, 44_100, 48_000, SampleFormat::I16),
+            range(6, 44_100, 48_000, SampleFormat::F32),
+            range(6, 44_100, 48_000, SampleFormat::F64),
+        ];
+        let found = surround_config(&current, ranges.into_iter()).unwrap();
+        assert_eq!(found.channels(), 6);
+        assert_eq!(found.sample_rate(), SampleRate(48_000));
+        assert_eq!(found.sample_format(), SampleFormat::F32);
+
+        // Déjà assez large : le réglage en cours ne change pas.
+        let wide = range(8, 48_000, 48_000, SampleFormat::I32).with_max_sample_rate();
+        assert_eq!(surround_config(&wide, ranges.into_iter()), Some(wide));
     }
 
     #[test]

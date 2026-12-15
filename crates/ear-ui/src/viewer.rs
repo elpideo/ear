@@ -1012,7 +1012,9 @@ impl Viewer<'_> {
             return;
         };
         let (label, none, names) = match kind {
-            ModuleKind::Output => ("Sortie audio", "Celle du système", &devices.audio_outputs),
+            ModuleKind::Output | ModuleKind::SurroundOutput => {
+                ("Sortie audio", "Celle du système", &devices.audio_outputs)
+            }
             ModuleKind::Microphone => ("Entrée audio", "Celle du système", &devices.audio_inputs),
             ModuleKind::Keyboard => ("Entrée MIDI", "Tous les claviers", &devices.midi_inputs),
             _ => return,
@@ -1905,7 +1907,7 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
                     self.show_keys(id, ui, scale);
                     self.show_take(id, ui);
                 }
-                ModuleKind::Output | ModuleKind::Microphone => {
+                ModuleKind::Output | ModuleKind::SurroundOutput | ModuleKind::Microphone => {
                     self.show_device(id, kind, ui, scale);
                 }
                 ModuleKind::Recorder => self.show_recorder(id, ui, scale),
@@ -2046,6 +2048,30 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
             let node = snarl.insert_node(pos, id);
             self.changes.push(Change::Structure);
             let port = wanted.port_on(kind).unwrap_or(0);
+            // Entre un panoramique et une sortie 5.1, les six canaux se
+            // branchent d'un coup.
+            let source = match src_pins {
+                AnyPins::Out([pin]) => Some(pin.node),
+                _ => None,
+            };
+            if let Some(from) = source
+                && kind == ModuleKind::SurroundOutput
+                && self.kind(snarl[from]) == Some(ModuleKind::SurroundPan)
+            {
+                for channel in 0..kind.inputs().len() {
+                    let from = OutPinId {
+                        node: from,
+                        output: channel,
+                    };
+                    let to = InPinId {
+                        node,
+                        input: channel,
+                    };
+                    self.connect(&snarl.out_pin(from), &snarl.in_pin(to), snarl);
+                }
+                ui.close_menu();
+                return;
+            }
             match src_pins {
                 AnyPins::Out(pins) => {
                     for &from in pins {

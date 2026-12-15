@@ -399,7 +399,7 @@ impl Module for InstrumentVoice {
         connected: [bool; MAX_INPUTS],
         out: &mut [f32],
     ) {
-        let [gates, pitches, velocities, _] = inputs;
+        let [gates, pitches, velocities, ..] = inputs;
         out.fill(0.0);
         let mut done = 0;
         for i in 0..out.len() {

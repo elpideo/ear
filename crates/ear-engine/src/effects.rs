@@ -164,13 +164,15 @@ impl Module for Distortion {
 /// Mixeur à quatre entrées.
 #[derive(Clone, Debug)]
 pub(crate) struct Mixer {
-    levels: [Smoothed; MAX_INPUTS],
+    levels: [Smoothed; Self::INPUTS],
 }
 
 impl Mixer {
+    const INPUTS: usize = 4;
+
     pub fn new() -> Self {
         Self {
-            levels: [Smoothed::new(1.0); MAX_INPUTS],
+            levels: [Smoothed::new(1.0); Self::INPUTS],
         }
     }
 }

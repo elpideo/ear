@@ -572,7 +572,7 @@ impl Module for Harmonics {
 /// Filtre du second ordre (variable d'état, forme trapézoïdale). En double
 /// précision : une bande de quelques hertz s'y perdrait sinon.
 #[derive(Copy, Clone, Debug, Default)]
-struct StateVariable {
+pub(crate) struct StateVariable {
     ic1: f64,
     ic2: f64,
 }
@@ -581,7 +581,7 @@ impl StateVariable {
     /// Sorties passe-bande (gain 1 à la fréquence propre) et passe-bas
     /// multiplié par `k`, en quadrature avec elle autour de cette
     /// fréquence ; `g` donne la fréquence, `k` l'amortissement.
-    fn next(&mut self, g: f64, k: f64, input: f64) -> (f64, f64) {
+    pub(crate) fn next(&mut self, g: f64, k: f64, input: f64) -> (f64, f64) {
         let v3 = input - self.ic2;
         let v1 = (self.ic1 + g * v3) / (1.0 + g * (g + k));
         let v2 = self.ic2 + g * v1;

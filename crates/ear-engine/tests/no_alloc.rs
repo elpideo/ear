@@ -134,6 +134,24 @@ fn audio_thread_never_allocates() {
             )
             .unwrap();
     }
+    // Le 5.1, en plus de la sortie stéréo.
+    let surround_pan = patch.add_node(ModuleKind::SurroundPan, [0.0, 0.0]);
+    let surround_out = patch.add_node(ModuleKind::SurroundOutput, [0.0, 0.0]);
+    patch
+        .connect(
+            ear_patch::PortRef::new(instrument, "out"),
+            ear_patch::PortRef::new(surround_pan, "in"),
+        )
+        .unwrap();
+    let outputs = ModuleKind::SurroundPan.outputs().iter();
+    for (output, input) in outputs.zip(ModuleKind::SurroundOutput.inputs()) {
+        patch
+            .connect(
+                ear_patch::PortRef::new(surround_pan, output.id),
+                ear_patch::PortRef::new(surround_out, input.id),
+            )
+            .unwrap();
+    }
     handle.set_patch(&patch).unwrap();
     std::thread::sleep(std::time::Duration::from_secs(1));
     handle.set_patch(&patch).unwrap();
@@ -143,6 +161,7 @@ fn audio_thread_never_allocates() {
     handle.set_param(lfo, 1, 5.0).unwrap();
     let mut buffer = vec![0.0f32; 512];
     let mut right = vec![0.0f32; 512];
+    let mut surround: [Vec<f32>; 6] = std::array::from_fn(|_| vec![0.0; 512]);
 
     // Vérifie que le compteur fonctionne.
     WATCHED.set(true);
@@ -165,6 +184,7 @@ fn audio_thread_never_allocates() {
     engine.note_on(72);
     engine.all_notes_off();
     engine.process_stereo(&mut buffer, &mut right);
+    engine.process_surround(surround.each_mut().map(|channel| &mut channel[..]));
     engine.reset();
     engine.set_sample_rate(44_100.0);
     engine.process(&mut buffer);

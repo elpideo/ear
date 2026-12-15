@@ -225,6 +225,12 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
              sortie générale (ou d'un enregistreur). Un LFO sur « Position » fait \
              voyager le son.",
         ),
+        ModuleKind::SurroundPan => (
+            "Place un son mono autour de vous, sur les six canaux du 5.1.",
+            "« Entrée » : le son. Chaque sortie va vers l'entrée de même nom du module \
+             « Sortie 5.1 » : tirez un câble dans le vide et choisissez « Sortie 5.1 », les six \
+             se branchent d'un coup. Un LFO en scie sur « Angle » fait tourner le son.",
+        ),
         ModuleKind::Math => (
             "Combine deux signaux (somme, différence, produit, minimum, maximum), puis \
              applique un gain et un décalage. Sert autant à l'audio qu'aux modulations.",
@@ -283,6 +289,13 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
              sortie audio.",
             "Branchez le dernier module de la chaîne sur « Gauche ». Sans câble sur \
              « Droite », la gauche est envoyée des deux côtés.",
+        ),
+        ModuleKind::SurroundOutput => (
+            "Sortie générale en 5.1 : six canaux, vers une sortie audio qui les a (ampli home \
+             cinéma en HDMI, carte son multicanal). Sur une sortie stéréo, au casque ou dans un \
+             plugin, le son est réduit à deux canaux.",
+            "Branchez-y un « Panoramique 5.1 », ou un son par canal. Une entrée sans câble reste \
+             muette. Plusieurs sources peuvent arriver sur la même entrée : elles s'ajoutent.",
         ),
         ModuleKind::SubPatch => (
             "Groupe de modules rangés dans un seul nœud, comme les groupes de nœuds de \
@@ -626,6 +639,29 @@ pub(crate) fn port_help(kind: ModuleKind, port: &str, input: bool) -> Option<&'s
             "Son qui commande la compression ; sans câble, l'entrée elle-même."
         }
         (ModuleKind::Pan, "pan", true) => "Déplace le son, en plus du réglage « Position ».",
+        (ModuleKind::SurroundPan, "angle", true) => {
+            "Fait tourner le son, en plus du réglage « Angle » : 1 vaut un demi-tour. Un LFO en \
+             scie fait donc un tour complet par période."
+        }
+        (ModuleKind::SurroundPan, "out", false) | (ModuleKind::SurroundOutput, "in", true) => {
+            "Haut-parleur avant gauche (-30°)."
+        }
+        (ModuleKind::SurroundPan, "right", false) | (ModuleKind::SurroundOutput, "right", true) => {
+            "Haut-parleur avant droit (30°)."
+        }
+        (ModuleKind::SurroundPan | ModuleKind::SurroundOutput, "center", _) => {
+            "Haut-parleur central, juste devant."
+        }
+        (ModuleKind::SurroundPan | ModuleKind::SurroundOutput, "lfe", _) => {
+            "Canal des effets graves, pour le caisson de basses. Il n'est pas repris quand le \
+             son est réduit en stéréo."
+        }
+        (ModuleKind::SurroundPan | ModuleKind::SurroundOutput, "surround_left", _) => {
+            "Haut-parleur arrière gauche (-110°)."
+        }
+        (ModuleKind::SurroundPan | ModuleKind::SurroundOutput, "surround_right", _) => {
+            "Haut-parleur arrière droit (110°)."
+        }
         (ModuleKind::Math, "a" | "b", true) => "Signal à combiner, audio ou contrôle.",
         (ModuleKind::Scope, "in", true) => "Signal à afficher, audio ou contrôle.",
         (ModuleKind::Transcriber, "in", true) => {
@@ -804,7 +840,7 @@ pub(crate) fn param_help(kind: ModuleKind, param: &str) -> Option<&'static str> 
         (ModuleKind::Lfo, "depth") => "Amplitude de la modulation produite.",
         (ModuleKind::Chorus | ModuleKind::Phaser, "depth") => "Ampleur du mouvement.",
         (ModuleKind::Vca, "gain") => "Volume, multiplié par l'entrée « Niveau ».",
-        (ModuleKind::Output, "volume") => "Volume général.",
+        (ModuleKind::Output | ModuleKind::SurroundOutput, "volume") => "Volume général.",
         (
             ModuleKind::Noise
             | ModuleKind::Percussion
@@ -816,6 +852,15 @@ pub(crate) fn param_help(kind: ModuleKind, param: &str) -> Option<&'static str> 
         (ModuleKind::Sampler, "loop") => "Relit le fichier en boucle tant que la note est tenue.",
         (ModuleKind::Mixer, _) => "Niveau de l'entrée de même numéro.",
         (ModuleKind::Pan, "pan") => "Position : -1 à gauche, 0 au centre, 1 à droite.",
+        (ModuleKind::SurroundPan, "angle") => {
+            "Direction du son : 0° devant, 90° à droite, -90° à gauche, ±180° derrière."
+        }
+        (ModuleKind::SurroundPan, "spread") => {
+            "De 0, un point précis, à 1, le son partout à la fois. Le volume reste le même."
+        }
+        (ModuleKind::SurroundPan, "lfe") => {
+            "Part des graves (sous 120 Hz) envoyée en plus au caisson de basses."
+        }
         (ModuleKind::Math, "op") => "Opération entre A et B.",
         (ModuleKind::Math, "scale") => "Gain appliqué au résultat.",
         (ModuleKind::Math, "offset") => "Valeur ajoutée au résultat.",

@@ -157,3 +157,13 @@ comme avant. De même, la sortie gauche d'un module stéréo garde l'identifiant
 Faire de chaque câble une paire de canaux aurait doublé le calcul de tout le
 graphe, modulations comprises, pour des signaux identiques des deux côtés
 dans la plupart des patchs.
+
+**Le 5.1 suit la même règle : six câbles mono.** Le panoramique 5.1 a une
+sortie par canal, la sortie 5.1 une entrée par canal, dans l'ordre des
+fichiers WAV. Un son passe entre les deux haut-parleurs voisins de son angle,
+à puissance constante, aux places de la recommandation UIT BS.775.
+
+Le moteur calcule toujours six canaux ; un patch stéréo n'occupe que les deux
+premiers. Pour un hôte ou une carte son stéréo, il les réduit à deux (centre
+et arrières à -3 dB, sans le canal des graves), ce qui laisse un patch stéréo
+intact à l'échantillon près.

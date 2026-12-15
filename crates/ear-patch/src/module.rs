@@ -228,6 +228,8 @@ pub enum ModuleKind {
     Lfo,
     Vca,
     Output,
+    /// Sortie générale à six canaux (5.1).
+    SurroundOutput,
     Noise,
     /// Synthèse additive : une sinusoïde et ses cinq harmoniques suivantes.
     Harmonics,
@@ -250,6 +252,8 @@ pub enum ModuleKind {
     Mixer,
     /// Place un signal entre la gauche et la droite.
     Pan,
+    /// Place un signal autour de l'auditeur, sur les six canaux du 5.1.
+    SurroundPan,
     /// Opérations entre deux signaux, avec gain et décalage.
     Math,
     /// Séquenceur à pas, calé sur le tempo de l'hôte.
@@ -341,6 +345,31 @@ const OUTPUT_INPUTS: &[Port] = &[port("in", "Gauche", Audio), port("right", "Dro
 /// Sorties d'un module stéréo. La première garde l'identifiant `out` : seule,
 /// elle se câble comme une sortie mono.
 const STEREO_OUTPUTS: &[Port] = &[port("out", "Gauche", Audio), port("right", "Droite", Audio)];
+/// Canaux du 5.1, dans l'ordre des fichiers WAV et des cartes son.
+const SURROUND_INPUTS: &[Port] = &[
+    port("in", "Gauche", Audio),
+    port("right", "Droite", Audio),
+    port("center", "Centre", Audio),
+    port("lfe", "Graves (LFE)", Audio),
+    port("surround_left", "Arrière gauche", Audio),
+    port("surround_right", "Arrière droite", Audio),
+];
+/// Les mêmes canaux, dans le même ordre, à la sortie du panoramique 5.1.
+const SURROUND_OUTPUTS: &[Port] = &[
+    port("out", "Gauche", Audio),
+    port("right", "Droite", Audio),
+    port("center", "Centre", Audio),
+    port("lfe", "Graves (LFE)", Audio),
+    port("surround_left", "Arrière gauche", Audio),
+    port("surround_right", "Arrière droite", Audio),
+];
+const SURROUND_PAN_INPUTS: &[Port] =
+    &[port("in", "Entrée", Audio), port("angle", "Angle", Control)];
+const SURROUND_PAN_PARAMS: &[Param] = &[
+    Param::continuous("angle", "Angle", -180.0, 180.0, 0.0, "°", Linear),
+    Param::continuous("spread", "Étendue", 0.0, 1.0, 0.0, "", Linear),
+    Param::continuous("lfe", "Graves", 0.0, 1.0, 0.0, "", Linear),
+];
 const PAN_INPUTS: &[Port] = &[
     port("in", "Entrée", Audio),
     port("pan", "Position", Control),
@@ -701,7 +730,7 @@ impl ModuleKind {
     }
 
     /// Tous les modules, dans l'ordre du menu d'ajout.
-    pub const ALL: [ModuleKind; 32] = [
+    pub const ALL: [ModuleKind; 34] = [
         ModuleKind::Tempo,
         ModuleKind::Keyboard,
         ModuleKind::Sequencer,
@@ -724,6 +753,7 @@ impl ModuleKind {
         ModuleKind::Vca,
         ModuleKind::Mixer,
         ModuleKind::Pan,
+        ModuleKind::SurroundPan,
         ModuleKind::Math,
         ModuleKind::Distortion,
         ModuleKind::Compressor,
@@ -734,10 +764,11 @@ impl ModuleKind {
         ModuleKind::Scope,
         ModuleKind::Recorder,
         ModuleKind::Output,
+        ModuleKind::SurroundOutput,
     ];
 
     /// Tous les types de module, y compris ceux des sous-patchs.
-    pub const EVERY: [ModuleKind; 35] = [
+    pub const EVERY: [ModuleKind; 37] = [
         ModuleKind::Tempo,
         ModuleKind::Keyboard,
         ModuleKind::Sequencer,
@@ -760,6 +791,7 @@ impl ModuleKind {
         ModuleKind::Vca,
         ModuleKind::Mixer,
         ModuleKind::Pan,
+        ModuleKind::SurroundPan,
         ModuleKind::Math,
         ModuleKind::Distortion,
         ModuleKind::Compressor,
@@ -770,6 +802,7 @@ impl ModuleKind {
         ModuleKind::Scope,
         ModuleKind::Recorder,
         ModuleKind::Output,
+        ModuleKind::SurroundOutput,
         ModuleKind::SubPatch,
         ModuleKind::SubInput,
         ModuleKind::SubOutput,
@@ -785,6 +818,7 @@ impl ModuleKind {
             ModuleKind::Lfo => "lfo",
             ModuleKind::Vca => "vca",
             ModuleKind::Output => "output",
+            ModuleKind::SurroundOutput => "surround_output",
             ModuleKind::Noise => "noise",
             ModuleKind::Harmonics => "harmonics",
             ModuleKind::FilteredNoise => "filtered_noise",
@@ -800,6 +834,7 @@ impl ModuleKind {
             ModuleKind::Distortion => "distortion",
             ModuleKind::Mixer => "mixer",
             ModuleKind::Pan => "pan",
+            ModuleKind::SurroundPan => "surround_pan",
             ModuleKind::Math => "math",
             ModuleKind::Sequencer => "sequencer",
             ModuleKind::PianoRoll => "piano_roll",
@@ -841,6 +876,7 @@ impl ModuleKind {
             | ModuleKind::Vca
             | ModuleKind::Mixer
             | ModuleKind::Pan
+            | ModuleKind::SurroundPan
             | ModuleKind::Math
             | ModuleKind::Distortion
             | ModuleKind::Compressor
@@ -848,7 +884,10 @@ impl ModuleKind {
             | ModuleKind::Phaser
             | ModuleKind::Delay
             | ModuleKind::Reverb => ModuleCategory::Processing,
-            ModuleKind::Scope | ModuleKind::Recorder | ModuleKind::Output => ModuleCategory::Output,
+            ModuleKind::Scope
+            | ModuleKind::Recorder
+            | ModuleKind::Output
+            | ModuleKind::SurroundOutput => ModuleCategory::Output,
             ModuleKind::SubPatch | ModuleKind::SubInput | ModuleKind::SubOutput => return None,
         })
     }
@@ -868,6 +907,7 @@ impl ModuleKind {
             ModuleKind::Lfo => "LFO",
             ModuleKind::Vca => "VCA",
             ModuleKind::Output => "Sortie",
+            ModuleKind::SurroundOutput => "Sortie 5.1",
             ModuleKind::Noise => "Bruit",
             ModuleKind::Harmonics => "Harmoniques",
             ModuleKind::FilteredNoise => "Bruit filtré",
@@ -883,6 +923,7 @@ impl ModuleKind {
             ModuleKind::Distortion => "Distorsion",
             ModuleKind::Mixer => "Mixeur",
             ModuleKind::Pan => "Panoramique",
+            ModuleKind::SurroundPan => "Panoramique 5.1",
             ModuleKind::Math => "Maths",
             ModuleKind::Sequencer => "Séquenceur",
             ModuleKind::PianoRoll => "Piano roll",
@@ -930,6 +971,8 @@ impl ModuleKind {
             ModuleKind::Compressor => COMPRESSOR_INPUTS,
             ModuleKind::Mixer => MIXER_INPUTS,
             ModuleKind::Pan => PAN_INPUTS,
+            ModuleKind::SurroundPan => SURROUND_PAN_INPUTS,
+            ModuleKind::SurroundOutput => SURROUND_INPUTS,
             ModuleKind::Math => MATH_INPUTS,
             ModuleKind::Envelope => ENVELOPE_INPUTS,
             ModuleKind::Vca => VCA_INPUTS,
@@ -962,9 +1005,11 @@ impl ModuleKind {
             | ModuleKind::Microphone
             | ModuleKind::Math => AUDIO_OUTPUT,
             ModuleKind::Reverb | ModuleKind::Pan | ModuleKind::Chorus => STEREO_OUTPUTS,
+            ModuleKind::SurroundPan => SURROUND_OUTPUTS,
             ModuleKind::Envelope | ModuleKind::Lfo | ModuleKind::Curve => CONTROL_OUTPUT,
             ModuleKind::Tempo => TEMPO_OUTPUTS,
             ModuleKind::Output
+            | ModuleKind::SurroundOutput
             | ModuleKind::SubOutput
             | ModuleKind::Scope
             | ModuleKind::Recorder
@@ -981,7 +1026,7 @@ impl ModuleKind {
             ModuleKind::Envelope => ENVELOPE_PARAMS,
             ModuleKind::Lfo => LFO_PARAMS,
             ModuleKind::Vca => VCA_PARAMS,
-            ModuleKind::Output => OUTPUT_PARAMS,
+            ModuleKind::Output | ModuleKind::SurroundOutput => OUTPUT_PARAMS,
             ModuleKind::Noise => NOISE_PARAMS,
             ModuleKind::Harmonics => HARMONICS_PARAMS,
             ModuleKind::FilteredNoise => FILTERED_NOISE_PARAMS,
@@ -997,6 +1042,7 @@ impl ModuleKind {
             ModuleKind::Distortion => DISTORTION_PARAMS,
             ModuleKind::Mixer => MIXER_PARAMS,
             ModuleKind::Pan => PAN_PARAMS,
+            ModuleKind::SurroundPan => SURROUND_PAN_PARAMS,
             ModuleKind::Math => MATH_PARAMS,
             ModuleKind::Sequencer => SEQUENCER_PARAMS,
             ModuleKind::PianoRoll => PIANO_ROLL_PARAMS,
@@ -1009,6 +1055,11 @@ impl ModuleKind {
             ModuleKind::Tempo => TEMPO_PARAMS,
             ModuleKind::Curve => CURVE_PARAMS,
         }
+    }
+
+    /// Module qui envoie le son aux haut-parleurs, en stéréo ou en 5.1.
+    pub fn is_output(self) -> bool {
+        matches!(self, ModuleKind::Output | ModuleKind::SurroundOutput)
     }
 
     /// Modules « Entrées » et « Sorties » des anciens groupes, remplacés par

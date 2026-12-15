@@ -468,10 +468,7 @@ fn factory_presets_are_valid_and_laid_out() {
     assert!(presets.len() >= 5);
     for (name, patch) in &presets {
         assert_eq!(patch.validate(), Ok(()), "{name}");
-        assert!(
-            patch.nodes().iter().any(|n| n.kind == ModuleKind::Output),
-            "{name}"
-        );
+        assert!(patch.nodes().iter().any(|n| n.kind.is_output()), "{name}");
         assert_eq!(
             &Patch::from_json(&patch.to_json()).unwrap(),
             patch,

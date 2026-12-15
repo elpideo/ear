@@ -125,6 +125,9 @@ jalons précédents, passer en stéréo et élargir la palette sonore.
 - [x] Moteur à deux canaux : la sortie générale a une entrée gauche et une
   entrée droite (voir « Stéréo » dans [decisions.md](decisions.md))
 - [x] Module « Panoramique », réverbe et chorus stéréo
+- [x] Son 5.1 : modules « Panoramique 5.1 » et « Sortie 5.1 », réduits en
+  stéréo sur une sortie à deux canaux. Jamais essayé sur une vraie
+  installation 5.1 ; l'enregistreur reste stéréo
 
 ### Nouveaux modules
 
