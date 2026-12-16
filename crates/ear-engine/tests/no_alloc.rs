@@ -185,7 +185,7 @@ fn audio_thread_never_allocates() {
         .unwrap();
     handle.set_playback(true, 120.0).unwrap();
     for muted in [false, true, false] {
-        patch.set_muted(vca, "out", muted).unwrap();
+        patch.set_muted(vca, muted).unwrap();
         handle.set_patch(&patch).unwrap();
     }
     handle.set_param(lfo, 1, 5.0).unwrap();

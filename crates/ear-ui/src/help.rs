@@ -1,10 +1,10 @@
 //! Aide intégrée : à quoi sert chaque module, comment le brancher, et, dans
 //! l'aide générale, ce que veulent dire les couleurs des broches.
 
-use ear_patch::{ModuleKind, Port, SignalKind};
+use ear_patch::{ModuleKind, Port, SignalKind, ValueKind};
 use egui::{RichText, Ui};
 
-use crate::viewer::{AUDIO_COLOR, CONTROL_COLOR};
+use crate::viewer::{AUDIO_COLOR, CONTROL_COLOR, draw_shape};
 
 /// Aide d'un module.
 pub(crate) struct ModuleHelp {
@@ -660,8 +660,9 @@ pub(crate) fn port_help(kind: ModuleKind, port: &str, input: bool) -> Option<&'s
             "Valeur du programme. Sur la prise d'un réglage, elle en devient la valeur."
         }
         (ModuleKind::Tempo, "position", false) => {
-            "Temps écoulés depuis le début de la lecture (repart de zéro toutes les 64 \
-             mesures) : branchez-la sur l'entrée « Horloge » d'un séquenceur ou d'un \
+            "Nombre de temps écoulés depuis le début de la lecture, à virgule : 2,5 au \
+             milieu du troisième temps. Il avance en continu, au rythme du tempo, et \
+             repart de zéro après 256 temps (64 mesures). Branchez-la sur l'entrée « Horloge » d'un séquenceur ou d'un \
              piano roll pour le cadencer à ce tempo."
         }
         (
@@ -795,11 +796,10 @@ pub(crate) fn param_help(kind: ModuleKind, param: &str) -> Option<&'static str> 
              de la première rampe."
         }
         (ModuleKind::Curve, "loop") => {
-            "Fin du programme : « Oui » le fait recommencer, « Non » garde sa dernière \
-             valeur."
+            "Fin du programme : cochée, il recommence ; sinon, il garde sa dernière valeur."
         }
         (ModuleKind::Tempo, "loop") => {
-            "Fin du programme : « Oui » le fait recommencer, « Non » garde son dernier tempo."
+            "Fin du programme : cochée, il recommence ; sinon, il garde son dernier tempo."
         }
         (ModuleKind::Keyboard | ModuleKind::MidiInput, "octave") => {
             "Décale toutes les notes d'une à trois octaves."
@@ -815,7 +815,7 @@ pub(crate) fn param_help(kind: ModuleKind, param: &str) -> Option<&'static str> 
             "Course de la molette de hauteur, en demi-tons de chaque côté."
         }
         (ModuleKind::MidiInput, "follow") => {
-            "« Oui » : un instrument choisi sur le clavier l'est aussi dans les modules \
+            "Cochée : un instrument choisi sur le clavier l'est aussi dans les modules \
              « Instrument » branchés directement ici (Annuler pour revenir)."
         }
         (ModuleKind::MidiOutput, "program") => {
@@ -963,14 +963,15 @@ pub(crate) fn param_help(kind: ModuleKind, param: &str) -> Option<&'static str> 
     Some(text)
 }
 
-/// Pastille de la couleur d'un type de signal.
-fn swatch(ui: &mut Ui, kind: SignalKind) {
+/// Pastille d'une prise : sa couleur et sa forme, comme sur un module.
+fn swatch(ui: &mut Ui, kind: SignalKind, value: ValueKind) {
     let color = match kind {
         SignalKind::Audio => AUDIO_COLOR,
         SignalKind::Control => CONTROL_COLOR,
     };
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
-    ui.painter().circle_filled(rect.center(), 5.0, color);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
+    let rect = egui::Rect::from_center_size(rect.center(), egui::vec2(10.0, 10.0));
+    draw_shape(ui.painter(), rect, value, color, egui::Stroke::NONE);
 }
 
 /// Liste des ports d'un module, avec leur couleur et leur rôle.
@@ -982,30 +983,53 @@ fn ports(ui: &mut Ui, kind: ModuleKind, title: &str, ports: &[Port], input: bool
     ui.label(RichText::new(title).strong());
     for port in ports {
         ui.horizontal_wrapped(|ui| {
-            swatch(ui, port.kind);
+            swatch(ui, port.kind, port.value);
             ui.label(RichText::new(port.label).strong());
             ui.label(port_help(kind, port.id, input).unwrap_or(""));
         });
     }
 }
 
-/// Explication des couleurs des broches et des câbles.
+/// Explication des couleurs et des formes des prises, et des câbles.
 pub(crate) fn color_legend(ui: &mut Ui) {
-    ui.label(RichText::new("Couleur des broches").strong());
+    ui.label(RichText::new("Couleur et forme des prises").strong());
     ui.horizontal_wrapped(|ui| {
-        swatch(ui, SignalKind::Audio);
+        swatch(ui, SignalKind::Audio, ValueKind::Continuous);
         ui.label(
             "Orange : audio. Le son lui-même, qui vibre des centaines ou des milliers de \
              fois par seconde.",
         );
     });
     ui.horizontal_wrapped(|ui| {
-        swatch(ui, SignalKind::Control);
+        swatch(ui, SignalKind::Control, ValueKind::Continuous);
         ui.label(
             "Bleu : contrôle. Un signal qui commande un réglage : hauteur de note, gate, \
              enveloppe, LFO.",
         );
     });
+    ui.label(
+        "La forme d'une prise bleue dit ce qu'elle donne ou attend. Elle n'interdit aucun \
+         câblage.",
+    );
+    for value in ValueKind::ALL {
+        ui.horizontal_wrapped(|ui| {
+            swatch(ui, SignalKind::Control, value);
+            ui.label(match value {
+                ValueKind::Continuous => {
+                    "Rond : une valeur continue (hauteur, enveloppe, coupure d'un filtre)."
+                }
+                ValueKind::Discrete => {
+                    "Hexagone : une valeur entière ou un choix dans une liste (durée d'un pas, \
+                     forme d'onde)."
+                }
+                ValueKind::Binary => "Carré : oui ou non (case à cocher, gate).",
+                ValueKind::Pulse => {
+                    "Triangle : une impulsion, dont seul l'instant compte (temps, mesure, \
+                     déclencheur)."
+                }
+            });
+        });
+    }
     ui.label(
         "Une sortie orange peut aller vers une entrée orange ou bleue (le son peut moduler \
          un réglage, comme en FM). Une sortie bleue ne va que vers une entrée bleue : un \
@@ -1179,10 +1203,10 @@ pub(crate) fn show_general_help(ui: &mut Ui) {
         "Glisser d'une sortie (à droite d'un module) vers une entrée (à gauche) : câbler.",
         "Câble lâché dans le vide : un menu propose d'ajouter un module déjà branché ; \
          clic ailleurs ou clic droit pour annuler.",
-        "Sous chaque réglage, une prise : un câble qui y arrive le module (un signal de 1 \
-         parcourt toute la plage du réglage). Le potentiomètre suit alors la valeur reçue, \
-         en rouge si elle sort de ses limites ; le point sur son arc marque la valeur réglée \
-         à la main.",
+        "Sous chaque réglage, une prise sur le bord bas du module : un câble qui y arrive le \
+         module (un signal de 1 parcourt toute la plage du réglage). Le potentiomètre suit \
+         alors la valeur reçue, en rouge si elle sort de ses limites ; le point sur son arc \
+         marque la valeur réglée à la main.",
         "Ctrl + glisser sur le fond : tirer un trait rouge qui coupe tous les câbles qu'il \
          traverse. Un câble caché derrière un module n'est pas coupé. « Annuler » les rend \
          tous d'un coup.",
@@ -1190,9 +1214,14 @@ pub(crate) fn show_general_help(ui: &mut Ui) {
         "Clic droit sur une broche : son menu. « Débrancher » supprime tous ses câbles ; \
          dans un groupe, « Connecteur groupe » la montre sur le groupe (elle porte alors \
          un T), ou cesse de la montrer.",
-        "Clic sur le haut-parleur d'une sortie audio : couper son son, ou le rétablir. Un \
-         module coupé, ou dont aucune sortie n'est branchée, n'est plus calculé, ni tout ce \
-         qui ne servait qu'à lui.",
+        "Clic sur le haut-parleur, à droite de la barre d'un module : le couper, ou le \
+         rétablir. Coupé, il est grisé, et tout se passe comme si rien n'était branché à ses \
+         sorties. Un module coupé, ou dont aucune sortie n'est branchée, n'est plus calculé, \
+         ni tout ce qui ne servait qu'à lui.",
+        "Clic sur les deux points reliés, à gauche du haut-parleur : contourner un module qui \
+         traite le son (bypass), ou le remettre dans le circuit. Contourné, il est grisé et \
+         n'est plus calculé : une ligne orange montre que sa sortie donne le son qu'il \
+         reçoit, tel quel.",
         "⌘ + glisser depuis une broche : déplacer ses câbles vers une autre broche ; lâchés \
          sur le fond, ils sont supprimés.",
         "Glisser un potentiomètre : le régler. Maj : réglage fin. Double-clic : valeur par \

@@ -108,7 +108,7 @@ struct GraphNode {
     /// mix final : deux en stéréo, six en 5.1.
     buffer_count: usize,
     /// Le nœud mène à une sortie, un enregistreur, un oscilloscope ou règle
-    /// le tempo, sans passer par une sortie coupée. Sinon, il n'est pas
+    /// le tempo, sans passer par un module coupé. Sinon, il n'est pas
     /// calculé.
     alive: bool,
     /// Le nœud fait partie d'une chaîne jouée par les notes : ses voix
@@ -119,8 +119,6 @@ struct GraphNode {
     exit: bool,
     /// Pour une source de notes : rang de sa sortie « Gate ».
     gate: Option<usize>,
-    /// Sorties coupées : leur tampon reste muet.
-    muted: [bool; MAX_OUTPUTS],
     /// Micro : sa première entrée reçoit le son de l'entrée audio.
     listens: bool,
 }
@@ -228,25 +226,21 @@ fn roles(flat: &[FlatNode<'_>], tempo: Option<FlatId>) -> Vec<(bool, bool, bool)
             && !note_source(kind(i))
             && feeds(i).any(|s| note_source(kind(s)) || chain[s]);
     }
-    // Une sortie coupée ne demande rien à son module.
-    let heard = |&&(source, output): &&(usize, usize)| {
-        let node = flat[source].node;
-        let port = node.kind.outputs().get(output);
-        port.is_some_and(|port| !node.is_muted(port.id))
-    };
     let mut alive = vec![false; count];
     // Une horloge dont un câble part compte toujours : coupée un moment, elle
     // reprendrait en retard.
-    let mut clock = vec![false; count];
+    let mut clock: Vec<bool> = (0..count)
+        .map(|i| flat[i].off && kind(i) == ModuleKind::Tempo)
+        .collect();
     for i in 0..count {
         for source in feeds(i) {
             clock[source] |= kind(source) == ModuleKind::Tempo;
         }
     }
     for i in (0..count).rev() {
-        alive[i] |= sink(kind(i)) || clock[i] || tempo == Some(flat[i].id);
+        alive[i] |= (sink(kind(i)) && !flat[i].off) || clock[i] || tempo == Some(flat[i].id);
         if alive[i] {
-            for &(source, _) in flat[i].sources.iter().flatten().filter(heard) {
+            for &(source, _) in flat[i].sources.iter().flatten() {
                 alive[source] = true;
             }
         }
@@ -518,12 +512,6 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
             gate: note_source(node.kind)
                 .then(|| node.kind.output_index("gate"))
                 .flatten(),
-            muted: std::array::from_fn(|output| {
-                node.kind
-                    .outputs()
-                    .get(output)
-                    .is_some_and(|port| node.is_muted(port.id))
-            }),
             listens: node.kind == ModuleKind::Microphone,
         });
         buffer_total += buffer_count * node_voices;
@@ -875,9 +863,6 @@ impl CompiledGraph {
                 };
                 let outputs = &mut rest[first..first + node.buffer_count];
                 node.processors[voice].process(&ctx, &inputs, connected, outputs, len);
-                for (buffer, _) in outputs.iter_mut().zip(node.muted).filter(|(_, m)| *m) {
-                    buffer[..len].fill(0.0);
-                }
                 if let Some(gate) = node.gate
                     && outputs[gate][..len].iter().any(|&x| x != 0.0)
                 {

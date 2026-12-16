@@ -3,7 +3,7 @@
 
 use ear_patch::{
     Cable, MACRO_COUNT, MacroTarget, ModuleCategory, ModuleKind, NodeId, PIANO_ROLL_BARS, Param,
-    Patch, PortInfo, PortRef, SEQUENCER_FIRST_STEP_PARAM, SEQUENCER_STEPS, SignalKind,
+    Patch, PortInfo, PortRef, SEQUENCER_FIRST_STEP_PARAM, SEQUENCER_STEPS, SignalKind, ValueKind,
     read_program,
 };
 use egui::{Align, Color32, Layout, Painter, Pos2, Rect, Style, Ui, Vec2, pos2, vec2};
@@ -23,8 +23,6 @@ use crate::{
 
 /// Largeur de la colonne d'un réglage, avant mise à l'échelle.
 const COLUMN_WIDTH: f32 = 62.0;
-/// Nombre de réglages par rangée dans un module.
-const COLUMNS_PER_ROW: usize = 4;
 /// Largeur du champ de fichier de l'échantillonneur, avant mise à l'échelle.
 const SAMPLE_FIELD_WIDTH: f32 = 200.0;
 /// Largeur de la colonne d'un pas de séquenceur, avant mise à l'échelle.
@@ -32,13 +30,14 @@ const STEP_WIDTH: f32 = 40.0;
 
 /// Écart entre une broche et le nom de son port, avant mise à l'échelle.
 const PIN_GAP: f32 = 6.0;
-/// Hauteur de la place d'une prise de réglage, avant mise à l'échelle.
-const JACK_SPOT: f32 = 18.0;
+/// Écart entre le milieu de la colonne d'un pas de séquenceur et chacune de
+/// ses deux prises, avant mise à l'échelle.
+const STEP_JACK_OFFSET: f32 = 9.5;
 /// Largeur de la place d'une entrée de contrôle d'un groupe, avant mise à
 /// l'échelle, et nombre de ces entrées par rangée.
 const GROUP_JACK_WIDTH: f32 = 30.0;
-/// Hauteur gardée dans le corps sous les prises du bord bas d'un groupe :
-/// la moitié haute de la broche y déborde.
+/// Hauteur gardée en bas du corps pour les prises posées sur le bord : la
+/// moitié haute de leur broche y déborde.
 const BORDER_SPOT: f32 = 8.0;
 
 pub(crate) const AUDIO_COLOR: Color32 = Color32::from_rgb(0xE8, 0x9A, 0x3C);
@@ -120,25 +119,29 @@ impl Place {
 /// Place des prises de réglage, mesurée à chaque image.
 ///
 /// egui-snarl range les entrées en colonne à gauche. Une prise de réglage
-/// est une entrée comme les autres, mais sa broche est dessinée dans le
-/// corps du module, sous son réglage : le corps note où, et la broche s'y
-/// met. Le corps est dessiné après les broches : la place vient de l'image
+/// est une entrée comme les autres, mais sa broche est à cheval sur le bord
+/// bas du module, sous son réglage : le corps note où, et la broche s'y met.
+/// On voit ainsi le câble y arriver, sans qu'il passe sous le module. Le
+/// corps est dessiné après les broches : la place vient de l'image
 /// précédente, mesurée depuis un coin qui suit le module dans l'image en
 /// cours.
 #[derive(Default)]
 pub(crate) struct Jacks {
     /// Coin du bloc des entrées de chaque module, dans l'image en cours.
     anchors: HashMap<NodeId, Pos2>,
-    /// Centre de chaque prise (module, rang du paramètre ; pour un groupe,
-    /// rang de l'entrée), par rapport à ce coin, avant mise à l'échelle.
-    spots: HashMap<(NodeId, usize), Vec2>,
+    /// Abscisse du centre de chaque prise (module, rang du paramètre ; pour
+    /// un groupe, rang de l'entrée), par rapport à ce coin, avant mise à
+    /// l'échelle.
+    spots: HashMap<(NodeId, usize), f32>,
     /// Bas du cadre de chaque module, par rapport à ce coin, avant mise à
-    /// l'échelle, mesuré à l'image précédente : les prises de contrôle d'un
-    /// groupe sont à cheval sur ce bord.
+    /// l'échelle, mesuré à l'image précédente : c'est l'ordonnée des prises.
     bottoms: HashMap<NodeId, f32>,
-    /// Place de chaque bouton son (module, rang de la sortie), notée au
-    /// dessin de l'image précédente.
-    speakers: HashMap<(NodeId, usize), Place>,
+    /// Place du haut-parleur de chaque module, notée au dernier dessin.
+    #[cfg(test)]
+    speakers: HashMap<NodeId, Rect>,
+    /// De même pour son bouton de contournement, s'il en a un.
+    #[cfg(test)]
+    bypasses: HashMap<NodeId, Rect>,
     /// Place des broches qui ont une bulle d'aide (module, entrée ou non,
     /// rang), notée au dessin de l'image précédente.
     tips: HashMap<(NodeId, bool, usize), Place>,
@@ -149,19 +152,30 @@ impl Jacks {
     /// des entrées, s'il a été mesuré.
     #[cfg(test)]
     pub fn spot(&self, node: NodeId, param: usize) -> Option<Vec2> {
-        self.spots.get(&(node, param)).copied()
+        self.center(node, param)
     }
 
-    /// Bas du cadre du module, par rapport au coin du bloc des entrées.
+    /// Coin du bloc des entrées du module.
     #[cfg(test)]
-    pub fn bottom(&self, node: NodeId) -> Option<f32> {
-        self.bottoms.get(&node).copied()
+    pub fn anchor(&self, node: NodeId) -> Option<Pos2> {
+        self.anchors.get(&node).copied()
     }
 
-    /// Place du bouton son de la sortie `output`, notée au dernier dessin.
+    fn center(&self, node: NodeId, rank: usize) -> Option<Vec2> {
+        let x = self.spots.get(&(node, rank))?;
+        Some(vec2(*x, *self.bottoms.get(&node)?))
+    }
+
+    /// Place du bouton de contournement du module.
     #[cfg(test)]
-    pub fn speaker(&self, node: NodeId, output: usize) -> Option<Rect> {
-        self.speakers.get(&(node, output)).map(|place| place.get())
+    pub fn bypass(&self, node: NodeId) -> Option<Rect> {
+        self.bypasses.get(&node).copied()
+    }
+
+    /// Place du haut-parleur du module, dans sa barre de titre.
+    #[cfg(test)]
+    pub fn speaker(&self, node: NodeId) -> Option<Rect> {
+        self.speakers.get(&node).copied()
     }
 }
 
@@ -173,9 +187,8 @@ pub(crate) struct Jack {
     /// Prise invisible et insaisissable : le module est replié, ou sa place
     /// n'est pas encore connue.
     hidden: bool,
-    /// Sortie audio : un bouton son, coupé ou non, à la place du cercle. Le
-    /// dessin note où il se trouve.
-    speaker: Option<(bool, Place)>,
+    /// Ce qui passe par la prise : sa forme le dit.
+    value: ValueKind,
     /// La sortie a saturé il y a peu : elle est rouge.
     clipping: bool,
     /// Prise montrée sur le groupe, vue de l'intérieur : un T pointe dans
@@ -192,12 +205,12 @@ pub(crate) struct Jack {
 }
 
 impl Jack {
-    fn port(info: PinInfo) -> Self {
+    fn port(info: PinInfo, value: ValueKind) -> Self {
         Self {
             info,
             center: None,
             hidden: false,
-            speaker: None,
+            value,
             clipping: false,
             tee: None,
             direction: None,
@@ -229,46 +242,95 @@ fn draw_tee(painter: &Painter, rect: Rect, toward: Vec2, color: Color32, scale: 
 
 /// Couleur d'une sortie qui vient de saturer.
 pub(crate) const CLIP_COLOR: Color32 = Color32::from_rgb(0xE5, 0x3E, 0x3E);
-/// Couleur d'une sortie coupée.
-const MUTED_COLOR: Color32 = Color32::from_gray(0x90);
 
-/// Dessine un haut-parleur dans `rect` : des ondes quand le son passe, une
-/// croix quand il est coupé, et tout en gris. `color` est celle du son, ou
-/// le rouge d'une saturation, qui l'emporte sur le gris.
-fn draw_speaker(painter: &Painter, rect: Rect, muted: bool, clipping: bool, color: Color32) {
+/// Dessine une broche dans `rect`. Sa forme dit ce qui y passe : rond pour
+/// une valeur continue, hexagone pour une valeur entière ou un choix, carré
+/// pour oui ou non, triangle pour une impulsion.
+pub(crate) fn draw_shape(
+    painter: &Painter,
+    rect: Rect,
+    value: ValueKind,
+    fill: Color32,
+    stroke: egui::Stroke,
+) {
     let center = rect.center();
     let r = rect.width().min(rect.height()) * 0.5;
-    let background = Color32::from_gray(0x24);
-    let ink = match (clipping, muted) {
-        (true, _) => CLIP_COLOR,
-        (false, true) => MUTED_COLOR,
-        (false, false) => color,
+    // Polygone régulier, une pointe vers la droite. Les rayons donnent à
+    // toutes les formes à peu près la même surface.
+    let polygon = |sides: usize, radius: f32, turn: f32| {
+        let points = (0..sides).map(|i| {
+            let angle = std::f32::consts::TAU * (i as f32 / sides as f32 + turn);
+            center + radius * vec2(angle.cos(), angle.sin())
+        });
+        egui::Shape::convex_polygon(points.collect(), fill, stroke)
     };
-    painter.circle(center, r, background, egui::Stroke::new(1.5, ink));
+    painter.add(match value {
+        ValueKind::Continuous => {
+            painter.circle(center, r, fill, stroke);
+            return;
+        }
+        ValueKind::Discrete => polygon(6, r * 1.15, 0.0),
+        ValueKind::Binary => polygon(4, r * 1.25, 0.125),
+        ValueKind::Pulse => polygon(3, r * 1.35, 0.0),
+    });
+}
+
+/// Dessine deux prises reliées par un trait : le son passe tout droit, sans
+/// être traité.
+fn draw_bypass(painter: &Painter, rect: Rect, ink: Color32) {
+    let center = rect.center();
+    let r = rect.height() * 0.5;
+    let (dot, reach) = (r * 0.28, r * 0.75);
+    let line = egui::Stroke::new((r * 0.16).max(1.0), ink);
+    for side in [-1.0, 1.0] {
+        painter.circle_stroke(center + vec2(side * reach, 0.0), dot, line);
+    }
+    let end = vec2(reach - dot, 0.0);
+    painter.line_segment([center - end, center + end], line);
+}
+
+/// Bouton de la barre d'un module, posé à `place` : indique s'il vient
+/// d'être cliqué. Son dessin se fait par-dessus.
+fn bar_button(ui: &Ui, key: (&str, u64), place: Rect, hint: &str) -> bool {
+    let response = ui
+        .interact(place, ui.id().with(key), egui::Sense::click())
+        .on_hover_text(hint);
+    let visuals = ui.style().interact(&response);
+    ui.painter()
+        .rect_filled(place, visuals.corner_radius, visuals.weak_bg_fill);
+    response.clicked()
+}
+
+/// Opacité du contenu d'un module coupé ou contourné.
+const OFF_OPACITY: f32 = 0.35;
+
+/// Dessine un haut-parleur dans `rect` : une onde quand le module est
+/// calculé, une barre en travers quand il est coupé.
+fn draw_speaker(painter: &Painter, rect: Rect, muted: bool, ink: Color32) {
+    let center = rect.center();
+    let r = rect.width().min(rect.height()) * 0.5;
     let at = |x: f32, y: f32| pos2(center.x + x * r, center.y + y * r);
     // Le corps et le pavillon.
     painter.add(egui::Shape::convex_polygon(
         vec![
-            at(-0.55, -0.2),
-            at(-0.3, -0.2),
-            at(0.0, -0.5),
-            at(0.0, 0.5),
-            at(-0.3, 0.2),
-            at(-0.55, 0.2),
+            at(-0.65, -0.25),
+            at(-0.35, -0.25),
+            at(0.05, -0.6),
+            at(0.05, 0.6),
+            at(-0.35, 0.25),
+            at(-0.65, 0.25),
         ],
         ink,
         egui::Stroke::NONE,
     ));
-    let line = egui::Stroke::new((r * 0.14).max(1.0), ink);
+    let line = egui::Stroke::new((r * 0.16).max(1.0), ink);
     if muted {
-        painter.line_segment([at(0.15, -0.25), at(0.6, 0.25)], line);
-        painter.line_segment([at(0.15, 0.25), at(0.6, -0.25)], line);
+        painter.line_segment([at(-0.75, -0.75), at(0.75, 0.75)], line);
     } else {
-        // Une onde : un petit arc.
         let arc: Vec<Pos2> = (0..=8)
             .map(|i| {
                 let angle = -0.9 + 1.8 * i as f32 / 8.0;
-                at(0.15 + 0.4 * angle.cos(), 0.55 * angle.sin())
+                at(0.2 + 0.45 * angle.cos(), 0.6 * angle.sin())
             })
             .collect();
         painter.add(egui::Shape::line(arc, line));
@@ -277,12 +339,7 @@ fn draw_speaker(painter: &Painter, rect: Rect, muted: bool, clipping: bool, colo
 
 impl SnarlPin for Jack {
     fn pin_rect(&self, x: f32, y0: f32, y1: f32, size: f32) -> Rect {
-        let size = match (self.hidden, &self.speaker) {
-            (true, _) => 0.0,
-            // Un bouton un peu plus grand qu'une broche, pour bien le viser.
-            (false, Some(_)) => size * 1.3,
-            (false, None) => size,
-        };
+        let size = if self.hidden { 0.0 } else { size };
         let center = self.center.unwrap_or(pos2(x, (y0 + y1) * 0.5));
         Rect::from_center_size(center, vec2(size, size))
     }
@@ -310,20 +367,15 @@ impl SnarlPin for Jack {
                 egui::Stroke::new(2.0 * scale, warning),
             );
         }
-        if let Some((muted, place)) = &self.speaker {
-            // La couleur du câble, sans dessiner le cercle.
-            let hidden = painter.with_clip_rect(Rect::NOTHING);
-            let wire = self.info.draw(scale, snarl_style, style, rect, &hidden);
-            draw_speaker(painter, rect, *muted, self.clipping, AUDIO_COLOR);
-            place.set(rect);
-            return wire;
+        // Le cercle d'egui-snarl n'est pas dessiné : il ne sert qu'à donner
+        // l'allure du câble.
+        let unseen = painter.with_clip_rect(Rect::NOTHING);
+        let stroke = self.info.get_stroke(snarl_style, style, scale);
+        let mut wire = self.info.draw(scale, snarl_style, style, rect, &unseen);
+        if !self.hidden {
+            let fill = if self.clipping { CLIP_COLOR } else { color };
+            draw_shape(painter, rect, self.value, fill, stroke);
         }
-        let painter = if self.hidden {
-            painter.with_clip_rect(Rect::NOTHING)
-        } else {
-            painter.clone()
-        };
-        let mut wire = self.info.draw(scale, snarl_style, style, rect, &painter);
         wire.direction = self.direction;
         wire
     }
@@ -601,11 +653,10 @@ impl Viewer<'_> {
         tip: Option<String>,
         ui: &Ui,
     ) -> Option<Place> {
-        let tip = tip?;
         let place = self.jacks.tips.entry(key).or_default().clone();
         let rect = place.get();
         let hovered = ui.input(|i| i.pointer.hover_pos().is_some_and(|p| rect.contains(p)));
-        if hovered {
+        if let Some(tip) = tip.filter(|_| hovered) {
             let id = egui::Id::new(("ear-pin-tip", key.0.0, key.1, key.2));
             egui::show_tooltip_at_pointer(ui.ctx(), ui.layer_id(), id, |ui| {
                 ui.label(tip);
@@ -634,7 +685,8 @@ impl Viewer<'_> {
                 "{} : connecteur « {connector} » du groupe.\nClic droit : le retirer.",
                 port.label
             )),
-            (false, None) => None,
+            (false, None) => (port.kind == SignalKind::Control)
+                .then(|| format!("{} : {}", port.label, port.value.label())),
         };
         (tip, exposed.is_some())
     }
@@ -686,80 +738,171 @@ impl Viewer<'_> {
         jack.place = self.pin_tip((id, input, index), tip, ui);
     }
 
-    /// Réserve, à la suite de `ui`, la place de la prise du réglage `param`
-    /// et la retient pour la broche.
-    fn jack_spot(&mut self, id: NodeId, param: Option<usize>, width: f32, ui: &mut Ui, scale: f32) {
-        let size = vec2(width, JACK_SPOT * scale);
-        let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-        let (Some(param), Some(anchor)) = (param, self.jacks.anchors.get(&id)) else {
+    /// Retient que la prise `rank` (réglage, ou entrée d'un groupe) se pose
+    /// sur le bord bas du module, à l'abscisse `x` de l'écran.
+    fn border_jack(&mut self, id: NodeId, rank: usize, x: f32, scale: f32) {
+        if let Some(anchor) = self.jacks.anchors.get(&id) {
+            self.jacks.spots.insert((id, rank), (x - anchor.x) / scale);
+        }
+    }
+
+    /// Boutons à droite de la barre d'un module : le contourner, s'il a une
+    /// entrée et une sortie audio, et le couper.
+    fn show_switches(&mut self, id: NodeId, ui: &mut Ui) {
+        let Some(node) = self.patch.node(id) else {
             return;
         };
-        self.jacks
-            .spots
-            .insert((id, param), (rect.center() - *anchor) / scale);
-        // Une bague autour de la broche : la prise se voit même sans câble.
-        let ring = egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.fg_stroke.color);
-        ui.painter().circle_stroke(rect.center(), 8.5 * scale, ring);
-    }
+        let (muted, bypassed) = (node.muted, node.bypassed);
+        let bypass = bypassed || !node.bypass_routes().is_empty();
+        // La place est prise à la suite des boutons, pour que la barre ne
+        // soit jamais trop étroite, mais le dessin va au bord droit.
+        let height = ui.min_rect().height();
+        let size = vec2(height * 1.5, height);
+        let step = size.x + ui.spacing().item_spacing.x;
+        let width = if bypass { size.x + step } else { size.x };
+        let (kept, _) = ui.allocate_exact_size(vec2(width, height), egui::Sense::hover());
+        let right = ui.max_rect().right().max(kept.right());
+        let place = Rect::from_min_size(pos2(right - size.x, kept.top()), size);
+        let ink = ui.visuals().text_color();
 
-    /// Réserve, à la suite de `ui`, la place en largeur d'une prise posée
-    /// sur le bord bas du module, et la retient pour la broche.
-    fn border_spot(&mut self, id: NodeId, input: usize, width: f32, ui: &mut Ui, scale: f32) {
-        let size = vec2(width, BORDER_SPOT * scale);
-        let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-        if let Some(anchor) = self.jacks.anchors.get(&id) {
-            self.jacks
-                .spots
-                .insert((id, input), (rect.center() - *anchor) / scale);
+        let hint = if muted {
+            "Module coupé, et plus calculé : clic pour le rétablir"
+        } else {
+            "Couper ce module : comme si rien n'était branché à ses sorties"
+        };
+        if bar_button(ui, ("ear-mute", id.0), place, hint) {
+            self.toggle_mute(id);
         }
-    }
+        draw_speaker(ui.painter(), place, muted, ink);
+        #[cfg(test)]
+        self.jacks.speakers.insert(id, place);
+        if !bypass {
+            return;
+        }
 
-    /// Bouton son d'une sortie audio, dessiné à `place` à l'image
-    /// précédente : un clic coupe ou rétablit le son. Renvoie l'état
-    /// affiché.
-    fn speaker_button(
-        &mut self,
-        id: NodeId,
-        port: &str,
-        title: Option<&str>,
-        place: Rect,
-        ui: &Ui,
-    ) -> bool {
-        let (clicked, hovered) = ui.input(|i| {
-            let over = |pos: Option<Pos2>| pos.is_some_and(|p| place.contains(p));
+        let place = place.translate(vec2(-step, 0.0));
+        let (hint, ink) = if bypassed {
             (
-                i.pointer.primary_clicked() && over(i.pointer.interact_pos()),
-                over(i.pointer.hover_pos()),
+                "Module contourné, et plus calculé : clic pour le remettre dans le circuit",
+                AUDIO_COLOR,
             )
-        });
-        if clicked {
-            self.toggle_mute(id, port);
+        } else {
+            (
+                "Contourner ce module (bypass) : sa sortie donne le son qu'il reçoit",
+                ink.gamma_multiply(0.45),
+            )
+        };
+        if bar_button(ui, ("ear-bypass", id.0), place, hint) {
+            self.toggle_bypass(id);
         }
-        let muted = self.patch.node(id).is_some_and(|n| n.is_muted(port));
-        if hovered {
-            let hint = if muted {
-                "Son coupé : clic pour le rétablir. Glisser : câbler."
-            } else {
-                "Clic : couper le son de cette sortie. Glisser : câbler."
-            };
-            let hint = match title {
-                Some(title) => format!("{title}\n{hint}"),
-                None => hint.to_owned(),
-            };
-            let tip = egui::Id::new(("ear-mute", id.0, port));
-            egui::show_tooltip_at_pointer(ui.ctx(), ui.layer_id(), tip, |ui| {
-                ui.label(hint);
-            });
-        }
-        muted
+        draw_bypass(ui.painter(), place, ink);
+        #[cfg(test)]
+        self.jacks.bypasses.insert(id, place);
     }
 
-    /// Coupe le son de la sortie `port` du module `id`, ou le rétablit.
-    pub fn toggle_mute(&mut self, id: NodeId, port: &str) {
-        let muted = self.patch.node(id).is_some_and(|n| n.is_muted(port));
-        if self.patch.set_muted(id, port, !muted).is_ok() {
+    /// Coupe le module `id`, ou le rétablit.
+    pub fn toggle_mute(&mut self, id: NodeId) {
+        let muted = self.patch.node(id).is_some_and(|node| node.muted);
+        if self.patch.set_muted(id, !muted).is_ok() {
             self.changes.push(Change::Structure);
         }
+    }
+
+    /// Contourne le module `id`, ou le remet dans le circuit.
+    pub fn toggle_bypass(&mut self, id: NodeId) {
+        let bypassed = self.patch.node(id).is_some_and(|node| node.bypassed);
+        if self.patch.set_bypassed(id, !bypassed).is_ok() {
+            self.changes.push(Change::Structure);
+        }
+    }
+
+    /// Le module n'est pas calculé : il est coupé ou contourné.
+    fn is_off(&self, id: NodeId) -> bool {
+        self.patch.node(id).is_some_and(ear_patch::Node::is_off)
+    }
+
+    /// Chemins du son dans un module contourné ; aucun s'il est coupé.
+    fn open_routes(&self, id: NodeId) -> Vec<(usize, usize)> {
+        match self.patch.node(id) {
+            Some(node) if node.bypassed && !node.muted => node.bypass_routes(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Indique si un des chemins du module contourné vérifie `port`.
+    fn passes(&self, id: NodeId, port: impl Fn((usize, usize)) -> bool) -> bool {
+        self.open_routes(id).into_iter().any(port)
+    }
+
+    /// Trace, par-dessus un module contourné, le chemin direct du son, depuis
+    /// ses entrées câblées, ou depuis toutes si aucune ne l'est.
+    fn draw_bypass_routes(&self, id: NodeId, painter: &Painter, scale: f32) {
+        let mut routes = self.open_routes(id);
+        let plugged = |&(input, _): &(usize, usize)| {
+            let port = self.patch.node(id).and_then(|node| node.input(input));
+            port.is_some_and(|port| {
+                let to = PortRef::new(id, &port.id);
+                self.patch.connector_of(&to, true).is_some()
+                    || self.patch.cables().iter().any(|cable| cable.to == to)
+            })
+        };
+        if routes.iter().any(plugged) {
+            routes.retain(plugged);
+        }
+        for (input, output) in routes {
+            let place = |key| self.jacks.tips.get(&key).map(Place::get);
+            if let (Some(from), Some(to)) = (place((id, true, input)), place((id, false, output))) {
+                let color = wire_color(AUDIO_COLOR, self.level(id, output).unwrap_or(1.0));
+                painter.line_segment(
+                    [from.right_center(), to.left_center()],
+                    egui::Stroke::new(3.0 * scale, color),
+                );
+            }
+        }
+    }
+
+    /// Grise le contenu d'un module coupé ou contourné.
+    fn dim(&self, id: NodeId, ui: &mut Ui) {
+        if self.is_off(id) {
+            ui.multiply_opacity(OFF_OPACITY);
+        }
+    }
+
+    /// Niveau du signal d'une sortie : nul si son module est coupé, celui de
+    /// ce qu'il reçoit s'il est contourné.
+    fn level(&self, id: NodeId, output: usize) -> Option<f32> {
+        let node = self.patch.node(id)?;
+        if !node.is_off() {
+            return self.levels.get(&(id, output)).copied();
+        }
+        let received = self
+            .open_routes(id)
+            .into_iter()
+            .filter(|&(_, o)| o == output)
+            .filter_map(|(input, _)| node.input(input))
+            .flat_map(|port| {
+                let to = PortRef::new(id, &port.id);
+                self.patch.cables().iter().filter(move |c| c.to == to)
+            })
+            .filter_map(|cable| {
+                let from = self.patch.node(cable.from.node)?;
+                self.level(from.id, from.output_index(&cable.from.port)?)
+            });
+        Some(received.fold(0.0, f32::max))
+    }
+
+    /// Cadre d'un module coupé ou contourné : plus proche du fond, sans
+    /// ombre.
+    fn off_frame(&self, frame: egui::Frame, id: NodeId) -> egui::Frame {
+        if !self.is_off(id) {
+            return frame;
+        }
+        let dim = |color: Color32| color.lerp_to_gamma(crate::theme::BACKGROUND, 0.6);
+        let stroke = egui::Stroke::new(frame.stroke.width, dim(frame.stroke.color));
+        frame
+            .fill(dim(frame.fill))
+            .stroke(stroke)
+            .shadow(egui::Shadow::NONE)
     }
 
     /// Retire du patch les câbles que la vue n'affiche plus. egui-snarl en
@@ -1035,7 +1178,9 @@ impl Viewer<'_> {
         if !controls.is_empty() {
             ui.horizontal_top(|ui| {
                 for &input in &controls {
-                    self.border_spot(id, input, GROUP_JACK_WIDTH * scale, ui, scale);
+                    let size = vec2(GROUP_JACK_WIDTH, BORDER_SPOT) * scale;
+                    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                    self.border_jack(id, input, rect.center().x, scale);
                 }
             });
         }
@@ -1123,6 +1268,9 @@ impl Viewer<'_> {
                 }
                 let seconds = status.seconds as u64;
                 ui.label(format!("{:02}:{:02}", seconds / 60, seconds % 60));
+            } else if node.muted {
+                ui.weak("Module coupé : rien à enregistrer.");
+                return;
             } else if ui
                 .button("● Enregistrer")
                 .on_hover_text("Capte en direct ce qui arrive au module.")
@@ -1453,11 +1601,12 @@ impl Viewer<'_> {
         }
     }
 
-    /// Dessine les réglages d'un module, par rangées.
+    /// Dessine les réglages d'un module, sur une seule rangée : chacun a
+    /// ainsi sa prise juste en dessous, sur le bord du module.
     ///
-    /// Chaque réglage occupe une colonne de même largeur, faite de trois
-    /// lignes de hauteur fixe (nom, contrôle, valeur) : les colonnes restent
-    /// alignées, qu'elles portent un potentiomètre ou une liste de choix.
+    /// Chaque réglage occupe une colonne de même largeur : son nom, son
+    /// contrôle, puis sa valeur, sauf sous une liste ou une coche, qui
+    /// l'affichent déjà.
     fn show_params(
         &mut self,
         id: NodeId,
@@ -1477,26 +1626,14 @@ impl Viewer<'_> {
             .enumerate()
             .filter(|(index, _)| range.contains(index))
             .collect();
-        for row in params.chunks(COLUMNS_PER_ROW) {
-            ui.horizontal_top(|ui| {
-                for &(index, (param, value)) in row {
-                    self.show_param(id, index, param, value, ui, scale);
+        ui.horizontal_top(|ui| {
+            for (index, (param, value)) in params {
+                let x = self.show_param(id, index, param, value, ui, scale);
+                if kind.input_of_param(index).is_some() {
+                    self.border_jack(id, index, x, scale);
                 }
-            });
-            // Sous chaque réglage, sa prise ; rien sous un réglage qui ne se
-            // module pas, et pas de ligne vide quand aucun ne se module.
-            if row
-                .iter()
-                .any(|&(index, _)| kind.input_of_param(index).is_some())
-            {
-                ui.horizontal_top(|ui| {
-                    for &(index, _) in row {
-                        let param = kind.input_of_param(index).map(|_| index);
-                        self.jack_spot(id, param, COLUMN_WIDTH * scale, ui, scale);
-                    }
-                });
             }
-        }
+        });
     }
 
     /// Dessine les pas d'un séquenceur : pour chacun, une case pour
@@ -1526,8 +1663,6 @@ impl Viewer<'_> {
                         let on = values[active] < 0.5;
                         self.set_param(id, active, &params[active], f32::from(u8::from(on)));
                     }
-                    // La prise de la case, juste dessous.
-                    self.jack_spot(id, Some(active), width, ui, scale);
                     let mut value = values[pitch];
                     let driven = self.driven_params.get(&(id, pitch)).copied();
                     if knob(ui, &params[pitch], &mut value, driven, scale).0 {
@@ -1538,7 +1673,12 @@ impl Viewer<'_> {
                     if value_field(ui, (id.0, pitch), &params[pitch], &mut value, shown) {
                         self.set_param(id, pitch, &params[pitch], value);
                     }
-                    self.jack_spot(id, Some(pitch), width, ui, scale);
+                    // Sous le pas, côte à côte : la prise de la case, puis
+                    // celle de la note.
+                    let middle = ui.min_rect().center().x;
+                    let offset = STEP_JACK_OFFSET * scale;
+                    self.border_jack(id, active, middle - offset, scale);
+                    self.border_jack(id, pitch, middle + offset, scale);
                 });
             }
         });
@@ -1668,6 +1808,7 @@ impl Viewer<'_> {
         }
     }
 
+    /// Dessine un réglage ; renvoie le milieu de sa colonne à l'écran.
     fn show_param(
         &mut self,
         id: NodeId,
@@ -1676,7 +1817,7 @@ impl Viewer<'_> {
         mut value: f32,
         ui: &mut Ui,
         scale: f32,
-    ) {
+    ) -> f32 {
         // Un paramètre piloté par une macro affiche la valeur automatisée.
         let macro_index = self.macro_of(id, param.id);
         if let (Some(index), Some(values)) = (macro_index, self.macro_values) {
@@ -1688,7 +1829,7 @@ impl Viewer<'_> {
         let width = COLUMN_WIDTH * scale;
         let control = egui::vec2(width, KNOB_DIAMETER * scale);
         let column = Layout::top_down(Align::Center);
-        ui.allocate_ui_with_layout(egui::vec2(width, 0.0), column, |ui| {
+        let drawn = ui.allocate_ui_with_layout(egui::vec2(width, 0.0), column, |ui| {
             ui.set_width(width);
             match macro_index {
                 Some(index) => ui.small(format!("{} · M{}", param.label, index + 1)),
@@ -1702,6 +1843,31 @@ impl Viewer<'_> {
                 let shown = format_value(param, driven.unwrap_or(value));
                 let shown = driven_text(ui, param, driven, shown);
                 value_field(ui, (id.0, param.id), param, &mut value, shown);
+            } else if param.value_kind() == ValueKind::Binary {
+                // Une coche, à mi-hauteur des potentiomètres voisins.
+                let (place, _) = ui.allocate_exact_size(control, egui::Sense::hover());
+                let size = Vec2::splat(ui.spacing().interact_size.y);
+                let place = Rect::from_center_size(place.center(), size);
+                // Câblée, elle montre ce qu'elle reçoit.
+                let shown = driven.unwrap_or(value);
+                let mut on = shown >= 0.5;
+                let toggled = ui
+                    .scope(|ui| {
+                        if !param.in_range(shown) {
+                            let red = ui.visuals().error_fg_color;
+                            let widgets = &mut ui.visuals_mut().widgets;
+                            for look in [&mut widgets.inactive, &mut widgets.hovered] {
+                                look.fg_stroke.color = red;
+                                look.bg_stroke = egui::Stroke::new(1.0, red);
+                            }
+                        }
+                        ui.put(place, egui::Checkbox::without_text(&mut on))
+                            .changed()
+                    })
+                    .inner;
+                if toggled {
+                    value = if value >= 0.5 { 0.0 } else { 1.0 };
+                }
             } else {
                 let centered = Layout::centered_and_justified(egui::Direction::LeftToRight);
                 ui.allocate_ui_with_layout(control, centered, |ui| {
@@ -1717,14 +1883,12 @@ impl Viewer<'_> {
                             }
                         });
                 });
-                // La liste affiche déjà sa valeur : ligne vide, pour garder
-                // la hauteur des autres colonnes.
-                ui.small(" ");
             }
         });
         if value != before {
             self.set_param(id, index, param, value);
         }
+        drawn.response.rect.center().x
     }
 
     /// Supprime du patch et de la vue le nœud demandé pendant le dessin.
@@ -1759,6 +1923,8 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
         snarl: &mut Snarl<NodeId>,
     ) {
         let id = snarl[node];
+        let opacity = ui.opacity();
+        self.dim(id, ui);
         self.show_title(id, ui);
         let Some(patch_node) = self.patch.node(id) else {
             return;
@@ -1795,6 +1961,31 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
         {
             *self.removal = Some(node);
         }
+        // Les boutons d'un module coupé ou contourné restent bien visibles.
+        ui.set_opacity(opacity);
+        self.show_switches(id, ui);
+    }
+
+    fn node_frame(
+        &mut self,
+        default: egui::Frame,
+        node: SnarlId,
+        _inputs: &[InPin],
+        _outputs: &[OutPin],
+        snarl: &Snarl<NodeId>,
+    ) -> egui::Frame {
+        self.off_frame(default, snarl[node])
+    }
+
+    fn header_frame(
+        &mut self,
+        default: egui::Frame,
+        node: SnarlId,
+        _inputs: &[InPin],
+        _outputs: &[OutPin],
+        snarl: &Snarl<NodeId>,
+    ) -> egui::Frame {
+        self.off_frame(default, snarl[node])
     }
 
     fn inputs(&mut self, node: &NodeId) -> usize {
@@ -1820,16 +2011,18 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
             // le module, dans l'image en cours.
             self.jacks.anchors.insert(id, ui.max_rect().min);
         }
+        let opacity = ui.opacity();
+        self.dim(id, ui);
         let Some(node) = self.patch.node(id) else {
-            return Jack::port(PinInfo::circle());
+            return Jack::port(PinInfo::circle(), ValueKind::Continuous);
         };
         let Some(port) = node.input(input) else {
-            return Jack::port(PinInfo::circle());
+            return Jack::port(PinInfo::circle(), ValueKind::Continuous);
         };
         let group = node.kind == ModuleKind::SubPatch;
         let open = !node.collapsed;
         // Une prise de réglage, ou une entrée de contrôle d'un groupe, se
-        // met dans le corps : sa place est notée sous ce rang.
+        // pose sur le bord bas : sa place est notée sous ce rang.
         let spot = if group {
             (port.kind == SignalKind::Control).then_some(input)
         } else {
@@ -1841,7 +2034,7 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
             .iter()
             .filter_map(|remote| {
                 let source = *snarl.get_node(remote.node)?;
-                self.levels.get(&(source, remote.output)).copied()
+                self.level(source, remote.output)
             })
             .reduce(f32::max);
         let info = pin(port.kind, level);
@@ -1849,33 +2042,29 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
         let mut jack = match spot {
             None => {
                 port_label(ui, short_label(&port.label), scale);
-                Jack::port(info)
+                Jack::port(info, port.value)
             }
             Some(spot) if open => {
-                // Dans le corps, sous le réglage ; pour un groupe, sur le
-                // bord bas, et ses câbles partent vers le bas.
+                // Sur le bord bas, sous le réglage ; les câbles partent vers
+                // le bas.
                 let anchor = self.jacks.anchors.get(&id).copied();
-                let mut spot = self.jacks.spots.get(&(id, spot)).copied();
-                if group {
-                    let bottom = self.jacks.bottoms.get(&id).copied();
-                    spot = spot.zip(bottom).map(|(spot, bottom)| vec2(spot.x, bottom));
-                }
+                let spot = self.jacks.center(id, spot);
                 let center = anchor.zip(spot).map(|(anchor, spot)| anchor + spot * scale);
                 Jack {
                     center: center.or(anchor),
                     hidden: center.is_none(),
-                    direction: group.then_some(vec2(0.0, 1.0)),
-                    ..Jack::port(info)
+                    direction: Some(vec2(0.0, 1.0)),
+                    ..Jack::port(info, port.value)
                 }
             }
             // Module replié : seules les prises câblées restent, à gauche.
             Some(_) if pin_ref.remotes.is_empty() => Jack {
                 hidden: true,
-                ..Jack::port(info)
+                ..Jack::port(info, port.value)
             },
             Some(_) => {
                 port_label(ui, &format!("{} ∿", short_label(&port.label)), scale);
-                Jack::port(info)
+                Jack::port(info, port.value)
             }
         };
         let toward = if spot.is_some() && open {
@@ -1884,6 +2073,10 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
             left
         };
         self.decorate(&mut jack, id, true, input, &port, toward, ui);
+        // Le son traverse un module contourné : ses broches restent vives.
+        if self.passes(id, |(i, _)| i == input) {
+            ui.set_opacity(opacity);
+        }
         jack
     }
 
@@ -1897,22 +2090,20 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
     ) -> Jack {
         let id = snarl[pin_ref.id.node];
         let output = pin_ref.id.output;
-        let level = self.levels.get(&(id, output)).copied();
+        let level = self.level(id, output);
+        let opacity = ui.opacity();
+        self.dim(id, ui);
         let Some(port) = self.patch.node(id).and_then(|node| node.output(output)) else {
-            return Jack::port(PinInfo::circle());
+            return Jack::port(PinInfo::circle(), ValueKind::Continuous);
         };
         port_label(ui, short_label(&port.label), scale);
-        let mut jack = Jack::port(pin(port.kind, level));
+        let mut jack = Jack::port(pin(port.kind, level), port.value);
+        // Une valeur de contrôle peut dépasser 1 sans rien saturer.
+        jack.clipping = port.kind == SignalKind::Audio && self.clipping.contains(&(id, output));
         let right = vec2(1.0, 0.0);
-        if port.kind == SignalKind::Audio {
-            let place = self.jacks.speakers.entry((id, output)).or_default().clone();
-            let (tip, exposed) = self.pin_text(id, false, &port);
-            let muted = self.speaker_button(id, &port.id, tip.as_deref(), place.get(), ui);
-            jack.speaker = Some((muted, place));
-            jack.clipping = self.clipping.contains(&(id, output));
-            jack.tee = exposed.then_some(right);
-        } else {
-            self.decorate(&mut jack, id, false, output, &port, right, ui);
+        self.decorate(&mut jack, id, false, output, &port, right, ui);
+        if self.passes(id, |(_, o)| o == output) {
+            ui.set_opacity(opacity);
         }
         jack
     }
@@ -1928,11 +2119,12 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
         node: SnarlId,
         ui_rect: Rect,
         _graph_rect: Rect,
-        _ui: &mut Ui,
+        ui: &mut Ui,
         scale: f32,
         snarl: &mut Snarl<NodeId>,
     ) {
         let id = snarl[node];
+        self.draw_bypass_routes(id, ui.painter(), scale);
         if let Some(anchor) = self.jacks.anchors.get(&id) {
             let bottom = (ui_rect.bottom() - anchor.y) / scale;
             self.jacks.bottoms.insert(id, bottom);
@@ -1953,6 +2145,7 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
             return;
         };
         let kind = patch_node.kind;
+        self.dim(id, ui);
         // Sortie MIDI : l'instrument se choisit ici, ou sur l'appareil.
         let chosen_here = patch_node.param("choose").unwrap_or(0.0) < 0.5;
         ui.vertical(|ui| {
@@ -1988,20 +2181,26 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
                 ModuleKind::Scope => scope(ui, scale, self.scopes.get(&id).map(Vec::as_slice)),
                 _ => {}
             }
+            // Les réglages viennent en dernier, près de leurs prises.
+            if kind.has_program() {
+                self.show_program(id, ui, scale);
+            }
             if kind == ModuleKind::Sequencer {
-                self.show_params(id, kind, 0..SEQUENCER_FIRST_STEP_PARAM, ui, scale);
-                self.show_steps(id, ui, scale);
-                // Après les pas : l'accord joué sur chacun.
-                let after_steps = SEQUENCER_FIRST_STEP_PARAM + 2 * SEQUENCER_STEPS;
-                self.show_params(id, kind, after_steps..kind.params().len(), ui, scale);
+                ui.horizontal_top(|ui| {
+                    self.show_params(id, kind, 0..SEQUENCER_FIRST_STEP_PARAM, ui, scale);
+                    // L'accord joué sur chaque pas, puis les pas.
+                    let after_steps = SEQUENCER_FIRST_STEP_PARAM + 2 * SEQUENCER_STEPS;
+                    self.show_params(id, kind, after_steps..kind.params().len(), ui, scale);
+                    self.show_steps(id, ui, scale);
+                });
             } else {
                 // Le choix de l'instrument a son menu, au-dessus.
                 let has_menu = matches!(kind, ModuleKind::Instrument | ModuleKind::MidiOutput);
                 let first = usize::from(has_menu);
                 self.show_params(id, kind, first..kind.params().len(), ui, scale);
             }
-            if kind.has_program() {
-                self.show_program(id, ui, scale);
+            if kind.input_count() > kind.inputs().len() {
+                ui.add_space(BORDER_SPOT * scale);
             }
         });
     }

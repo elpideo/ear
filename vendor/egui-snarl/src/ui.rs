@@ -1288,7 +1288,7 @@ impl<T> Snarl<T> {
 
         for in_pin in inputs {
             // Show input pin.
-            inputs_ui.with_layout(Layout::left_to_right(Align::Min), |ui| {
+            let row = inputs_ui.with_layout(Layout::left_to_right(Align::Min), |ui| {
                 if let Some(input_spacing) = input_spacing {
                     ui.allocate_space(vec2(input_spacing, pin_size));
                 }
@@ -1379,6 +1379,12 @@ impl<T> Snarl<T> {
                     },
                 );
             });
+
+            // Ajout d'Ear : une entrée sans contenu, dont la broche est posée
+            // ailleurs, n'allonge pas la colonne.
+            if row.response.rect.height() == 0.0 {
+                inputs_ui.add_space(-inputs_ui.spacing().item_spacing.y);
+            }
         }
 
         let final_rect = inputs_ui.min_rect();

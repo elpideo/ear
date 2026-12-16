@@ -39,6 +39,8 @@ pub fn flat_id_at(path: &[NodeId], id: NodeId) -> FlatId {
 pub(crate) struct FlatNode<'a> {
     pub id: FlatId,
     pub node: &'a Node,
+    /// Le module, ou un groupe qui le contient, est coupé ou contourné.
+    pub off: bool,
     /// Pour chaque entrée, prises de réglage comprises : les sorties (rang
     /// du module, rang de la sortie) qui l'alimentent.
     pub sources: Vec<Vec<(usize, usize)>>,
@@ -52,17 +54,20 @@ struct Flattener<'a> {
     index: HashMap<(usize, NodeId), usize>,
     /// Niveau ouvert par chaque groupe.
     children: HashMap<(usize, NodeId), usize>,
+    /// Groupe qui ouvre chaque niveau, sauf le premier.
+    parents: HashMap<usize, (usize, NodeId)>,
 }
 
 impl<'a> Flattener<'a> {
-    fn add_scope(&mut self, patch: &'a Patch, id: Option<FlatId>) {
+    fn add_scope(&mut self, patch: &'a Patch, id: Option<FlatId>, off: bool) {
         let scope = self.scopes.len();
         self.scopes.push(patch);
         for node in patch.nodes() {
             match (node.kind, node.inner()) {
                 (ModuleKind::SubPatch, Some(inner)) => {
                     self.children.insert((scope, node.id), self.scopes.len());
-                    self.add_scope(inner, Some(flat_id(id, node.id)));
+                    self.parents.insert(self.scopes.len(), (scope, node.id));
+                    self.add_scope(inner, Some(flat_id(id, node.id)), off || node.is_off());
                 }
                 (kind, _) if kind.is_boundary() || kind == ModuleKind::SubPatch => {}
                 _ => {
@@ -70,6 +75,7 @@ impl<'a> Flattener<'a> {
                     self.nodes.push(FlatNode {
                         id: flat_id(id, node.id),
                         node,
+                        off: off || node.is_off(),
                         sources: vec![Vec::new(); node.kind.input_count()],
                     });
                 }
@@ -89,16 +95,30 @@ impl<'a> Flattener<'a> {
     }
 
     /// Modules ordinaires qui produisent réellement le signal de `from`, en
-    /// entrant dans les groupes par leurs connecteurs de sortie. Une sortie
-    /// de groupe coupée ne laisse rien passer.
+    /// entrant dans les groupes par leurs connecteurs de sortie. Un module
+    /// coupé ne donne rien ; un module contourné, ce qu'il reçoit.
     fn sources(&self, scope: usize, from: &PortRef, found: &mut Vec<(usize, usize)>) {
         let Some(node) = self.scopes[scope].node(from.node) else {
             return;
         };
-        if node.kind == ModuleKind::SubPatch {
-            if !node.is_muted(&from.port)
-                && let Some((child, inner)) = self.connector(scope, from, false)
+        if node.muted {
+            return;
+        }
+        if node.bypassed {
+            let output = node.output_index(&from.port);
+            for (input, _) in node
+                .bypass_routes()
+                .into_iter()
+                .filter(|&(_, o)| Some(o) == output)
             {
+                if let Some(port) = node.input(input) {
+                    self.received(scope, &PortRef::new(node.id, &port.id), found);
+                }
+            }
+            return;
+        }
+        if node.kind == ModuleKind::SubPatch {
+            if let Some((child, inner)) = self.connector(scope, from, false) {
                 self.sources(child, inner, found);
             }
         } else if let (Some(&index), Some(output)) = (
@@ -106,6 +126,20 @@ impl<'a> Flattener<'a> {
             node.kind.output_index(&from.port),
         ) {
             found.push((index, output));
+        }
+    }
+
+    /// Modules ordinaires dont le signal arrive sur l'entrée `to`, par ses
+    /// câbles ou par un connecteur du groupe qui la contient.
+    fn received(&self, scope: usize, to: &PortRef, found: &mut Vec<(usize, usize)>) {
+        let patch = self.scopes[scope];
+        for cable in patch.cables().iter().filter(|cable| &cable.to == to) {
+            self.sources(scope, &cable.from, found);
+        }
+        if let (Some(connector), Some(&(parent, group))) =
+            (patch.connector_of(to, true), self.parents.get(&scope))
+        {
+            self.received(parent, &PortRef::new(group, &connector.id), found);
         }
     }
 
@@ -139,8 +173,9 @@ pub(crate) fn flatten(patch: &Patch) -> Result<Vec<FlatNode<'_>>, PatchError> {
         nodes: Vec::new(),
         index: HashMap::new(),
         children: HashMap::new(),
+        parents: HashMap::new(),
     };
-    flattener.add_scope(patch, None);
+    flattener.add_scope(patch, None, false);
 
     for scope in 0..flattener.scopes.len() {
         for cable in flattener.scopes[scope].cables() {

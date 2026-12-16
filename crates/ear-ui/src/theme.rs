@@ -5,6 +5,8 @@ use egui::{Color32, Context, CornerRadius, Stroke, Visuals};
 
 /// Couleur d'accent : potentiomètres, notes, sélection.
 pub const ACCENT: Color32 = Color32::from_rgb(0xF2, 0x9D, 0x35);
+/// Fond des champs, et du plan de travail.
+pub const BACKGROUND: Color32 = Color32::from_rgb(0x12, 0x13, 0x17);
 const PANEL: Color32 = Color32::from_rgb(0x1B, 0x1D, 0x22);
 const MODULE: Color32 = Color32::from_rgb(0x2A, 0x2D, 0x35);
 const CONTROL: Color32 = Color32::from_rgb(0x3A, 0x3E, 0x49);
@@ -16,7 +18,7 @@ pub fn apply_theme(ctx: &Context) {
     let mut visuals = Visuals::dark();
     visuals.panel_fill = PANEL;
     visuals.window_fill = MODULE;
-    visuals.extreme_bg_color = Color32::from_rgb(0x12, 0x13, 0x17);
+    visuals.extreme_bg_color = BACKGROUND;
     visuals.faint_bg_color = MODULE;
     visuals.override_text_color = Some(TEXT);
     visuals.selection.bg_fill = ACCENT;

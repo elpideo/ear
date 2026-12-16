@@ -23,12 +23,17 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   le fond coupe tous les câbles que le trait traverse. Un câble lâché dans
   le vide propose d'ajouter un module déjà branché. Les connexions invalides
   sont refusées.
-- Chaque réglage a sa prise, juste en dessous : un câble qui y arrive le
-  module autour de la valeur du potentiomètre (un signal de 1 parcourt toute
-  la plage). Dans le séquenceur, chaque pas a deux prises : sous sa case
-  et sous sa note. Le nombre de voix, le legato et l'accord du séquenceur, qui
-  changent la forme du graphe, n'en ont pas. Un module replié garde à gauche
-  ses prises câblées.
+- Chaque réglage a sa prise juste en dessous, à cheval sur le bord bas du
+  module : un câble qui y arrive le module autour de la valeur du
+  potentiomètre (un signal de 1 parcourt toute la plage). Dans le
+  séquenceur, chaque pas a deux prises côte à côte : celle de sa case, puis
+  celle de sa note. Le nombre de voix, le legato et l'accord du séquenceur,
+  qui changent la forme du graphe, n'en ont pas. Un module replié garde à
+  gauche ses prises câblées.
+- La forme d'une prise bleue dit ce qu'elle donne ou attend : rond pour une
+  valeur continue, hexagone pour une valeur entière ou un choix dans une
+  liste, carré pour oui ou non (case, gate), triangle pour une impulsion
+  (temps, mesure, déclencheur). Elle n'interdit aucun câblage.
 - Un potentiomètre câblé suit la valeur qu'il reçoit ; il devient rouge si
   elle sort de ses limites, où le module s'arrête. Un point sur son arc
   marque la valeur réglée à la main. Les entrées « Coupure » du filtre,
@@ -165,11 +170,23 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   groupe peut en contenir d'autres. Les anciens groupes, avec leurs modules
   « Entrées » et « Sorties », sont convertis à la lecture.
 - Clic droit sur une prise : « Débrancher » retire tous ses câbles.
-- Chaque sortie audio porte un haut-parleur : un clic coupe son son (il
-  devient gris), un autre le rétablit. Une sortie dont le signal dépasse 1
-  (et serait écrêté à la sortie générale) devient rouge pendant 3 secondes.
+- À droite de la barre de chaque module, un haut-parleur : un clic coupe le
+  module, qui devient gris, un autre le rétablit. Tout se passe alors comme
+  si rien n'était branché à ses sorties : un filtre coupé ne laisse plus rien
+  passer, un réglage piloté par une courbe coupée revient à sa valeur. Un
+  groupe coupé l'est avec tout son contenu ; le module « Tempo », lui, règle
+  toujours le tempo du patch.
+- À gauche du haut-parleur, les modules qui ont une entrée et une sortie
+  audio (filtre, VCA, délai… et les groupes) ont un bouton de contournement
+  (bypass), deux points reliés par un trait. Le module contourné est grisé et
+  n'est plus calculé ; une ligne orange, de son entrée à sa sortie, montre
+  qu'il donne le son tel qu'il le reçoit. Un son mono va alors à gauche et à
+  droite, un mixeur additionne ses entrées sans les doser, et le panoramique
+  5.1 ne joue que devant.
+- Une sortie audio dont le signal dépasse 1 (et serait écrêté à la sortie
+  générale) devient rouge pendant 3 secondes.
 - Le moteur ne calcule que les modules qui mènent quelque part (sortie,
-  enregistreur, oscilloscope, tempo). Un module coupé par son haut-parleur,
+  enregistreur, oscilloscope, tempo). Un module coupé,
   ou dont aucune sortie n'est branchée, ne l'est pas, ni, de proche en
   proche, ceux qui ne servaient qu'à lui. Rétablie, une courbe reprend où
   elle en serait sans la coupure. Une voix silencieuse depuis un

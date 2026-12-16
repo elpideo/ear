@@ -1031,3 +1031,68 @@ fn group_ports_follow_the_modules_not_the_order_of_the_cables() {
     );
     assert_eq!(patch.cables().len(), 4);
 }
+
+#[test]
+fn the_muted_outputs_of_older_patches_mute_their_module() {
+    let mut patch = Patch::new();
+    let osc = patch.add_node(ModuleKind::Oscillator, [0.0, 0.0]);
+    let mut raw: serde_json::Value = serde_json::from_str(&patch.to_json()).unwrap();
+    assert_eq!(raw["nodes"][0].get("muted"), None, "rien à écrire");
+    raw["version"] = 13.into();
+    raw["nodes"][0]["muted"] = serde_json::json!(["out"]);
+    let read = Patch::from_json(&raw.to_string()).unwrap();
+    assert!(read.node(osc).unwrap().muted);
+    let again = Patch::from_json(&read.to_json()).unwrap();
+    assert!(again.node(osc).unwrap().muted);
+}
+
+#[test]
+fn each_port_tells_what_kind_of_value_goes_through_it() {
+    let input = |kind: ModuleKind, id: &str| {
+        let index = kind.input_index(id).unwrap();
+        kind.input_port(index).unwrap().value
+    };
+    let sequencer = ModuleKind::Sequencer;
+    assert_eq!(input(sequencer, "param:gate"), ValueKind::Continuous);
+    assert_eq!(input(sequencer, "param:rate"), ValueKind::Discrete);
+    assert_eq!(input(sequencer, "param:pitch1"), ValueKind::Discrete);
+    assert_eq!(input(sequencer, "param:on1"), ValueKind::Binary);
+    assert_eq!(input(ModuleKind::Envelope, "gate"), ValueKind::Binary);
+    assert_eq!(input(ModuleKind::Curve, "trigger"), ValueKind::Pulse);
+    // Une sortie « Gate » a la même forme partout.
+    for port in ModuleKind::ALL.iter().flat_map(|kind| kind.outputs()) {
+        assert_eq!(port.id == "gate", port.value == ValueKind::Binary);
+    }
+}
+
+#[test]
+fn the_sound_goes_straight_through_a_bypassed_module() {
+    let routes = |kind| {
+        let mut patch = Patch::new();
+        let id = patch.add_node(kind, [0.0, 0.0]);
+        patch.node(id).unwrap().bypass_routes()
+    };
+    assert_eq!(routes(ModuleKind::Filter), [(0, 0)]);
+    assert_eq!(
+        routes(ModuleKind::Compressor),
+        [(0, 0)],
+        "sans la détection"
+    );
+    assert_eq!(routes(ModuleKind::Reverb), [(0, 0), (0, 1)]);
+    assert_eq!(routes(ModuleKind::SurroundPan), [(0, 0), (0, 1)]);
+    assert_eq!(routes(ModuleKind::Mixer), [(0, 0), (1, 0), (2, 0), (3, 0)]);
+    for kind in [
+        ModuleKind::Oscillator,
+        ModuleKind::Output,
+        ModuleKind::Transcriber,
+        ModuleKind::Curve,
+    ] {
+        assert_eq!(routes(kind), [], "{kind:?}");
+    }
+
+    let mut patch = Patch::new();
+    let vca = patch.add_node(ModuleKind::Vca, [0.0, 0.0]);
+    patch.set_bypassed(vca, true).unwrap();
+    let read = Patch::from_json(&patch.to_json()).unwrap();
+    assert!(read.node(vca).unwrap().bypassed);
+}

@@ -35,10 +35,11 @@ struct Route {
 type Routes = BTreeMap<FlatId, Route>;
 
 /// Routes demandées par les modules « Sortie MIDI » du patch, groupes
-/// compris.
+/// compris. Un module coupé, ou dans un groupe coupé ou
+/// contourné, n'en a pas : ses notes tenues sont relâchées.
 fn wanted_routes(patch: &Patch) -> Routes {
     fn collect(patch: &Patch, parent: Option<FlatId>, routes: &mut Routes) {
-        for node in patch.nodes() {
+        for node in patch.nodes().iter().filter(|node| !node.is_off()) {
             let id = flat_id(parent, node.id);
             let value = |id: &str| node.param(id).unwrap_or(0.0) as u8;
             if node.kind == ModuleKind::MidiOutput {

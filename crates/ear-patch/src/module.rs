@@ -73,6 +73,40 @@ impl SignalKind {
     }
 }
 
+/// Nature des valeurs qu'un port de contrôle donne ou attend. Elle ne limite
+/// pas le câblage : elle se lit à la forme de la prise.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ValueKind {
+    /// N'importe quelle valeur de sa plage ; le son en fait partie.
+    Continuous,
+    /// Des valeurs entières, ou un choix dans une liste.
+    Discrete,
+    /// Oui ou non : une case, un gate.
+    Binary,
+    /// Seul compte l'instant où elle arrive : un temps, un déclencheur.
+    Pulse,
+}
+
+impl ValueKind {
+    /// Toutes les natures, de la plus à la moins nuancée.
+    pub const ALL: [ValueKind; 4] = [
+        ValueKind::Continuous,
+        ValueKind::Discrete,
+        ValueKind::Binary,
+        ValueKind::Pulse,
+    ];
+
+    /// Nom affiché.
+    pub fn label(self) -> &'static str {
+        match self {
+            ValueKind::Continuous => "valeur continue",
+            ValueKind::Discrete => "valeur entière ou choix",
+            ValueKind::Binary => "oui ou non",
+            ValueKind::Pulse => "impulsion",
+        }
+    }
+}
+
 /// Description d'un port d'entrée ou de sortie d'un module.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Port {
@@ -81,6 +115,7 @@ pub struct Port {
     /// Nom affiché.
     pub label: &'static str,
     pub kind: SignalKind,
+    pub value: ValueKind,
 }
 
 /// Échelle d'un paramètre, pour l'affichage et les potentiomètres.
@@ -167,6 +202,17 @@ impl Param {
         }
     }
 
+    /// Nature des valeurs du paramètre.
+    pub fn value_kind(&self) -> ValueKind {
+        if self.choices == NO_YES {
+            ValueKind::Binary
+        } else if self.integer {
+            ValueKind::Discrete
+        } else {
+            ValueKind::Continuous
+        }
+    }
+
     /// Ramène une valeur dans l'intervalle du paramètre (et sur un entier
     /// pour un paramètre à choix). Une valeur non finie donne le défaut.
     pub fn clamp(&self, value: f32) -> f32 {
@@ -230,6 +276,9 @@ impl Param {
 /// Début de l'identifiant d'une prise de paramètre, suivi de celui du
 /// paramètre : `param:cutoff`. Un câble qui y arrive module le réglage.
 pub const PARAM_PORT_PREFIX: &str = "param:";
+
+/// Choix d'un réglage qui ne dit que non ou oui.
+const NO_YES: &[&str] = &["Non", "Oui"];
 
 /// Formes d'onde communes à l'oscillateur et au LFO, dans l'ordre des
 /// valeurs du paramètre `waveform`.
@@ -316,20 +365,38 @@ use Scale::{Linear, Logarithmic};
 use SignalKind::{Audio, Control};
 
 const fn port(id: &'static str, label: &'static str, kind: SignalKind) -> Port {
-    Port { id, label, kind }
+    Port {
+        id,
+        label,
+        kind,
+        value: ValueKind::Continuous,
+    }
+}
+
+/// Port « Gate » : ouvert tant que la note est tenue.
+const fn gate() -> Port {
+    Port {
+        value: ValueKind::Binary,
+        ..port("gate", "Gate", Control)
+    }
+}
+
+/// Port dont seul compte l'instant où la valeur monte.
+const fn pulse(id: &'static str, label: &'static str) -> Port {
+    Port {
+        value: ValueKind::Pulse,
+        ..port(id, label, Control)
+    }
 }
 
 /// Sorties du clavier : la hauteur, en octaves par rapport au do central, et
 /// le gate, à 1 tant qu'une touche est enfoncée.
-const KEYBOARD_OUTPUTS: &[Port] = &[
-    port("pitch", "Hauteur", Control),
-    port("gate", "Gate", Control),
-];
+const KEYBOARD_OUTPUTS: &[Port] = &[port("pitch", "Hauteur", Control), gate()];
 /// Le Motif donne aussi la vélocité de chaque note, et trois réglages libres
 /// de -1 à 1 (`:x`, `:y` et `:z` dans son texte).
 const PATTERN_OUTPUTS: &[Port] = &[
     port("pitch", "Hauteur", Control),
-    port("gate", "Gate", Control),
+    gate(),
     port("velocity", "Vélocité", Control),
     port("x", "X", Control),
     port("y", "Y", Control),
@@ -338,23 +405,20 @@ const PATTERN_OUTPUTS: &[Port] = &[
 /// Le Transcripteur donne la force de chaque note entendue.
 const TRANSCRIBER_OUTPUTS: &[Port] = &[
     port("pitch", "Hauteur", Control),
-    port("gate", "Gate", Control),
+    gate(),
     port("velocity", "Vélocité", Control),
 ];
 /// L'entrée MIDI donne aussi la force de chaque note et la molette de
 /// modulation ; celle de hauteur est comprise dans « Hauteur ».
 const MIDI_INPUT_OUTPUTS: &[Port] = &[
     port("pitch", "Hauteur", Control),
-    port("gate", "Gate", Control),
+    gate(),
     port("velocity", "Vélocité", Control),
     port("modulation", "Modulation", Control),
 ];
 /// L'entrée « Vélocité » règle la hauteur du pic de chaque note ; sans
 /// câble, il monte à 1.
-const ENVELOPE_INPUTS: &[Port] = &[
-    port("gate", "Gate", Control),
-    port("velocity", "Vélocité", Control),
-];
+const ENVELOPE_INPUTS: &[Port] = &[gate(), port("velocity", "Vélocité", Control)];
 /// L'entrée « FM » module la phase : on y branche un autre oscillateur.
 const OSCILLATOR_INPUTS: &[Port] = &[port("pitch", "Hauteur", Control), port("fm", "FM", Control)];
 const PITCH_INPUT: &[Port] = &[port("pitch", "Hauteur", Control)];
@@ -431,7 +495,7 @@ pub const MAX_VOICES: usize = 8;
 const KEYBOARD_PARAMS: &[Param] = &[
     Param::choice("octave", "Octave", KEYBOARD_OCTAVES, 3),
     Param::choice("voices", "Voix", &["1", "2", "4", "6", "8"], 0).structural(),
-    Param::choice("legato", "Legato", &["Non", "Oui"], 0).structural(),
+    Param::choice("legato", "Legato", NO_YES, 0).structural(),
 ];
 /// Canaux que peut écouter une entrée MIDI : tous, ou un seul.
 const MIDI_LISTENED: &[&str] = &[
@@ -445,10 +509,10 @@ const MIDI_CHANNELS: &[&str] = &[
 const MIDI_INPUT_PARAMS: &[Param] = &[
     Param::choice("octave", "Octave", KEYBOARD_OCTAVES, 3),
     Param::choice("voices", "Voix", &["1", "2", "4", "6", "8"], 4).structural(),
-    Param::choice("legato", "Legato", &["Non", "Oui"], 0).structural(),
+    Param::choice("legato", "Legato", NO_YES, 0).structural(),
     Param::choice("channel", "Canal", MIDI_LISTENED, 0).structural(),
     Param::continuous("bend", "Molette", 0.0, 24.0, 2.0, "dt", Linear),
-    Param::choice("follow", "Suivre l'instrument", &["Non", "Oui"], 1).structural(),
+    Param::choice("follow", "Suivre l'instrument", NO_YES, 1).structural(),
 ];
 /// Le premier réglage est celui du module « Instrument » : les deux partagent
 /// le même menu.
@@ -522,13 +586,10 @@ const OUTPUT_PARAMS: &[Param] = &[Param::continuous(
 
 /// Partout, les prises d'une note viennent dans le même ordre, en entrée
 /// comme en sortie : hauteur, gate, vélocité. Les câbles ne se croisent pas.
-const SAMPLER_INPUTS: &[Port] = &[
-    port("pitch", "Hauteur", Control),
-    port("gate", "Gate", Control),
-];
+const SAMPLER_INPUTS: &[Port] = &[port("pitch", "Hauteur", Control), gate()];
 const INSTRUMENT_INPUTS: &[Port] = &[
     port("pitch", "Hauteur", Control),
-    port("gate", "Gate", Control),
+    gate(),
     port("velocity", "Vélocité", Control),
 ];
 const MIXER_INPUTS: &[Port] = &[
@@ -545,7 +606,7 @@ const NOISE_PARAMS: &[Param] = &[Param::continuous(
 )];
 const SAMPLER_PARAMS: &[Param] = &[
     Param::continuous("level", "Niveau", 0.0, 1.0, 1.0, "", Linear),
-    Param::choice("loop", "Boucle", &["Non", "Oui"], 0),
+    Param::choice("loop", "Boucle", NO_YES, 0),
 ];
 const DELAY_PARAMS: &[Param] = &[
     Param::continuous("time", "Temps", 0.01, 2.0, 0.3, "s", Logarithmic),
@@ -597,14 +658,14 @@ const SEQUENCER_PARAMS: &[Param] = &[
     Param::continuous("pitch6", "Note 6", -24.0, 24.0, 0.0, "dt", Linear).stepped(),
     Param::continuous("pitch7", "Note 7", -24.0, 24.0, 7.0, "dt", Linear).stepped(),
     Param::continuous("pitch8", "Note 8", -24.0, 24.0, 3.0, "dt", Linear).stepped(),
-    Param::choice("on1", "Pas 1", &["Non", "Oui"], 1),
-    Param::choice("on2", "Pas 2", &["Non", "Oui"], 1),
-    Param::choice("on3", "Pas 3", &["Non", "Oui"], 1),
-    Param::choice("on4", "Pas 4", &["Non", "Oui"], 1),
-    Param::choice("on5", "Pas 5", &["Non", "Oui"], 1),
-    Param::choice("on6", "Pas 6", &["Non", "Oui"], 1),
-    Param::choice("on7", "Pas 7", &["Non", "Oui"], 1),
-    Param::choice("on8", "Pas 8", &["Non", "Oui"], 1),
+    Param::choice("on1", "Pas 1", NO_YES, 1),
+    Param::choice("on2", "Pas 2", NO_YES, 1),
+    Param::choice("on3", "Pas 3", NO_YES, 1),
+    Param::choice("on4", "Pas 4", NO_YES, 1),
+    Param::choice("on5", "Pas 5", NO_YES, 1),
+    Param::choice("on6", "Pas 6", NO_YES, 1),
+    Param::choice("on7", "Pas 7", NO_YES, 1),
+    Param::choice("on8", "Pas 8", NO_YES, 1),
     Param::choice(
         "chord",
         "Accord",
@@ -666,8 +727,8 @@ const SCOPE_PARAMS: &[Param] = &[Param::choice(
 /// Sorties du module « Tempo » : une impulsion à chaque temps, et une au
 /// premier temps de chaque mesure de quatre temps.
 const TEMPO_OUTPUTS: &[Port] = &[
-    port("beat", "Temps", Control),
-    port("bar", "Mesure", Control),
+    pulse("beat", "Temps"),
+    pulse("bar", "Mesure"),
     port("position", "Position", Control),
 ];
 /// Entrée « Horloge » du séquenceur et du piano roll : la sortie « Position »
@@ -690,14 +751,14 @@ const TEMPO_PARAMS: &[Param] = &[
         Linear,
     ),
     // Fin du programme : il recommence, ou garde son dernier tempo.
-    Param::choice("loop", "Boucle", &["Non", "Oui"], 1),
+    Param::choice("loop", "Boucle", NO_YES, 1),
 ];
 
 /// Plus grande valeur, en valeur absolue, d'un programme de courbe.
 pub const CURVE_LIMIT: f32 = 1.0e6;
 /// Entrée de la courbe : un front montant la fait repartir du début.
-const CURVE_INPUTS: &[Port] = &[port("trigger", "Déclencheur", Control)];
-const CURVE_PARAMS: &[Param] = &[Param::choice("loop", "Boucle", &["Non", "Oui"], 1)];
+const CURVE_INPUTS: &[Port] = &[pulse("trigger", "Déclencheur")];
+const CURVE_PARAMS: &[Param] = &[Param::choice("loop", "Boucle", NO_YES, 1)];
 
 /// Réglages du module « Motif » : la part de chaque note pendant laquelle
 /// le gate reste ouvert, une transposition, et la graine du hasard (une
@@ -1209,7 +1270,10 @@ impl ModuleKind {
             return Some(*port);
         }
         let param = &self.params()[self.param_of_input(input)?];
-        Some(port(param.id, param.label, Control))
+        Some(Port {
+            value: param.value_kind(),
+            ..port(param.id, param.label, Control)
+        })
     }
 
     /// Identifiant de l'entrée `input` dans le format de fichier : celui du

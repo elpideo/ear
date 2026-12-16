@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Cable, ModuleKind, Node, NodeId, Patch, PatchError, PortRef, SignalKind};
+use crate::{Cable, ModuleKind, Node, NodeId, Patch, PatchError, PortRef, SignalKind, ValueKind};
 
 /// Prise d'un module intérieur, montrée sur le groupe qui le contient.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -27,6 +27,7 @@ pub struct PortInfo {
     pub id: String,
     pub label: String,
     pub kind: SignalKind,
+    pub value: ValueKind,
 }
 
 impl Node {
@@ -75,6 +76,7 @@ impl Node {
             id: self.kind.input_id(index)?,
             label: port.label.to_owned(),
             kind: port.kind,
+            value: port.value,
         })
     }
 
@@ -88,6 +90,7 @@ impl Node {
             id: port.id.to_owned(),
             label: port.label.to_owned(),
             kind: port.kind,
+            value: port.value,
         })
     }
 
@@ -105,6 +108,7 @@ impl Node {
             id: connector.id.clone(),
             label: format!("{} · {}", node.title(), port.label),
             kind: port.kind,
+            value: port.value,
         })
     }
 
@@ -123,6 +127,39 @@ impl Node {
             self.connectors(false).position(|c| c.id == id)
         } else {
             self.kind.output_index(id)
+        }
+    }
+
+    /// Le module n'est pas calculé : il est coupé ou contourné.
+    pub fn is_off(&self) -> bool {
+        self.muted || self.bypassed
+    }
+
+    /// Chemins du son quand le module est contourné : rang d'une entrée
+    /// audio, rang de la sortie audio qui la répète. Vide pour un module
+    /// qu'on ne peut pas contourner, faute d'entrée ou de sortie audio.
+    ///
+    /// La première entrée va à la première sortie, la deuxième à la
+    /// deuxième… ; quand il manque des entrées, la dernière sert encore : un
+    /// son mono va à gauche et à droite. Un mixeur additionne ses entrées,
+    /// le panoramique 5.1 ne joue que devant, et la détection d'un
+    /// compresseur ne s'entend pas.
+    pub fn bypass_routes(&self) -> Vec<(usize, usize)> {
+        let audio = Some(SignalKind::Audio);
+        let inputs: Vec<usize> = (0..self.input_count())
+            .filter(|&input| self.input_kind(input) == audio)
+            .collect();
+        let outputs = (0..self.output_count()).filter(|&output| self.output_kind(output) == audio);
+        let Some(&last) = inputs.last() else {
+            return Vec::new();
+        };
+        match self.kind {
+            ModuleKind::Mixer => inputs.into_iter().map(|input| (input, 0)).collect(),
+            ModuleKind::SurroundPan => outputs.take(2).map(|output| (last, output)).collect(),
+            _ => outputs
+                .enumerate()
+                .map(|(rank, output)| (*inputs.get(rank).unwrap_or(&last), output))
+                .collect(),
         }
     }
 
@@ -171,12 +208,14 @@ impl Patch {
     }
 
     /// Modules dont la hauteur des notes arrive sur l'entrée `to`. À partir
-    /// de deux, leurs hauteurs s'additionnent : l'un transpose l'autre.
+    /// de deux, leurs hauteurs s'additionnent : l'un transpose l'autre. Un
+    /// module coupé n'y compte pas.
     pub fn pitch_sources(&self, to: &PortRef) -> Vec<NodeId> {
         self.cables
             .iter()
             .filter(|c| &c.to == to && self.plays_pitch(&c.from))
             .map(|c| c.from.node)
+            .filter(|&id| self.node(id).is_some_and(|node| !node.is_off()))
             .collect()
     }
 

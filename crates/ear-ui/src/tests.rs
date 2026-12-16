@@ -237,12 +237,7 @@ fn a_jack_inside_a_group_can_be_shown_on_the_group() {
     frame(&ctx, &mut editor, &mut patch);
     assert!(
         editor.jacks.spot(group, 1).is_some(),
-        "prise dans le bas du groupe"
-    );
-    let bottom = editor.jacks.bottom(group).expect("bas du groupe mesuré");
-    assert!(
-        bottom > editor.jacks.spot(group, 1).unwrap().y,
-        "la prise se pose sur le bord, sous la place gardée dans le corps"
+        "prise sur le bord bas du groupe"
     );
     let lfo = patch.add_node(ModuleKind::Lfo, [0.0, 0.0]);
     patch
@@ -1014,7 +1009,7 @@ fn the_project_remembers_its_file_and_saves_there_again() {
 }
 
 #[test]
-fn each_setting_has_its_jack_right_under_it() {
+fn each_setting_has_its_jack_on_the_bottom_border() {
     let mut patch = Patch::new();
     let filter = patch.add_node(ModuleKind::Filter, [0.0, 0.0]);
     let compressor = patch.add_node(ModuleKind::Compressor, [400.0, 0.0]);
@@ -1038,29 +1033,40 @@ fn each_setting_has_its_jack_right_under_it() {
     );
     assert!(spots[0].y > 60.0, "sous les réglages : {spots:?}");
 
-    // Compresseur : cinq réglages sur deux lignes ; chaque ligne a ses
-    // prises, et la cinquième est sous le cinquième réglage, à gauche.
+    // Le bord du cadre passe par leur centre.
+    let seen = frame_seen(&ctx, &mut editor, &mut patch, Modifiers::NONE, Vec::new());
+    let anchor = editor.jacks.anchor(filter).expect("module dessiné");
+    let border = seen.frames[&filter].bottom() - anchor.y;
+    assert!(
+        (spots[0].y - border).abs() < 1.5,
+        "{spots:?}, bord à {border}"
+    );
+
+    // Compresseur : cinq réglages, encore sur une seule ligne.
     let spots: Vec<_> = (0..5)
         .map(|param| editor.jacks.spot(compressor, param).expect("prise placée"))
         .collect();
-    assert!(spots[..4].iter().all(|spot| spot.y == spots[0].y));
-    assert!(spots[4].y > spots[0].y + 60.0, "{spots:?}");
-    assert_eq!(spots[4].x, spots[0].x);
+    assert!(
+        spots
+            .windows(2)
+            .all(|w| w[0].x + 40.0 < w[1].x && w[0].y == w[1].y),
+        "{spots:?}"
+    );
 
-    // Séquenceur : dans la colonne de chaque pas, la prise de la case sous
-    // la case, celle de la note sous la note.
+    // Séquenceur : sous chaque pas, la prise de la case puis celle de la
+    // note, sans que deux broches se touchent ; avant eux, les réglages
+    // généraux.
     let first = ear_patch::SEQUENCER_FIRST_STEP_PARAM;
     let steps = ear_patch::SEQUENCER_STEPS;
     let jack = |param| editor.jacks.spot(sequencer, param).expect("prise placée");
+    let mut row: Vec<_> = (0..first).map(jack).collect();
     for step in 0..steps {
-        let (pitch, active) = (jack(first + step), jack(first + steps + step));
-        assert_eq!(pitch.x, active.x, "pas {step}");
-        assert!(pitch.y > active.y, "pas {step}");
+        row.extend([jack(first + steps + step), jack(first + step)]);
     }
-    assert!(jack(first).x < jack(first + 1).x);
     assert!(
-        jack(0).y < jack(first + steps).y,
-        "réglages généraux au-dessus"
+        row.windows(2)
+            .all(|w| w[0].x + crate::PIN_SIZE < w[1].x && w[0].y == w[1].y),
+        "{row:?}"
     );
 
     // Clavier : seul l'octave se module ; les voix et le legato changent
@@ -1124,40 +1130,136 @@ fn frame_with(
 }
 
 #[test]
-fn a_click_on_an_audio_output_mutes_it_and_another_brings_it_back() {
+fn a_click_on_the_speaker_mutes_the_module_and_another_brings_it_back() {
     let mut patch = Patch::new();
+    // Un module sans sortie audio a aussi son haut-parleur.
     let osc = patch.add_node(ModuleKind::Oscillator, [0.0, 0.0]);
-    let lfo = patch.add_node(ModuleKind::Lfo, [0.0, 300.0]);
+    let curve = patch.add_node(ModuleKind::Curve, [0.0, 300.0]);
     let mut editor = editor(&patch);
     let ctx = egui::Context::default();
-    for _ in 0..2 {
+    for id in [osc, curve] {
+        for _ in 0..3 {
+            frame(&ctx, &mut editor, &mut patch);
+        }
+        let seen = frame_seen(
+            &ctx,
+            &mut editor,
+            &mut patch,
+            egui::Modifiers::NONE,
+            Vec::new(),
+        );
+        let place = editor.jacks.speaker(id).expect("haut-parleur");
+        let module = seen.frames[&id];
+        assert!(module.contains_rect(place), "{place:?} dans {module:?}");
+        assert!(module.right() - place.right() < 12.0, "au bord droit");
+
+        let click = |pressed| egui::Event::PointerButton {
+            pos: place.center(),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let mut toggle = |patch: &mut Patch| {
+            let moved = egui::Event::PointerMoved(place.center());
+            frame_with(&ctx, &mut editor, patch, vec![moved]);
+            frame_with(&ctx, &mut editor, patch, vec![click(true)]);
+            frame_with(&ctx, &mut editor, patch, vec![click(false)])
+        };
+        assert_eq!(toggle(&mut patch), [Change::Structure]);
+        assert!(patch.node(id).unwrap().muted, "coupé");
+        assert_eq!(toggle(&mut patch), [Change::Structure]);
+        assert!(!patch.node(id).unwrap().muted, "rétabli");
+    }
+}
+
+#[test]
+fn a_module_that_treats_sound_can_be_bypassed() {
+    let mut patch = Patch::new();
+    let filter = patch.add_node(ModuleKind::Filter, [0.0, 0.0]);
+    let osc = patch.add_node(ModuleKind::Oscillator, [0.0, 300.0]);
+    let mut editor = editor(&patch);
+    let ctx = egui::Context::default();
+    for _ in 0..3 {
         frame(&ctx, &mut editor, &mut patch);
     }
-    // Les sorties audio ont un bouton, pas les sorties de contrôle.
-    let place = editor.jacks.speaker(osc, 0).expect("bouton son");
-    assert!(place.is_positive());
-    assert!(editor.jacks.speaker(lfo, 0).is_none());
-
-    let click = |pressed| egui::Event::PointerButton {
-        pos: place.center(),
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::NONE,
+    // Sans entrée audio, rien à faire passer tout droit.
+    assert!(editor.jacks.bypass(osc).is_none());
+    let place = editor.jacks.bypass(filter).expect("bouton");
+    let speaker = editor.jacks.speaker(filter).unwrap();
+    assert!(place.right() < speaker.left(), "à gauche du haut-parleur");
+    let mut click = |patch: &mut Patch| {
+        let button = |pressed| egui::Event::PointerButton {
+            pos: place.center(),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let moved = egui::Event::PointerMoved(place.center());
+        frame_with(&ctx, &mut editor, patch, vec![moved]);
+        frame_with(&ctx, &mut editor, patch, vec![button(true)]);
+        frame_with(&ctx, &mut editor, patch, vec![button(false)])
     };
-    let mut toggle = |patch: &mut Patch| {
+    assert_eq!(click(&mut patch), [Change::Structure]);
+    let node = patch.node(filter).unwrap();
+    assert!(node.bypassed && !node.muted);
+    assert_eq!(click(&mut patch), [Change::Structure]);
+    assert!(!patch.node(filter).unwrap().bypassed);
+}
+
+#[test]
+fn a_yes_or_no_setting_is_a_box_to_tick() {
+    let mut patch = Patch::new();
+    let curve = patch.add_node(ModuleKind::Curve, [0.0, 0.0]);
+    let mut editor = editor(&patch);
+    let ctx = egui::Context::default();
+    for _ in 0..3 {
+        frame(&ctx, &mut editor, &mut patch);
+    }
+    let jack = editor.jacks.spot(curve, 0).expect("prise de « Boucle »");
+    let jack = editor.jacks.anchor(curve).unwrap() + jack;
+    // Un seul clic suffit, quelque part au-dessus de la prise.
+    let mut click = |patch: &mut Patch, up: f32| {
+        let pos = jack - egui::vec2(0.0, up);
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
         frame_with(
             &ctx,
             &mut editor,
             patch,
-            vec![egui::Event::PointerMoved(place.center()), click(true)],
+            vec![egui::Event::PointerMoved(pos)],
         );
-        frame_with(&ctx, &mut editor, patch, vec![click(false)]);
-        frame(&ctx, &mut editor, patch)
+        frame_with(&ctx, &mut editor, patch, vec![button(true)]);
+        frame_with(&ctx, &mut editor, patch, vec![button(false)]);
+        patch.node(curve).unwrap().param("loop").unwrap()
     };
-    toggle(&mut patch);
-    assert!(patch.node(osc).unwrap().is_muted("out"), "coupé");
-    toggle(&mut patch);
-    assert!(!patch.node(osc).unwrap().is_muted("out"), "rétabli");
+    let up = (2..12)
+        .map(|step| step as f32 * 6.0)
+        .find(|&up| click(&mut patch, up) == 0.0)
+        .expect("une coche au-dessus de la prise");
+    assert_eq!(click(&mut patch, up), 1.0, "recochée");
+}
+
+#[test]
+fn the_jacks_of_the_settings_do_not_make_a_module_taller() {
+    let mut patch = Patch::new();
+    let sequencer = patch.add_node(ModuleKind::Sequencer, [0.0, 0.0]);
+    let compressor = patch.add_node(ModuleKind::Compressor, [0.0, 300.0]);
+    let mut editor = editor(&patch);
+    let ctx = egui::Context::default();
+    for _ in 0..3 {
+        frame(&ctx, &mut editor, &mut patch);
+    }
+    let none = egui::Modifiers::NONE;
+    let seen = frame_seen(&ctx, &mut editor, &mut patch, none, Vec::new());
+    let height = |id| seen.frames[&id].height();
+    // Dix-neuf prises de réglage, contre cinq : une case de plus en hauteur,
+    // et c'est tout.
+    let (tall, short) = (height(sequencer), height(compressor));
+    assert!(tall < short + 35.0, "{tall} contre {short}");
 }
 
 #[test]

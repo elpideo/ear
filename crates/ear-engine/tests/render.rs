@@ -371,7 +371,7 @@ fn a_muted_group_output_lets_no_sound_through() {
     let group = patch.group(&[ids[0], ids[1]]).unwrap();
     let events = reference_events();
     assert!(peak(&render(&patch, SR, 1.0, &events).unwrap()) > 0.01);
-    patch.set_muted(group, "out1", true).unwrap();
+    patch.set_muted(group, true).unwrap();
     assert_eq!(peak(&render(&patch, SR, 1.0, &events).unwrap()), 0.0);
 }
 

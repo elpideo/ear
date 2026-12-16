@@ -843,11 +843,11 @@ mod tests {
         patch
             .connect(PortRef::new(osc, "out"), PortRef::new(out, "in"))
             .unwrap();
-        patch.set_muted(osc, "out", true).unwrap();
+        patch.set_muted(osc, true).unwrap();
         let (_, mut engine) = engine(48_000.0);
         engine.install(compile(&patch).unwrap());
         assert_eq!(run(&mut engine, 0.05), 0.0);
-        patch.set_muted(osc, "out", false).unwrap();
+        patch.set_muted(osc, false).unwrap();
         engine.install(compile(&patch).unwrap());
         assert!(run(&mut engine, 0.05) > 0.1);
     }
@@ -888,16 +888,112 @@ mod tests {
 
         // Filtre coupé : ni lui, ni l'oscillateur, ni le LFO. L'oscillateur
         // partagé s'entend encore par le mixeur.
-        patch.set_muted(filter, "out", true).unwrap();
+        patch.set_muted(filter, true).unwrap();
         engine.install(compile(&patch).unwrap());
         assert!(run(&mut engine, 0.05) > 0.1);
         assert_eq!(work(&engine), (3, 6));
 
         // Tout est coupé au bout : seule la sortie reste.
-        patch.set_muted(mixer, "out", true).unwrap();
+        patch.set_muted(mixer, true).unwrap();
         engine.install(compile(&patch).unwrap());
         assert_eq!(run(&mut engine, 0.05), 0.0);
         assert_eq!(work(&engine), (1, 6));
+    }
+
+    #[test]
+    fn a_muted_curve_leaves_the_setting_where_it_was() {
+        let (mut patch, curve, filter) = curve_patch("100@1s");
+        patch.set_param(filter, "cutoff", 4_000.0).unwrap();
+        let (handle, mut engine) = engine(48_000.0);
+        let mut mute = |engine: &mut Engine, muted| {
+            patch.set_muted(curve, muted).unwrap();
+            engine.install(compile(&patch).unwrap());
+            run(engine, 0.05);
+            let layout = crate::meter_layout(&patch).unwrap();
+            let slot = layout.param_slot(filter.0, 0)?;
+            handle.meters().param_value(slot)
+        };
+        assert_eq!(mute(&mut engine, false), Some(100.0));
+        let full = work(&engine).0;
+        assert_eq!(mute(&mut engine, true), None, "comme sans câble");
+        assert_eq!(work(&engine).0, full - 1, "elle n'est plus calculée");
+        assert_eq!(mute(&mut engine, false), Some(100.0));
+    }
+
+    #[test]
+    fn nothing_is_computed_in_a_muted_group_or_output() {
+        let mut patch = Patch::new();
+        let osc = patch.add_node(ModuleKind::Oscillator, [0.0, 0.0]);
+        let scope = patch.add_node(ModuleKind::Scope, [0.0, 0.0]);
+        let out = patch.add_node(ModuleKind::Output, [0.0, 0.0]);
+        wire(
+            &mut patch,
+            &[(osc, "out", scope, "in"), (osc, "out", out, "in")],
+        );
+        let (_, mut engine) = engine(48_000.0);
+        let group = patch.group(&[osc, scope]).unwrap();
+        for (id, left) in [(group, 1), (out, 2)] {
+            engine.install(compile(&patch).unwrap());
+            assert!(run(&mut engine, 0.05) > 0.1);
+            assert_eq!(work(&engine), (3, 3));
+            patch.set_muted(id, true).unwrap();
+            engine.install(compile(&patch).unwrap());
+            assert_eq!(run(&mut engine, 0.05), 0.0);
+            assert_eq!(work(&engine), (left, 3));
+            patch.set_muted(id, false).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_bypassed_module_gives_what_it_receives() {
+        let mut patch = Patch::new();
+        let osc = patch.add_node(ModuleKind::Oscillator, [0.0, 0.0]);
+        let lfo = patch.add_node(ModuleKind::Lfo, [0.0, 0.0]);
+        let filter = patch.add_node(ModuleKind::Filter, [0.0, 0.0]);
+        let vca = patch.add_node(ModuleKind::Vca, [0.0, 0.0]);
+        let out = patch.add_node(ModuleKind::Output, [0.0, 0.0]);
+        patch.set_param(filter, "cutoff", 100.0).unwrap();
+        patch.set_param(vca, "gain", 0.25).unwrap();
+        wire(
+            &mut patch,
+            &[
+                (osc, "out", filter, "in"),
+                (lfo, "out", filter, "cutoff"),
+                (filter, "out", vca, "in"),
+                (vca, "out", out, "in"),
+            ],
+        );
+        let mut straight = Patch::new();
+        let osc2 = straight.add_node(ModuleKind::Oscillator, [0.0, 0.0]);
+        let out2 = straight.add_node(ModuleKind::Output, [0.0, 0.0]);
+        wire(&mut straight, &[(osc2, "out", out2, "in")]);
+
+        let sound = |patch: &Patch| crate::render(patch, 48_000, 0.1, &[]).unwrap();
+        let expected = sound(&straight);
+        assert!(sound(&patch) != expected);
+        patch.set_bypassed(filter, true).unwrap();
+        patch.set_bypassed(vca, true).unwrap();
+        assert!(sound(&patch) == expected, "deux modules à la suite");
+        let (_, mut engine) = engine(48_000.0);
+        engine.install(compile(&patch).unwrap());
+        run(&mut engine, 0.05);
+        assert_eq!(work(&engine), (2, 5), "ni eux, ni le LFO");
+
+        // Les mêmes dans un groupe : le son y entre et en sort.
+        let group = patch.group(&[filter, vca]).unwrap();
+        assert!(sound(&patch) == expected, "dans un groupe");
+
+        // Le groupe entier, contourné.
+        let inner = patch.subpatch_mut(&[group]).unwrap();
+        inner.set_bypassed(filter, false).unwrap();
+        inner.set_bypassed(vca, false).unwrap();
+        assert!(sound(&patch) != expected);
+        patch.set_bypassed(group, true).unwrap();
+        assert!(sound(&patch) == expected, "un groupe entier");
+
+        // Coupé l'emporte sur contourné.
+        patch.set_muted(group, true).unwrap();
+        assert!(sound(&patch).iter().all(|&x| x == 0.0));
     }
 
     #[test]
@@ -996,7 +1092,7 @@ mod tests {
         assert!((shown - 4_000.0).abs() < 1.0, "trois octaves : {shown}");
 
         // Coupé en aval, plus rien n'est reçu.
-        patch.set_muted(filter, "out", true).unwrap();
+        patch.set_muted(filter, true).unwrap();
         engine.install(compile(&patch).unwrap());
         run(&mut engine, 0.05);
         assert_eq!(cutoff(&patch), None);
@@ -1013,7 +1109,7 @@ mod tests {
             handle.meters().curve_segment(slot)
         };
         let mut mute = |engine: &mut Engine, muted| {
-            patch.set_muted(filter, "out", muted).unwrap();
+            patch.set_muted(filter, muted).unwrap();
             engine.install(compile(&patch).unwrap());
         };
         mute(&mut engine, false);
@@ -1055,12 +1151,12 @@ mod tests {
         let (_, mut engine) = engine(48_000.0);
         engine.install(compile(&patch).unwrap());
         assert!(run(&mut engine, 2.0) > 0.1);
-        patch.set_muted(delay, "out", true).unwrap();
+        patch.set_muted(delay, true).unwrap();
         engine.install(compile(&patch).unwrap());
         run(&mut engine, 0.1);
         // Rétabli, mais plus rien n'y entre.
-        patch.set_muted(delay, "out", false).unwrap();
-        patch.set_muted(osc, "out", true).unwrap();
+        patch.set_muted(delay, false).unwrap();
+        patch.set_muted(osc, true).unwrap();
         engine.install(compile(&patch).unwrap());
         assert_eq!(run(&mut engine, 2.0), 0.0);
     }

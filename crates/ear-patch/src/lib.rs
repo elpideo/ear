@@ -27,7 +27,7 @@ pub use module::{
     CLOCK_WRAP, HARMONICS, KEYBOARD_OCTAVE_CENTER, KEYBOARD_OCTAVES, KEYBOARD_VOICES,
     MATH_OPERATIONS, MAX_VOICES, ModuleCategory, ModuleKind, PARAM_PORT_PREFIX, PIANO_ROLL_BARS,
     Param, Port, SCOPE_DECIMATIONS, SEQUENCER_CHORDS, SEQUENCER_FIRST_STEP_PARAM, SEQUENCER_RATES,
-    SEQUENCER_STEPS, Scale, SignalKind, TEMPO_RANGE, WAVEFORMS, WAVETABLES,
+    SEQUENCER_STEPS, Scale, SignalKind, TEMPO_RANGE, ValueKind, WAVEFORMS, WAVETABLES,
 };
 pub use node_preset::NodePreset;
 pub use pattern::{
@@ -59,7 +59,9 @@ pub use script::{ScriptError, from_script, to_script};
 /// - 12 : bruit filtré en passe-bande autour de la note, sans le réglage
 ///   « Air » propre à la version 11.
 /// - 13 : bruit filtré en deux bandes réglées par leur écart à la note.
-pub const FORMAT_VERSION: u32 = 13;
+/// - 14 : modules coupés en entier, et non plus sortie par sortie ; modules
+///   contournés.
+pub const FORMAT_VERSION: u32 = 14;
 
 /// Identifiant stable d'un nœud : jamais réutilisé au sein d'un patch.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -113,9 +115,19 @@ pub struct Node {
     /// l'échelle 1), quand elle a été étirée.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub program_size: Option<[f32; 2]>,
-    /// Sorties coupées (identifiants) : elles ne laissent passer aucun son.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub muted: Vec<String>,
+    /// Module coupé : il n'est pas calculé, et tout se passe comme si rien
+    /// n'était branché à ses sorties. Avant la version 14, la liste des
+    /// sorties coupées : une seule suffit à couper le module.
+    #[serde(
+        default,
+        skip_serializing_if = "std::ops::Not::not",
+        deserialize_with = "deserialize_muted"
+    )]
+    pub muted: bool,
+    /// Module contourné : il n'est pas calculé, et ses sorties audio donnent
+    /// ce que reçoivent ses entrées audio (voir [`Node::bypass_routes`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bypassed: bool,
 }
 
 /// Note d'un piano roll. Les temps sont en noires depuis le début de la
@@ -133,6 +145,22 @@ pub struct ClipNote {
     /// `:x`, `:y` et `:z`. Pour une percussion : sa variante et sa résonance. Ils ne s'enregistrent pas avec un piano roll.
     #[serde(skip)]
     pub controls: [f32; 3],
+}
+
+/// Relit la coupure d'un module : oui ou non, ou avant la version 14 une
+/// liste de sorties.
+fn deserialize_muted<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Stored {
+        Module(bool),
+        Outputs(Vec<String>),
+    }
+
+    Ok(match Stored::deserialize(deserializer)? {
+        Stored::Module(muted) => muted,
+        Stored::Outputs(outputs) => !outputs.is_empty(),
+    })
 }
 
 fn full_velocity() -> f32 {
@@ -178,7 +206,8 @@ impl Node {
             folder: None,
             collapsed: false,
             program_size: None,
-            muted: Vec::new(),
+            muted: false,
+            bypassed: false,
         };
         node.fill_defaults();
         // Un motif neuf joue tout de suite quelque chose.
@@ -239,11 +268,6 @@ impl Node {
             Some(range) => parse_program(&self.program, range).unwrap_or_default(),
             None => Vec::new(),
         }
-    }
-
-    /// Indique si la sortie `port` est coupée.
-    pub fn is_muted(&self, port: &str) -> bool {
-        self.muted.iter().any(|muted| muted == port)
     }
 
     /// Valeurs des paramètres, dans l'ordre de [`ModuleKind::params`].
@@ -1137,19 +1161,15 @@ impl Patch {
         Ok(())
     }
 
-    /// Coupe ou rétablit le son de la sortie `port` du module `id`.
-    pub fn set_muted(&mut self, id: NodeId, port: &str, muted: bool) -> Result<(), PatchError> {
-        let node = self.node_mut(id)?;
-        if node.output_index(port).is_none() {
-            return Err(PatchError::UnknownOutput {
-                node: id,
-                port: port.to_owned(),
-            });
-        }
-        node.muted.retain(|p| p != port);
-        if muted {
-            node.muted.push(port.to_owned());
-        }
+    /// Coupe ou rétablit le module `id`.
+    pub fn set_muted(&mut self, id: NodeId, muted: bool) -> Result<(), PatchError> {
+        self.node_mut(id)?.muted = muted;
+        Ok(())
+    }
+
+    /// Contourne le module `id`, ou le remet dans le circuit.
+    pub fn set_bypassed(&mut self, id: NodeId, bypassed: bool) -> Result<(), PatchError> {
+        self.node_mut(id)?.bypassed = bypassed;
         Ok(())
     }
 

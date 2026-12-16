@@ -235,7 +235,10 @@ autonome »).
 - [x] Bouton « ? » sur chaque module : rôle, branchement, rôle de chaque
   port et réglage ; aide générale et explication des couleurs des broches
 - [x] Bouton « − / + » pour masquer ou afficher les réglages d'un module
-- [x] Haut-parleur sur chaque sortie audio : un clic coupe son son
+- [x] Haut-parleur dans la barre de chaque module : un clic le coupe
+- [x] Bouton de contournement (bypass) des modules qui traitent le son
+- [x] Forme des prises selon la valeur : continue, entière, oui ou non,
+  impulsion
 - [x] Étape jouée allumée dans le programme du module « Courbe »
 - [x] Potentiomètre câblé qui suit la valeur reçue, en rouge hors limites
 - [x] Clic droit sur une prise : son menu (« Débrancher », « Connecteur
@@ -244,8 +247,8 @@ autonome »).
 ### Charge du moteur
 
 - [x] Les modules qui ne mènent à aucune sortie, aucun enregistreur, aucun
-  oscilloscope ni aucun tempo ne sont pas calculés, ni ceux qu'une sortie
-  coupée sépare du reste
+  oscilloscope ni aucun tempo ne sont pas calculés, ni ceux qu'un module
+  coupé sépare du reste
 - [x] Voix endormies : une voix silencieuse sans note tenue cesse d'être
   calculée, toute sa chaîne avec elle, jusqu'à la note suivante
 
