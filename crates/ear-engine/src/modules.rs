@@ -431,6 +431,11 @@ impl Wavetable {
             phase: 0.0,
         }
     }
+
+    /// Position déplacée par l'entrée du même nom.
+    pub fn shifted(&self, signal: f32) -> f32 {
+        self.position.target() + signal
+    }
 }
 
 impl Module for Wavetable {

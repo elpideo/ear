@@ -10,7 +10,8 @@ use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use ear_patch::{ModuleKind, Patch, PatchError};
 
-use crate::flatten::{FlatId, flatten};
+use crate::flatten::{FlatId, FlatNode, flatten};
+use crate::midi::{MidiAction, MidiEvent};
 use crate::surround::CHANNELS;
 
 /// Nombre de sorties dont le niveau est mesuré.
@@ -21,6 +22,10 @@ pub const SCOPE_SLOTS: usize = 4;
 pub const SCOPE_POINTS: usize = 256;
 /// Nombre de modules « Motif » dont la position de lecture est publiée.
 pub const PATTERN_SLOTS: usize = 16;
+/// Nombre de modules « Courbe » dont le segment joué est publié.
+pub const CURVE_SLOTS: usize = 64;
+/// Nombre de réglages pilotés par un câble dont la valeur est publiée.
+pub const PARAM_SLOTS: usize = 512;
 /// Nombre de transcripteurs dont la note entendue est publiée.
 pub const HEARD_SLOTS: usize = 8;
 /// Nombre d'enregistreurs servis.
@@ -28,6 +33,9 @@ pub const RECORD_SLOTS: usize = 4;
 /// Nombre d'images gardées pour chaque enregistreur, le temps que le
 /// fil d'écriture les lise : plus d'une seconde à 48 kHz.
 pub const RECORD_FRAMES: usize = 1 << 16;
+/// Nombre de notes à envoyer en MIDI gardées, le temps que le fil d'envoi
+/// les lise.
+const MIDI_EVENTS: usize = 1 << 10;
 
 /// Cases partagées entre le moteur et l'interface.
 pub struct MeterBank {
@@ -53,8 +61,17 @@ pub struct MeterBank {
     /// Position de lecture de chaque motif, en temps depuis le début de sa
     /// boucle (bits d'un `f64` ; NaN à l'arrêt).
     patterns: Vec<AtomicU64>,
+    /// Segment joué de chaque courbe, plus un (0 : aucun).
+    curves: Vec<AtomicUsize>,
+    /// Valeur que reçoit chaque réglage piloté par un câble (NaN : aucune).
+    params: Vec<AtomicU32>,
     /// Note entendue par chaque transcripteur, plus un (0 : aucune).
     heard: Vec<AtomicU32>,
+    /// Notes à envoyer en MIDI, en anneau : le module qui les envoie et
+    /// l'action, rangée dans un entier.
+    midi: Vec<(AtomicU64, AtomicU32)>,
+    /// Nombre total de notes envoyées.
+    midi_head: AtomicU64,
 }
 
 impl Default for MeterBank {
@@ -73,7 +90,15 @@ impl Default for MeterBank {
             patterns: (0..PATTERN_SLOTS)
                 .map(|_| AtomicU64::new(f64::NAN.to_bits()))
                 .collect(),
+            curves: (0..CURVE_SLOTS).map(|_| AtomicUsize::new(0)).collect(),
+            params: (0..PARAM_SLOTS)
+                .map(|_| AtomicU32::new(f32::NAN.to_bits()))
+                .collect(),
             heard: zeros(HEARD_SLOTS),
+            midi: (0..MIDI_EVENTS)
+                .map(|_| (AtomicU64::new(0), AtomicU32::new(0)))
+                .collect(),
+            midi_head: AtomicU64::new(0),
         }
     }
 }
@@ -119,6 +144,32 @@ impl MeterBank {
     pub fn pattern_position(&self, slot: usize) -> Option<f64> {
         let cell = self.patterns.get(slot)?;
         Some(f64::from_bits(cell.load(Ordering::Relaxed))).filter(|p| p.is_finite())
+    }
+
+    pub(crate) fn set_curve_segment(&self, slot: usize, segment: Option<usize>) {
+        if let Some(cell) = self.curves.get(slot) {
+            cell.store(segment.map_or(0, |s| s + 1), Ordering::Relaxed);
+        }
+    }
+
+    /// Segment que joue la courbe `slot` ; `None` si elle n'avance pas.
+    pub fn curve_segment(&self, slot: usize) -> Option<usize> {
+        let cell = self.curves.get(slot)?;
+        cell.load(Ordering::Relaxed).checked_sub(1)
+    }
+
+    pub(crate) fn set_param_value(&self, slot: usize, value: Option<f32>) {
+        if let Some(cell) = self.params.get(slot) {
+            cell.store(value.unwrap_or(f32::NAN).to_bits(), Ordering::Relaxed);
+        }
+    }
+
+    /// Valeur que son câble donne au réglage `slot`, dans son unité. Elle
+    /// peut sortir de ses limites : le module s'y arrête, lui. `None` si le
+    /// module n'est pas calculé.
+    pub fn param_value(&self, slot: usize) -> Option<f32> {
+        let cell = self.params.get(slot)?;
+        Some(f32::from_bits(cell.load(Ordering::Relaxed))).filter(|v| !v.is_nan())
     }
 
     pub(crate) fn set_heard(&self, slot: usize, note: Option<u8>) {
@@ -236,6 +287,46 @@ impl MeterBank {
         }
     }
 
+    pub(crate) fn push_midi(&self, event: MidiEvent) {
+        let head = self.midi_head.load(Ordering::Relaxed);
+        let (node, action) = &self.midi[head as usize % MIDI_EVENTS];
+        node.store(event.node, Ordering::Relaxed);
+        action.store(event.action.pack(), Ordering::Relaxed);
+        // Publiée après ses cases : le lecteur la voit entière.
+        self.midi_head.store(head + 1, Ordering::Release);
+    }
+
+    /// Nombre total de notes demandées par les modules « Sortie MIDI ».
+    pub fn midi_head(&self) -> u64 {
+        self.midi_head.load(Ordering::Acquire)
+    }
+
+    /// Ajoute à `out` les notes à envoyer depuis la `from`-ième, et renvoie
+    /// le rang de la suivante. `None` si certaines sont perdues, lues trop
+    /// tard.
+    pub fn read_midi(&self, from: u64, out: &mut Vec<MidiEvent>) -> Option<u64> {
+        let head = self.midi_head();
+        if head - from >= MIDI_EVENTS as u64 {
+            return None;
+        }
+        let start = out.len();
+        for rank in from..head {
+            let (node, action) = &self.midi[rank as usize % MIDI_EVENTS];
+            out.push(MidiEvent {
+                node: node.load(Ordering::Relaxed),
+                action: MidiAction::unpack(action.load(Ordering::Relaxed)),
+            });
+        }
+        // Écrites pendant la lecture, les plus anciennes ont pu être
+        // recouvertes.
+        std::sync::atomic::fence(Ordering::Acquire);
+        if self.midi_head.load(Ordering::Relaxed) >= from + MIDI_EVENTS as u64 {
+            out.truncate(start);
+            return None;
+        }
+        Some(head)
+    }
+
     pub(crate) fn set_notes(&self, notes: u128) {
         self.notes[0].store(notes as u64, Ordering::Relaxed);
         self.notes[1].store((notes >> 64) as u64, Ordering::Relaxed);
@@ -268,6 +359,11 @@ pub struct MeterLayout {
     records: HashMap<FlatId, usize>,
     /// Rang de chaque module « Motif ».
     patterns: HashMap<FlatId, usize>,
+    /// Rang de chaque module « Courbe ».
+    curves: HashMap<FlatId, usize>,
+    /// Case de chaque réglage piloté par un câble : (module, rang du
+    /// réglage).
+    params: HashMap<(FlatId, usize), usize>,
     /// Rang de chaque transcripteur.
     listeners: HashMap<FlatId, usize>,
 }
@@ -288,6 +384,16 @@ impl MeterLayout {
         self.patterns.get(&id).copied()
     }
 
+    /// Rang de la courbe `id`.
+    pub fn curve_slot(&self, id: FlatId) -> Option<usize> {
+        self.curves.get(&id).copied()
+    }
+
+    /// Case du réglage `param` du module `id`, si un câble le pilote.
+    pub fn param_slot(&self, id: FlatId, param: usize) -> Option<usize> {
+        self.params.get(&(id, param)).copied()
+    }
+
     /// Rang du transcripteur `id`.
     pub fn heard_slot(&self, id: FlatId) -> Option<usize> {
         self.listeners.get(&id).copied()
@@ -299,6 +405,34 @@ impl MeterLayout {
     }
 }
 
+/// Entrée qui déplace un réglage du module sans passer par sa prise, et ce
+/// réglage : sur un filtre, l'entrée « Coupure » et le potentiomètre du même
+/// nom.
+pub(crate) fn shifting_input(kind: ModuleKind) -> Option<(usize, usize)> {
+    match kind {
+        ModuleKind::Filter | ModuleKind::Pan | ModuleKind::SurroundPan => Some((1, 0)),
+        ModuleKind::Wavetable => Some((1, 1)),
+        _ => None,
+    }
+}
+
+/// Réglages de `node` qu'un câble pilote, dans l'ordre de leurs cases.
+pub(crate) fn driven_params(node: &FlatNode) -> Vec<usize> {
+    let kind = node.node.kind;
+    let cabled = |port: &usize| !node.sources[*port].is_empty();
+    let mut params: Vec<usize> = (0..node.sources.len())
+        .filter(cabled)
+        .filter_map(|port| kind.param_of_input(port))
+        .collect();
+    if let Some((port, param)) = shifting_input(kind)
+        && cabled(&port)
+        && !params.contains(&param)
+    {
+        params.push(param);
+    }
+    params
+}
+
 /// Répartition des mesures d'un patch, identique à celle que suit le graphe
 /// compilé du même patch.
 pub fn meter_layout(patch: &Patch) -> Result<MeterLayout, PatchError> {
@@ -308,7 +442,21 @@ pub fn meter_layout(patch: &Patch) -> Result<MeterLayout, PatchError> {
     let mut next_record = 0;
     let mut next_pattern = 0;
     let mut next_heard = 0;
+    let mut next_curve = 0;
+    let mut next_param = 0;
     for node in flatten(patch)? {
+        for param in driven_params(&node) {
+            if next_param < PARAM_SLOTS {
+                layout.params.insert((node.id, param), next_param);
+            }
+            next_param += 1;
+        }
+        if node.node.kind == ModuleKind::Curve {
+            if next_curve < CURVE_SLOTS {
+                layout.curves.insert(node.id, next_curve);
+            }
+            next_curve += 1;
+        }
         if node.node.kind == ModuleKind::Transcriber {
             if next_heard < HEARD_SLOTS {
                 layout.listeners.insert(node.id, next_heard);

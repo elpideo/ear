@@ -49,7 +49,8 @@ pub fn forward_changes(
 
 /// Lit les mesures du moteur pour le niveau que l'éditeur affiche : le
 /// niveau de chaque sortie, la trace de chaque oscilloscope, la position
-/// de chaque motif et les touches tenues.
+/// de chaque motif et de chaque courbe, la valeur des réglages pilotés par un
+/// câble et les touches tenues.
 pub fn read_meters(handle: &EngineHandle, patch: &Patch, editor: &mut PatchEditor) {
     let (Ok(layout), Some(level)) = (meter_layout(patch), patch.subpatch(editor.path())) else {
         return;
@@ -64,6 +65,8 @@ pub fn read_meters(handle: &EngineHandle, patch: &Patch, editor: &mut PatchEdito
     let mut levels = HashMap::new();
     let mut scopes = HashMap::new();
     let mut patterns = HashMap::new();
+    let mut curves = HashMap::new();
+    let mut driven = HashMap::new();
     for node in level.nodes() {
         let id = flat_id_at(editor.path(), node.id);
         for output in 0..node.kind.outputs().len() {
@@ -80,9 +83,25 @@ pub fn read_meters(handle: &EngineHandle, patch: &Patch, editor: &mut PatchEdito
         {
             patterns.insert(node.id, position);
         }
+        if let Some(segment) = layout
+            .curve_slot(id)
+            .and_then(|slot| meters.curve_segment(slot))
+        {
+            curves.insert(node.id, segment);
+        }
+        for param in 0..node.kind.params().len() {
+            if let Some(value) = layout
+                .param_slot(id, param)
+                .and_then(|slot| meters.param_value(slot))
+            {
+                driven.insert((node.id, param), value);
+            }
+        }
     }
     editor.set_meters(levels, scopes);
     editor.set_pattern_positions(patterns);
+    editor.set_curve_segments(curves);
+    editor.set_driven_params(driven);
     let mut heard = HashMap::new();
     collect_heard(handle, &layout, patch, &mut Vec::new(), &mut heard);
     editor.set_heard(heard);

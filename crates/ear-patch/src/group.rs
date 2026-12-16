@@ -46,6 +46,40 @@ impl Patch {
         }
         let group = outer.add_node(ModuleKind::SubPatch, [left, top]);
 
+        // Les prises du groupe suivent l'ordre de celles qu'elles montrent :
+        // module par module, de haut en bas, puis prise par prise. L'ordre
+        // où les câbles ont été tirés n'y fait rien.
+        let mut crossing: Vec<(&PortRef, bool)> = self
+            .cables
+            .iter()
+            .filter_map(
+                |cable| match (selected(cable.from.node), selected(cable.to.node)) {
+                    (false, true) => Some((&cable.to, true)),
+                    (true, false) => Some((&cable.from, false)),
+                    _ => None,
+                },
+            )
+            .collect();
+        let place = |&(port, input): &(&PortRef, bool)| {
+            let node = self.node(port.node);
+            let [x, y] = node.map_or([0.0; 2], |node| node.position);
+            let rank = node.and_then(|node| {
+                if input {
+                    node.input_index(&port.port)
+                } else {
+                    node.output_index(&port.port)
+                }
+            });
+            (y, x, rank)
+        };
+        crossing.sort_by(|a, b| {
+            let ((ay, ax, a), (by, bx, b)) = (place(a), place(b));
+            ay.total_cmp(&by).then(ax.total_cmp(&bx)).then(a.cmp(&b))
+        });
+        for (port, input) in crossing {
+            inner.expose(port.clone(), input)?;
+        }
+
         outer.cables.clear();
         for cable in &self.cables {
             let cable = match (selected(cable.from.node), selected(cable.to.node)) {

@@ -1,9 +1,11 @@
 //! Application autonome d'Ear : l'éditeur dans une fenêtre, le son sur la
 //! sortie audio choisie dans le module « Sortie », les notes des claviers
-//! MIDI choisis dans le module « Clavier ».
+//! MIDI choisis dans les modules « Clavier » et « Entrée MIDI », et les notes
+//! envoyées aux appareils choisis dans les modules « Sortie MIDI ».
 
 mod audio;
 mod midi;
+mod midi_out;
 mod remote;
 
 use std::path::PathBuf;
@@ -20,6 +22,7 @@ use parking_lot::Mutex;
 
 use audio::{AudioInput, AudioOutput, SharedFeed};
 use midi::{MidiInputs, MidiSelection};
+use midi_out::MidiOutputs;
 
 /// Intervalle entre deux relevés des périphériques branchés.
 const DEVICE_SCAN: Duration = Duration::from_secs(2);
@@ -143,12 +146,12 @@ fn wanted_input(patch: &Patch) -> Option<Option<String>> {
         .map(|node| node.device.clone())
 }
 
-/// Claviers MIDI demandés par les modules « Clavier » : tous, si l'un d'eux
+/// Claviers MIDI demandés par les modules « Clavier » et « Entrée MIDI » : tous, si l'un d'eux
 /// n'en choisit aucun ou s'il n'y a pas de clavier.
 fn wanted_midi(patch: &Patch) -> MidiSelection {
     let keyboards: Vec<&Node> = all_nodes(patch)
         .into_iter()
-        .filter(|node| node.kind == ModuleKind::Keyboard)
+        .filter(|node| node.kind.is_note_input())
         .collect();
     let named: Option<Vec<String>> = keyboards.iter().map(|k| k.device.clone()).collect();
     match named {
@@ -175,6 +178,7 @@ struct EarApp {
     /// Mène le son de l'entrée au moteur qui joue.
     feed: SharedFeed,
     midi: MidiInputs,
+    midi_out: MidiOutputs,
     devices: Devices,
     last_scan: Option<Instant>,
     playing: bool,
@@ -224,6 +228,7 @@ impl EarApp {
             input_problem: None,
             feed: SharedFeed::default(),
             midi: MidiInputs::default(),
+            midi_out: MidiOutputs::default(),
             devices: Devices::default(),
             last_scan: None,
             playing: false,
@@ -329,6 +334,7 @@ impl EarApp {
                 audio_outputs: audio::output_names(),
                 audio_inputs: audio::input_names(),
                 midi_inputs: midi::input_names(),
+                midi_outputs: midi_out::output_names(),
             };
             self.editor.set_devices(self.devices.clone());
         }
@@ -339,6 +345,26 @@ impl EarApp {
             self.devices.midi_inputs.clone(),
             &self.handle,
         );
+        let engine = self.handle.lock().shared_meters();
+        self.midi_out
+            .update(&self.patch, &self.devices.midi_outputs, engine);
+    }
+
+    /// Donne aux modules « Instrument » le son choisi sur le clavier MIDI,
+    /// quand leur entrée MIDI le suit.
+    fn follow_programs(&mut self) {
+        let mut changed = false;
+        for (channel, program) in self.midi.take_programs() {
+            changed |= self.patch.follow_program(channel, program);
+        }
+        if changed {
+            forward_changes(
+                &mut self.handle.lock(),
+                &self.patch,
+                &[ear_ui::Change::Structure],
+                &mut self.resync,
+            );
+        }
     }
 
     /// Enregistre la session quand le patch n'a plus bougé depuis un moment.
@@ -417,6 +443,7 @@ impl EarApp {
                     },
                     "audio_output": self.output.as_ref().map(|o| o.name.clone()),
                     "midi_keyboards": self.midi.connected(),
+                    "midi_outputs": self.midi_out.connected(),
                 });
                 serde_json::to_string_pretty(&status).unwrap_or_default()
             }
@@ -713,15 +740,21 @@ impl EarApp {
                 [] => ui.weak("Aucun clavier MIDI"),
                 names => ui.label(format!("MIDI : {}", names.join(", "))),
             };
+            let outputs = self.midi_out.connected();
+            if !outputs.is_empty() {
+                ui.label(format!("→ {}", outputs.join(", ")))
+                    .on_hover_text("Appareils où jouent les modules « Sortie MIDI ».");
+            }
             if ui
                 .small_button("↻")
                 .on_hover_text(
-                    "Rechercher les claviers MIDI branchés et les reconnecter. Un clavier \
+                    "Rechercher les appareils MIDI branchés et les reconnecter. Un clavier \
                      branché est d'ordinaire trouvé tout seul en quelques secondes.",
                 )
                 .clicked()
             {
                 self.midi.reset();
+                self.midi_out.reset();
                 self.last_scan = None;
             }
         });
@@ -731,6 +764,7 @@ impl EarApp {
 impl eframe::App for EarApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.update_devices();
+        self.follow_programs();
         self.serve_remote();
         egui::TopBottomPanel::top("ear-transport").show(ctx, |ui| self.transport(ui));
         read_meters(&self.handle.lock(), &self.patch, &mut self.editor);
@@ -744,6 +778,9 @@ impl eframe::App for EarApp {
             &changes,
             &mut self.resync,
         );
+        if changes.contains(&ear_ui::Change::AllNotesOff) {
+            self.midi_out.silence();
+        }
         for request in self.editor.take_recorder_requests() {
             self.recorders
                 .handle(request, &self.patch, f64::from(self.patch.tempo()));
@@ -801,6 +838,15 @@ mod tests {
         // Un second clavier sans choix : tous les claviers sont écoutés.
         patch.add_node(ModuleKind::Keyboard, [0.0, 0.0]);
         assert_eq!(wanted_midi(&patch), MidiSelection::All);
+
+        // Une entrée MIDI choisit son clavier comme un module « Clavier ».
+        let mut input = Patch::new();
+        let midi = input.add_node(ModuleKind::MidiInput, [0.0, 0.0]);
+        input.set_device(midi, Some("Piano".into())).unwrap();
+        assert_eq!(
+            wanted_midi(&input),
+            MidiSelection::Named(vec!["Piano".into()])
+        );
 
         // Une sortie 5.1 passe avant la sortie stéréo.
         assert!(!wants_surround(&patch));

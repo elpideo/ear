@@ -202,6 +202,25 @@ impl Param {
         self.clamp(value)
     }
 
+    /// Indique si `value` tombe dans l'intervalle du paramètre, à un arrondi
+    /// près. Hors de là, le réglage reste à sa limite.
+    pub fn in_range(&self, value: f32) -> bool {
+        let (below, above) = match self.scale {
+            Scale::Linear => [(self.max - self.min) * 1e-3; 2].into(),
+            Scale::Logarithmic => (self.min * 1e-2, self.max * 1e-2),
+        };
+        value >= self.min - below && value <= self.max + above
+    }
+
+    /// Comme [`Param::denormalize`], mais sans s'arrêter aux limites : une
+    /// course de plus de 1 donne une valeur au-delà du maximum.
+    pub fn extrapolate(&self, t: f32) -> f32 {
+        match self.scale {
+            Scale::Linear => self.min + t * (self.max - self.min),
+            Scale::Logarithmic => self.min * (self.max / self.min).powf(t),
+        }
+    }
+
     /// Indique si `value` est une valeur acceptable telle quelle.
     pub fn accepts(&self, value: f32) -> bool {
         value.is_finite() && self.clamp(value) == value
@@ -278,6 +297,10 @@ pub enum ModuleKind {
     SurroundRecorder,
     /// Son du micro (l'entrée audio de l'application autonome).
     Microphone,
+    /// Notes, vélocité et molettes d'un clavier MIDI.
+    MidiInput,
+    /// Envoie des notes à un appareil MIDI, qui les joue avec ses sons.
+    MidiOutput,
     /// Écoute un son et en tire des notes : hauteur, gate et vélocité, qu'une
     /// prise écrit en texte de Motif.
     Transcriber,
@@ -317,6 +340,14 @@ const TRANSCRIBER_OUTPUTS: &[Port] = &[
     port("pitch", "Hauteur", Control),
     port("gate", "Gate", Control),
     port("velocity", "Vélocité", Control),
+];
+/// L'entrée MIDI donne aussi la force de chaque note et la molette de
+/// modulation ; celle de hauteur est comprise dans « Hauteur ».
+const MIDI_INPUT_OUTPUTS: &[Port] = &[
+    port("pitch", "Hauteur", Control),
+    port("gate", "Gate", Control),
+    port("velocity", "Vélocité", Control),
+    port("modulation", "Modulation", Control),
 ];
 /// L'entrée « Vélocité » règle la hauteur du pic de chaque note ; sans
 /// câble, il monte à 1.
@@ -402,6 +433,31 @@ const KEYBOARD_PARAMS: &[Param] = &[
     Param::choice("voices", "Voix", &["1", "2", "4", "6", "8"], 0).structural(),
     Param::choice("legato", "Legato", &["Non", "Oui"], 0).structural(),
 ];
+/// Canaux que peut écouter une entrée MIDI : tous, ou un seul.
+const MIDI_LISTENED: &[&str] = &[
+    "Tous", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16",
+];
+const MIDI_CHANNELS: &[&str] = &[
+    "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16",
+];
+/// Les trois premiers réglages sont ceux du clavier. Huit voix d'office : on
+/// y branche un vrai clavier, joué à deux mains.
+const MIDI_INPUT_PARAMS: &[Param] = &[
+    Param::choice("octave", "Octave", KEYBOARD_OCTAVES, 3),
+    Param::choice("voices", "Voix", &["1", "2", "4", "6", "8"], 4).structural(),
+    Param::choice("legato", "Legato", &["Non", "Oui"], 0).structural(),
+    Param::choice("channel", "Canal", MIDI_LISTENED, 0).structural(),
+    Param::continuous("bend", "Molette", 0.0, 24.0, 2.0, "dt", Linear),
+    Param::choice("follow", "Suivre l'instrument", &["Non", "Oui"], 1).structural(),
+];
+/// Le premier réglage est celui du module « Instrument » : les deux partagent
+/// le même menu.
+const MIDI_OUTPUT_PARAMS: &[Param] = &[
+    Param::choice("program", "Instrument", crate::INSTRUMENTS, 0).structural(),
+    Param::choice("choose", "Son choisi", &["Dans Ear", "Sur l'appareil"], 0).structural(),
+    Param::choice("channel", "Canal", MIDI_CHANNELS, 0).structural(),
+    Param::continuous("level", "Niveau", 0.0, 2.0, 1.0, "", Linear),
+];
 const OSCILLATOR_PARAMS: &[Param] = &[
     Param::choice("waveform", "Forme", WAVEFORMS, 1),
     Param::continuous("tune", "Accord", -36.0, 36.0, 0.0, "dt", Linear),
@@ -464,13 +520,15 @@ const OUTPUT_PARAMS: &[Param] = &[Param::continuous(
     "volume", "Volume", 0.0, 1.0, 0.5, "", Linear,
 )];
 
+/// Partout, les prises d'une note viennent dans le même ordre, en entrée
+/// comme en sortie : hauteur, gate, vélocité. Les câbles ne se croisent pas.
 const SAMPLER_INPUTS: &[Port] = &[
-    port("gate", "Gate", Control),
     port("pitch", "Hauteur", Control),
+    port("gate", "Gate", Control),
 ];
 const INSTRUMENT_INPUTS: &[Port] = &[
-    port("gate", "Gate", Control),
     port("pitch", "Hauteur", Control),
+    port("gate", "Gate", Control),
     port("velocity", "Vélocité", Control),
 ];
 const MIXER_INPUTS: &[Port] = &[
@@ -736,9 +794,10 @@ impl ModuleKind {
     }
 
     /// Tous les modules, dans l'ordre du menu d'ajout.
-    pub const ALL: [ModuleKind; 35] = [
+    pub const ALL: [ModuleKind; 37] = [
         ModuleKind::Tempo,
         ModuleKind::Keyboard,
+        ModuleKind::MidiInput,
         ModuleKind::Sequencer,
         ModuleKind::PianoRoll,
         ModuleKind::Pattern,
@@ -772,12 +831,14 @@ impl ModuleKind {
         ModuleKind::SurroundRecorder,
         ModuleKind::Output,
         ModuleKind::SurroundOutput,
+        ModuleKind::MidiOutput,
     ];
 
     /// Tous les types de module, y compris ceux des sous-patchs.
-    pub const EVERY: [ModuleKind; 38] = [
+    pub const EVERY: [ModuleKind; 40] = [
         ModuleKind::Tempo,
         ModuleKind::Keyboard,
+        ModuleKind::MidiInput,
         ModuleKind::Sequencer,
         ModuleKind::PianoRoll,
         ModuleKind::Pattern,
@@ -811,6 +872,7 @@ impl ModuleKind {
         ModuleKind::SurroundRecorder,
         ModuleKind::Output,
         ModuleKind::SurroundOutput,
+        ModuleKind::MidiOutput,
         ModuleKind::SubPatch,
         ModuleKind::SubInput,
         ModuleKind::SubOutput,
@@ -854,6 +916,8 @@ impl ModuleKind {
             ModuleKind::Recorder => "recorder",
             ModuleKind::SurroundRecorder => "surround_recorder",
             ModuleKind::Microphone => "microphone",
+            ModuleKind::MidiInput => "midi_input",
+            ModuleKind::MidiOutput => "midi_output",
             ModuleKind::Transcriber => "transcriber",
             ModuleKind::Tempo => "tempo",
             ModuleKind::Curve => "curve",
@@ -864,7 +928,9 @@ impl ModuleKind {
     /// leurs anciennes frontières.
     pub fn category(self) -> Option<ModuleCategory> {
         Some(match self {
-            ModuleKind::Microphone | ModuleKind::Keyboard => ModuleCategory::Input,
+            ModuleKind::Microphone | ModuleKind::Keyboard | ModuleKind::MidiInput => {
+                ModuleCategory::Input
+            }
             ModuleKind::Tempo
             | ModuleKind::Sequencer
             | ModuleKind::PianoRoll
@@ -897,7 +963,8 @@ impl ModuleKind {
             | ModuleKind::Recorder
             | ModuleKind::SurroundRecorder
             | ModuleKind::Output
-            | ModuleKind::SurroundOutput => ModuleCategory::Output,
+            | ModuleKind::SurroundOutput
+            | ModuleKind::MidiOutput => ModuleCategory::Output,
             ModuleKind::SubPatch | ModuleKind::SubInput | ModuleKind::SubOutput => return None,
         })
     }
@@ -945,6 +1012,8 @@ impl ModuleKind {
             ModuleKind::Recorder => "Enregistreur",
             ModuleKind::SurroundRecorder => "Enregistreur 5.1",
             ModuleKind::Microphone => "Micro",
+            ModuleKind::MidiInput => "Entrée MIDI",
+            ModuleKind::MidiOutput => "Sortie MIDI",
             ModuleKind::Transcriber => "Transcripteur",
             ModuleKind::Tempo => "Tempo",
             ModuleKind::Curve => "Courbe",
@@ -956,6 +1025,7 @@ impl ModuleKind {
             ModuleKind::Oscillator => OSCILLATOR_INPUTS,
             ModuleKind::Filter => FILTER_INPUTS,
             ModuleKind::Keyboard
+            | ModuleKind::MidiInput
             | ModuleKind::Lfo
             | ModuleKind::Noise
             | ModuleKind::Tempo
@@ -969,7 +1039,7 @@ impl ModuleKind {
             | ModuleKind::Percussion => CLOCK_INPUTS,
             ModuleKind::Curve => CURVE_INPUTS,
             ModuleKind::Scope => SCOPE_INPUTS,
-            ModuleKind::Instrument => INSTRUMENT_INPUTS,
+            ModuleKind::Instrument | ModuleKind::MidiOutput => INSTRUMENT_INPUTS,
             ModuleKind::Sampler => SAMPLER_INPUTS,
             ModuleKind::Delay
             | ModuleKind::Reverb
@@ -996,6 +1066,7 @@ impl ModuleKind {
             ModuleKind::Keyboard | ModuleKind::Sequencer | ModuleKind::PianoRoll => {
                 KEYBOARD_OUTPUTS
             }
+            ModuleKind::MidiInput => MIDI_INPUT_OUTPUTS,
             ModuleKind::Pattern => PATTERN_OUTPUTS,
             ModuleKind::Transcriber => TRANSCRIBER_OUTPUTS,
             ModuleKind::Oscillator
@@ -1025,6 +1096,7 @@ impl ModuleKind {
             | ModuleKind::Scope
             | ModuleKind::Recorder
             | ModuleKind::SurroundRecorder
+            | ModuleKind::MidiOutput
             | ModuleKind::SubPatch => &[],
             ModuleKind::SubInput => BOUNDARY_OUTPUTS,
         }
@@ -1033,6 +1105,8 @@ impl ModuleKind {
     pub fn params(self) -> &'static [Param] {
         match self {
             ModuleKind::Keyboard => KEYBOARD_PARAMS,
+            ModuleKind::MidiInput => MIDI_INPUT_PARAMS,
+            ModuleKind::MidiOutput => MIDI_OUTPUT_PARAMS,
             ModuleKind::Oscillator => OSCILLATOR_PARAMS,
             ModuleKind::Filter => FILTER_PARAMS,
             ModuleKind::Envelope => ENVELOPE_PARAMS,
@@ -1072,6 +1146,11 @@ impl ModuleKind {
     /// Module qui envoie le son aux haut-parleurs, en stéréo ou en 5.1.
     pub fn is_output(self) -> bool {
         matches!(self, ModuleKind::Output | ModuleKind::SurroundOutput)
+    }
+
+    /// Module où entrent les notes jouées au clavier, à l'écran ou en MIDI.
+    pub fn is_note_input(self) -> bool {
+        matches!(self, ModuleKind::Keyboard | ModuleKind::MidiInput)
     }
 
     /// Nombre de canaux qu'écrit un enregistreur ; `None` pour les autres

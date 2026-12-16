@@ -114,6 +114,12 @@ impl SurroundPan {
         self.low = Default::default();
     }
 
+    /// Angle déplacé par l'entrée « Rotation », de -180 à 180 degrés : un
+    /// tour complet revient au même endroit.
+    pub fn shifted(&self, turn: f32) -> f32 {
+        (self.angle.target() + turn * 180.0 + 180.0).rem_euclid(360.0) - 180.0
+    }
+
     /// `turn` déplace le son en plus du réglage : 1 vaut un demi-tour, si
     /// bien que la scie d'un LFO, de -1 à 1, fait un tour complet.
     pub fn process(

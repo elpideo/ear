@@ -412,7 +412,14 @@ impl Parser {
                 let _ = patch.set_sample(id, Some(path));
                 return Ok(());
             }
-            (ModuleKind::Output | ModuleKind::SurroundOutput | ModuleKind::Keyboard, "device")
+            (
+                ModuleKind::Output
+                | ModuleKind::SurroundOutput
+                | ModuleKind::Keyboard
+                | ModuleKind::MidiInput
+                | ModuleKind::MidiOutput,
+                "device",
+            )
             | (ModuleKind::Recorder | ModuleKind::SurroundRecorder, "folder") => {
                 let Some(Token::Text(text)) = self.next() else {
                     return error(line, format!("« {name} » s'écrit entre guillemets"));

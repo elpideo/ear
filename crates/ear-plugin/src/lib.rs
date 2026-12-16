@@ -13,7 +13,7 @@
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
-use ear_engine::{Engine, EngineHandle, compile, engine};
+use ear_engine::{Engine, EngineHandle, MidiMessage, compile, engine};
 use ear_host::{forward_changes, read_meters};
 use ear_patch::{MACRO_COUNT, MacroTarget, Patch};
 use ear_ui::PatchEditor;
@@ -134,10 +134,17 @@ fn macros_to_report(
 }
 
 /// Événement de note, placé à un échantillon du bloc.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq)]
 enum Note {
-    On(u8),
-    Off(u8),
+    On {
+        channel: u8,
+        note: u8,
+        velocity: f32,
+    },
+    Off {
+        channel: u8,
+        note: u8,
+    },
 }
 
 /// Calcule un bloc stéréo en appliquant chaque événement à l'échantillon
@@ -156,8 +163,16 @@ fn render_block(
             position = at;
         }
         match note {
-            Note::On(note) => engine.note_on(note),
-            Note::Off(note) => engine.note_off(note),
+            Note::On {
+                channel,
+                note,
+                velocity,
+            } => engine.midi(MidiMessage::NoteOn {
+                channel,
+                note,
+                velocity,
+            }),
+            Note::Off { channel, note } => engine.midi(MidiMessage::NoteOff { channel, note }),
         }
     }
     engine.process_stereo(&mut left[position..], &mut right[position..]);
@@ -275,8 +290,20 @@ impl Plugin for Ear {
         let events = std::iter::from_fn(|| context.next_event()).filter_map(|event| {
             let at = event.timing() as usize;
             match event {
-                NoteEvent::NoteOn { note, .. } => Some((at, Note::On(note))),
-                NoteEvent::NoteOff { note, .. } => Some((at, Note::Off(note))),
+                NoteEvent::NoteOn {
+                    channel,
+                    note,
+                    velocity,
+                    ..
+                } => Some((
+                    at,
+                    Note::On {
+                        channel,
+                        note,
+                        velocity,
+                    },
+                )),
+                NoteEvent::NoteOff { channel, note, .. } => Some((at, Note::Off { channel, note })),
                 _ => None,
             }
         });
@@ -396,17 +423,21 @@ mod tests {
 
         let mut block = [0.0f32; 512];
         let mut right = [0.0f32; 512];
-        render_block(&mut engine, &mut block, &mut right, [(100, Note::On(60))]);
+        let on = Note::On {
+            channel: 0,
+            note: 60,
+            velocity: 0.8,
+        };
+        let off = Note::Off {
+            channel: 0,
+            note: 60,
+        };
+        render_block(&mut engine, &mut block, &mut right, [(100, on)]);
         assert!(block[..100].iter().all(|&x| x == 0.0));
         assert!(block[101..200].iter().any(|&x| x != 0.0));
 
         // Un événement hors du bloc est quand même appliqué.
-        render_block(
-            &mut engine,
-            &mut block,
-            &mut right,
-            [(9_999, Note::Off(60))],
-        );
+        render_block(&mut engine, &mut block, &mut right, [(9_999, off)]);
         for _ in 0..200 {
             render_block(&mut engine, &mut block, &mut right, []);
         }

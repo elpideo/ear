@@ -155,6 +155,7 @@ impl Patch {
         };
         match node.kind {
             ModuleKind::Keyboard
+            | ModuleKind::MidiInput
             | ModuleKind::Sequencer
             | ModuleKind::PianoRoll
             | ModuleKind::Pattern

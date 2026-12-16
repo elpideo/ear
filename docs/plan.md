@@ -205,6 +205,9 @@ autonome »).
   propre ; retour à la sortie du système si elle disparaît
 - [x] Module « Clavier » : choix du clavier MIDI écouté (tous par défaut),
   claviers branchés en cours de route pris en compte
+- [x] Modules « Entrée MIDI » (vélocité, pédale, molettes, canal, instrument
+  choisi sur le clavier) et « Sortie MIDI » (appareil, canal, instrument).
+  Essayés avec un appareil virtuel, pas encore avec un vrai clavier
 - [x] Module « Enregistreur » : prise en direct en WAV stéréo, et rendu hors
   ligne d'une durée réglée
 
@@ -233,13 +236,16 @@ autonome »).
   port et réglage ; aide générale et explication des couleurs des broches
 - [x] Bouton « − / + » pour masquer ou afficher les réglages d'un module
 - [x] Haut-parleur sur chaque sortie audio : un clic coupe son son
+- [x] Étape jouée allumée dans le programme du module « Courbe »
+- [x] Potentiomètre câblé qui suit la valeur reçue, en rouge hors limites
 - [x] Clic droit sur une prise : son menu (« Débrancher », « Connecteur
   groupe »)
 
 ### Charge du moteur
 
 - [x] Les modules qui ne mènent à aucune sortie, aucun enregistreur, aucun
-  oscilloscope ni aucun tempo ne sont pas calculés
+  oscilloscope ni aucun tempo ne sont pas calculés, ni ceux qu'une sortie
+  coupée sépare du reste
 - [x] Voix endormies : une voix silencieuse sans note tenue cesse d'être
   calculée, toute sa chaîne avec elle, jusqu'à la note suivante
 

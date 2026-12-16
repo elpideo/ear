@@ -295,7 +295,7 @@ pub(crate) struct Percussion {
     decay: f32,
     /// Position à l'échantillon précédent ; `None` à l'arrêt.
     previous: Option<f64>,
-    clock: ClockReader,
+    pub(crate) clock: ClockReader,
     noise: u32,
     sample_rate: f32,
     /// Rang dans la banque de mesures, où publier la position de lecture.

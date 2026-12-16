@@ -11,6 +11,7 @@ use ear_bank::{Envelope, Instrument, Looping, MAX_LAYERS, Target, Wobble, Zone};
 
 use crate::dsp::{Context, MAX_BLOCK, MAX_INPUTS, REFERENCE_NOTE, Smoothed};
 use crate::effects::Module;
+use crate::midi::DEFAULT_VELOCITY;
 
 /// Couches jouées ensemble, notes qui s'éteignent comprises.
 const LAYERS: usize = 3 * MAX_LAYERS;
@@ -18,8 +19,6 @@ const LAYERS: usize = 3 * MAX_LAYERS;
 const STEP: usize = 16;
 /// Au-delà de cette atténuation, en décibels, une couche est finie.
 const SILENCE_DB: f32 = 100.0;
-/// Vélocité d'une note sans câble sur « Vélocité » : la moyenne usuelle.
-const DEFAULT_VELOCITY: f32 = 100.0 / 127.0;
 /// Écart de hauteur qui relance la note sans câble sur « Gate », en
 /// demi-tons : un vibrato n'y suffit pas.
 const NEW_NOTE: f32 = 0.5;
@@ -399,12 +398,12 @@ impl Module for InstrumentVoice {
         connected: [bool; MAX_INPUTS],
         out: &mut [f32],
     ) {
-        let [gates, pitches, velocities, ..] = inputs;
+        let [pitches, gates, velocities, ..] = inputs;
         out.fill(0.0);
         let mut done = 0;
         for i in 0..out.len() {
             let note = REFERENCE_NOTE + 12.0 * pitches[i].clamp(-8.0, 8.0) + self.tune;
-            let strike = if connected[0] {
+            let strike = if connected[1] {
                 let gate = gates[i] > 0.5;
                 let (rise, fall) = (gate && !self.gate, !gate && self.gate);
                 self.gate = gate;
@@ -416,7 +415,7 @@ impl Module for InstrumentVoice {
                 }
                 rise
             } else {
-                connected[1]
+                connected[0]
                     && self
                         .struck
                         .is_none_or(|struck| (note - struck).abs() >= NEW_NOTE)

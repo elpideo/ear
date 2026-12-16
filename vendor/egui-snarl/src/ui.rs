@@ -641,6 +641,53 @@ fn wire_directions(from: &PinResponse, to: &PinResponse) -> Option<(Vec2, Vec2)>
     ))
 }
 
+/// Tolerance of the cutting stroke, in points. (Ajout d'Ear.)
+const CUT_REACH: f32 = 3.0;
+
+/// Does a cutting stroke from `a` to `b` cross this wire? Places where a node
+/// hides the wire do not count. (Ajout d'Ear.)
+fn stroke_cuts(
+    [a, b]: [Pos2; 2],
+    from: &PinResponse,
+    to: &PinResponse,
+    wire_frame_size: f32,
+    style: &SnarlStyle,
+    nodes: &[Rect],
+) -> bool {
+    let (upscale, downscale) = (
+        style.get_upscale_wire_frame(),
+        style.get_downscale_wire_frame(),
+    );
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let steps = (a.distance(b) / CUT_REACH).ceil().clamp(1.0, 4096.0) as u16;
+    (0..=steps)
+        .map(|step| a.lerp(b, f32::from(step) / f32::from(steps)))
+        .filter(|&pos| !nodes.iter().any(|node| node.contains(pos)))
+        .any(|pos| match wire_directions(from, to) {
+            Some((from_dir, to_dir)) => hit_wire_directed(
+                pos,
+                wire_frame_size,
+                upscale,
+                downscale,
+                from.pos,
+                from_dir,
+                to.pos,
+                to_dir,
+                CUT_REACH,
+            ),
+            None => hit_wire(
+                pos,
+                wire_frame_size,
+                upscale,
+                downscale,
+                from.pos,
+                to.pos,
+                CUT_REACH,
+                pick_wire_style(from.wire_style, to.wire_style),
+            ),
+        })
+}
+
 impl<T> Snarl<T> {
     fn draw_background<V>(
         &self,
@@ -746,6 +793,32 @@ impl<T> Snarl<T> {
 
             let mut node_rects = Vec::new();
 
+            // Ctrl + drag on the background draws a stroke that cuts the wires
+            // it crosses. Either button: macOS may report Ctrl + click as a
+            // right click. (Ajout d'Ear.)
+            let cut_id = snarl_id.with("ear-cut");
+            let cut_drag = [PointerButton::Primary, PointerButton::Secondary]
+                .into_iter()
+                .any(|button| bg_r.dragged_by(button));
+            let mut cut_path: Vec<Pos2> =
+                ui.data_mut(|d| d.remove_temp(cut_id)).unwrap_or_default();
+            if bg_r.drag_started() && input.modifiers.ctrl && !input.modifiers.shift {
+                cut_path = ui
+                    .input(|i| i.pointer.press_origin())
+                    .into_iter()
+                    .collect();
+            }
+            let cutting = !cut_path.is_empty();
+            let mut cut_stroke = None;
+            if let (Some(&last), Some(pos)) = (cut_path.last(), input.interact_pos) {
+                if pos != last {
+                    cut_stroke = Some([last, pos]);
+                    cut_path.push(pos);
+                }
+            }
+            let mut cut_nodes = Vec::new();
+            let mut cut_wires = Vec::new();
+
             for node_idx in draw_order {
                 if !self.nodes.contains(node_idx.0) {
                     continue;
@@ -782,6 +855,9 @@ impl<T> Snarl<T> {
                     if snarl_state.is_rect_selection() {
                         node_rects.push((node_idx, response.final_rect));
                     }
+                    if cut_stroke.is_some() {
+                        cut_nodes.push(response.final_rect);
+                    }
                 }
             }
 
@@ -797,6 +873,13 @@ impl<T> Snarl<T> {
                 let Some(to_r) = input_info.get(&wire.in_pin) else {
                     continue;
                 };
+
+                if let Some(stroke) = cut_stroke {
+                    if stroke_cuts(stroke, from_r, to_r, wire_frame_size, style, &cut_nodes) {
+                        cut_wires.push(wire);
+                        continue;
+                    }
+                }
 
                 if !wire_hit && !snarl_state.has_new_wires() && bg_r.hovered() && !bg_r.dragged() {
                     // Try to find hovered wire
@@ -884,13 +967,28 @@ impl<T> Snarl<T> {
                 }
             }
 
+            for wire in cut_wires {
+                let out_pin = OutPin::new(self, wire.out_pin);
+                let in_pin = InPin::new(self, wire.in_pin);
+                viewer.disconnect(&out_pin, &in_pin, self);
+            }
+
+            if cutting {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+                let stroke = Stroke::new(2.0, ui.visuals().error_fg_color);
+                ui.painter().line(cut_path.clone(), stroke);
+                if cut_drag {
+                    ui.data_mut(|d| d.insert_temp(cut_id, cut_path));
+                }
+            }
+
             if bg_r.drag_started_by(PointerButton::Primary) && input.modifiers.shift {
                 let screen_pos = input.interact_pos.unwrap_or_else(|| viewport.center());
                 let graph_pos = snarl_state.screen_pos_to_graph(screen_pos, viewport);
                 snarl_state.start_rect_selection(graph_pos);
             }
 
-            if bg_r.dragged_by(PointerButton::Primary) {
+            if bg_r.dragged_by(PointerButton::Primary) && !cutting {
                 if snarl_state.is_rect_selection() && input.hover_pos.is_some() {
                     let screen_pos = input.hover_pos.unwrap();
                     let graph_pos = snarl_state.screen_pos_to_graph(screen_pos, viewport);

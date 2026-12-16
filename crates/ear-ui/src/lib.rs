@@ -98,6 +98,11 @@ pub struct PatchEditor {
     /// Position de lecture de chaque motif du niveau affiché, en temps
     /// depuis le début de sa boucle.
     pattern_positions: HashMap<NodeId, f64>,
+    /// Segment joué de chaque courbe du niveau affiché.
+    curve_segments: HashMap<NodeId, usize>,
+    /// Valeur que reçoit chaque réglage piloté par un câble : (module, rang
+    /// du réglage).
+    driven_params: HashMap<(NodeId, usize), f32>,
     /// Position de chaque macro chez l'hôte, si elle est connue.
     macro_values: Option<[f32; MACRO_COUNT]>,
     /// Niveau de chaque sortie du niveau affiché : (module, rang de sortie).
@@ -145,8 +150,11 @@ pub struct Devices {
     pub audio_outputs: Vec<String>,
     /// Entrées audio, proposées dans le module « Micro ».
     pub audio_inputs: Vec<String>,
-    /// Entrées MIDI, proposées dans le module « Clavier ».
+    /// Entrées MIDI, proposées dans les modules « Clavier » et « Entrée
+    /// MIDI ».
     pub midi_inputs: Vec<String>,
+    /// Sorties MIDI, proposées dans le module « Sortie MIDI ».
+    pub midi_outputs: Vec<String>,
 }
 
 /// Enregistreur désigné par les groupes à traverser pour l'atteindre et
@@ -265,6 +273,8 @@ impl PatchEditor {
             takes: Vec::new(),
             program_reading: None,
             pattern_positions: HashMap::new(),
+            curve_segments: HashMap::new(),
+            driven_params: HashMap::new(),
             macro_values: None,
         }
     }
@@ -384,6 +394,18 @@ impl PatchEditor {
     /// affiché (absente à l'arrêt) : ses notes jouées s'allument.
     pub fn set_pattern_positions(&mut self, positions: HashMap<NodeId, f64>) {
         self.pattern_positions = positions;
+    }
+
+    /// Donne le segment que joue chaque module « Courbe » du niveau affiché
+    /// (absent à l'arrêt) : il s'allume dans son programme.
+    pub fn set_curve_segments(&mut self, segments: HashMap<NodeId, usize>) {
+        self.curve_segments = segments;
+    }
+
+    /// Donne la valeur que reçoit chaque réglage piloté par un câble : son
+    /// potentiomètre la suit, en rouge si elle sort de ses limites.
+    pub fn set_driven_params(&mut self, values: HashMap<(NodeId, usize), f32>) {
+        self.driven_params = values;
     }
 
     /// Fichier du projet, s'il a été ouvert ou enregistré.
@@ -1274,6 +1296,8 @@ impl PatchEditor {
                 held_notes: self.held_notes,
                 program_reading: self.program_reading,
                 pattern_positions: &self.pattern_positions,
+                curve_segments: &self.curve_segments,
+                driven_params: &self.driven_params,
                 macro_values: self.macro_values,
                 macros: &macros,
                 path: &self.path,

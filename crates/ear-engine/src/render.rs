@@ -8,6 +8,7 @@ use crate::engine::{Engine, Transport, engine};
 use crate::flatten::flat_id_at;
 use crate::graph::compile;
 use crate::meters::meter_layout;
+use crate::midi::{DEFAULT_VELOCITY, MidiMessage};
 use crate::surround::CHANNELS;
 
 /// Événement de note dans un rendu hors ligne.
@@ -131,9 +132,16 @@ fn render_channels<const N: usize>(
             position = at;
         }
         if event.on {
-            engine.note_on(event.note);
+            engine.midi(MidiMessage::NoteOn {
+                channel: 0,
+                note: event.note,
+                velocity: DEFAULT_VELOCITY,
+            });
         } else {
-            engine.note_off(event.note);
+            engine.midi(MidiMessage::NoteOff {
+                channel: 0,
+                note: event.note,
+            });
         }
     }
     let block = channels.each_mut().map(|c| &mut c[position..]);

@@ -45,7 +45,8 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
              mesure, puis redescend à 0 en 4 temps. Elle part du début à chaque lecture ; \
              si son entrée « Déclencheur » est câblée, chaque front montant la relance, \
              lecture lancée ou non. À la fin, elle recommence ou garde sa dernière valeur, \
-             selon « Boucle ».",
+             selon « Boucle ». Pendant qu'elle joue, l'étape en cours s'allume dans le \
+             texte.",
             "Branchée sur la prise d'un réglage, elle en donne la valeur même, dans son \
              unité (Hz, bpm, secondes…), au lieu de déplacer le potentiomètre : « 880 » \
              sur la coupure d'un filtre la met à 880 Hz. Branchée sur une autre entrée, \
@@ -61,6 +62,29 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
             "Branchez « Hauteur » sur l'entrée « Hauteur » d'un oscillateur, et « Gate » \
              sur l'entrée « Gate » d'une enveloppe. Sans clavier, aucune note jouée ne \
              parvient au patch.",
+        ),
+        ModuleKind::MidiInput => (
+            "Reçoit un clavier MIDI en entier : les notes, leur force, la pédale de maintien, \
+             les molettes de hauteur et de modulation. « Reçoit » montre les notes tenues. \
+             Quand on choisit un instrument sur le clavier, les modules « Instrument » \
+             branchés ici le prennent (« Suivre l'instrument »). Les voix sont communes à \
+             toutes les entrées de notes du patch : c'est le plus grand nombre qui compte.",
+            "« Hauteur », « Gate » et « Vélocité » vers un module « Instrument », ou vers un \
+             oscillateur et une enveloppe. « Modulation » vers la prise d'un réglage : la \
+             coupure d'un filtre, par exemple. Une seule entrée de notes suffit : « Entrée \
+             MIDI » ou « Clavier ». Dans le plugin, les molettes, la pédale et le choix de \
+             l'instrument ne sont pas transmis.",
+        ),
+        ModuleKind::MidiOutput => (
+            "Fait jouer un appareil MIDI branché à l'ordinateur, avec ses propres sons : un \
+             clavier, un synthétiseur. Le menu choisit l'instrument sur l'appareil, parmi les \
+             128 de General MIDI ; « Son choisi : Sur l'appareil » lui laisse le sien. Le son \
+             sort de l'appareil, pas d'Ear : il n'est ni traité ni enregistré.",
+            "« Hauteur », « Gate » et « Vélocité » depuis un motif, un séquenceur, un piano \
+             roll ou une entrée MIDI. Pour plusieurs instruments à la fois, un module et un \
+             canal pour chacun ; le canal 10 est celui de la batterie. Si le clavier joue en \
+             double ce que vous y jouez, coupez son « Local Control ». Le module n'envoie rien \
+             dans le plugin.",
         ),
         ModuleKind::Sequencer => (
             "Joue en boucle une suite de huit pas, au tempo. Chaque pas a sa note et peut \
@@ -176,7 +200,7 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
              l'instrument ouvre le menu, rangé par familles. Un instrument qu'on vient de \
              choisir se charge en arrière-plan : ses premières notes peuvent tarder un \
              instant.",
-            "« Gate » et « Hauteur » depuis un clavier, un motif ou un piano roll ; \
+            "« Hauteur » et « Gate » depuis un clavier, un motif ou un piano roll ; \
              « Vélocité » depuis un motif (facultatif). Sortie directement vers la sortie \
              générale ou un effet : l'instrument a déjà son enveloppe. Pour un accord, \
              réglez plusieurs voix sur le clavier.",
@@ -590,6 +614,7 @@ pub(crate) fn port_help(kind: ModuleKind, port: &str, input: bool) -> Option<&'s
     let specific = match (kind, port, input) {
         (
             ModuleKind::Keyboard
+            | ModuleKind::MidiInput
             | ModuleKind::Sequencer
             | ModuleKind::PianoRoll
             | ModuleKind::Pattern
@@ -599,6 +624,7 @@ pub(crate) fn port_help(kind: ModuleKind, port: &str, input: bool) -> Option<&'s
         ) => "Hauteur de la note jouée, en octaves par rapport au do central.",
         (
             ModuleKind::Keyboard
+            | ModuleKind::MidiInput
             | ModuleKind::Sequencer
             | ModuleKind::PianoRoll
             | ModuleKind::Pattern
@@ -606,6 +632,21 @@ pub(crate) fn port_help(kind: ModuleKind, port: &str, input: bool) -> Option<&'s
             "gate",
             false,
         ) => "Vaut 1 tant que la note est tenue, 0 sinon : déclenche les enveloppes.",
+        (ModuleKind::MidiInput, "velocity", false) => "Force de la dernière note jouée, de 0 à 1.",
+        (ModuleKind::MidiInput, "modulation", false) => {
+            "Position de la molette de modulation, de 0 à 1."
+        }
+        (ModuleKind::MidiOutput, "gate", true) => {
+            "La note commence quand il passe à 1 et s'arrête quand il retombe. Sans câble, \
+             rien n'est joué."
+        }
+        (ModuleKind::MidiOutput, "pitch", true) => {
+            "Hauteur, arrondie au demi-ton. Si elle change pendant la note, la nouvelle note \
+             prend la suite."
+        }
+        (ModuleKind::MidiOutput, "velocity", true) => {
+            "Force de la note, de 0 à 1, lue à son début. Sans câble, 0,79 (100 en MIDI)."
+        }
         (ModuleKind::Tempo, "beat", false) => {
             "Vaut 1 pendant la première moitié de chaque temps, pendant la lecture."
         }
@@ -760,12 +801,36 @@ pub(crate) fn param_help(kind: ModuleKind, param: &str) -> Option<&'static str> 
         (ModuleKind::Tempo, "loop") => {
             "Fin du programme : « Oui » le fait recommencer, « Non » garde son dernier tempo."
         }
-        (ModuleKind::Keyboard, "octave") => "Décale toutes les notes d'une à trois octaves.",
-        (ModuleKind::Keyboard | ModuleKind::PianoRoll, "voices") => {
+        (ModuleKind::Keyboard | ModuleKind::MidiInput, "octave") => {
+            "Décale toutes les notes d'une à trois octaves."
+        }
+        (ModuleKind::Keyboard | ModuleKind::MidiInput | ModuleKind::PianoRoll, "voices") => {
             "Nombre de notes jouées à la fois. Au-delà de 1, les modules qui suivent sont \
              dupliqués, un par voix."
         }
-        (ModuleKind::Keyboard, "legato") => {
+        (ModuleKind::MidiInput, "channel") => {
+            "Canal MIDI écouté : utile si le clavier joue son accompagnement sur d'autres canaux."
+        }
+        (ModuleKind::MidiInput, "bend") => {
+            "Course de la molette de hauteur, en demi-tons de chaque côté."
+        }
+        (ModuleKind::MidiInput, "follow") => {
+            "« Oui » : un instrument choisi sur le clavier l'est aussi dans les modules \
+             « Instrument » branchés directement ici (Annuler pour revenir)."
+        }
+        (ModuleKind::MidiOutput, "program") => {
+            "Instrument choisi sur l'appareil, dans l'ordre de General MIDI : le rang 0 est le \
+             programme 1."
+        }
+        (ModuleKind::MidiOutput, "choose") => {
+            "« Dans Ear » : le menu choisit l'instrument de l'appareil. « Sur l'appareil » : \
+             Ear n'y touche pas."
+        }
+        (ModuleKind::MidiOutput, "channel") => {
+            "Canal MIDI où jouer, d'ordinaire un par instrument ; le 10 est celui de la batterie."
+        }
+        (ModuleKind::MidiOutput, "level") => "Multiplie la force des notes.",
+        (ModuleKind::Keyboard | ModuleKind::MidiInput, "legato") => {
             "En monophonie : une note jouée sans relâcher la précédente ne relance pas les \
              enveloppes."
         }
@@ -1115,12 +1180,19 @@ pub(crate) fn show_general_help(ui: &mut Ui) {
         "Câble lâché dans le vide : un menu propose d'ajouter un module déjà branché ; \
          clic ailleurs ou clic droit pour annuler.",
         "Sous chaque réglage, une prise : un câble qui y arrive le module (un signal de 1 \
-         parcourt toute la plage du réglage).",
+         parcourt toute la plage du réglage). Le potentiomètre suit alors la valeur reçue, \
+         en rouge si elle sort de ses limites ; le point sur son arc marque la valeur réglée \
+         à la main.",
+        "Ctrl + glisser sur le fond : tirer un trait rouge qui coupe tous les câbles qu'il \
+         traverse. Un câble caché derrière un module n'est pas coupé. « Annuler » les rend \
+         tous d'un coup.",
         "Clic droit sur un câble (il s'épaissit sous la souris) : le supprimer.",
         "Clic droit sur une broche : son menu. « Débrancher » supprime tous ses câbles ; \
          dans un groupe, « Connecteur groupe » la montre sur le groupe (elle porte alors \
          un T), ou cesse de la montrer.",
-        "Clic sur le haut-parleur d'une sortie audio : couper son son, ou le rétablir.",
+        "Clic sur le haut-parleur d'une sortie audio : couper son son, ou le rétablir. Un \
+         module coupé, ou dont aucune sortie n'est branchée, n'est plus calculé, ni tout ce \
+         qui ne servait qu'à lui.",
         "⌘ + glisser depuis une broche : déplacer ses câbles vers une autre broche ; lâchés \
          sur le fond, ils sont supprimés.",
         "Glisser un potentiomètre : le régler. Maj : réglage fin. Double-clic : valeur par \

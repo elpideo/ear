@@ -18,6 +18,7 @@ mod graph;
 mod instrument;
 mod listen;
 mod meters;
+mod midi;
 mod modules;
 mod percussion;
 mod render;
@@ -34,6 +35,7 @@ pub use meters::{
     HEARD_SLOTS, METER_SLOTS, MeterBank, MeterLayout, PATTERN_SLOTS, RECORD_FRAMES, RECORD_SLOTS,
     SCOPE_POINTS, SCOPE_SLOTS, meter_layout,
 };
+pub use midi::{MidiAction, MidiEvent, MidiMessage};
 pub use render::{
     NoteEvent, RenderError, render, render_recorder, render_stereo, render_surround, render_to_wav,
     render_with, write_wav, write_wav_channels,

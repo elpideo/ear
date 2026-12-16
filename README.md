@@ -19,7 +19,8 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
 - Clic droit sur le fond : ajouter un module (oscillateur, filtre, enveloppe,
   LFO, VCA, sortie).
 - Glisser d'une sortie vers une entrée pour câbler ; clic droit sur un câble
-  pour le supprimer, sur une broche pour la débrancher. Un câble lâché dans
+  pour le supprimer, sur une broche pour la débrancher. Ctrl + glisser sur
+  le fond coupe tous les câbles que le trait traverse. Un câble lâché dans
   le vide propose d'ajouter un module déjà branché. Les connexions invalides
   sont refusées.
 - Chaque réglage a sa prise, juste en dessous : un câble qui y arrive le
@@ -28,6 +29,10 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   et sous sa note. Le nombre de voix, le legato et l'accord du séquenceur, qui
   changent la forme du graphe, n'en ont pas. Un module replié garde à gauche
   ses prises câblées.
+- Un potentiomètre câblé suit la valeur qu'il reçoit ; il devient rouge si
+  elle sort de ses limites, où le module s'arrête. Un point sur son arc
+  marque la valeur réglée à la main. Les entrées « Coupure » du filtre,
+  « Position » et « Rotation » font bouger de même leur potentiomètre.
 - Glisser un potentiomètre pour le régler (Maj : réglage fin, double-clic :
   valeur par défaut). Un double-clic sur la valeur affichée dessous permet
   de la saisir au clavier (« 2k » ou « 2 kHz » pour 2 000 Hz) ; Entrée
@@ -112,7 +117,8 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   en 4 temps. Il part à chaque lecture, ou à chaque front de son entrée
   « Déclencheur ». Branché sur la prise d'un réglage, il en donne la valeur
   même, dans son unité : `880` sur la coupure d'un filtre la met à 880 Hz,
-  `60@20s 120@10s` sur le tempo le pilote.
+  `60@20s 120@10s` sur le tempo le pilote. L'étape jouée s'allume dans le
+  texte.
 - Son programme s'écrit en texte, à la manière de la mini-notation de
   Strudel : `60@20s 120@10s >40@5s` joue 20 s à 60 bpm, 10 s à 120, puis
   descend vers 40 en 5 s. Une durée se donne en secondes (`s`), en temps
@@ -163,7 +169,10 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   devient gris), un autre le rétablit. Une sortie dont le signal dépasse 1
   (et serait écrêté à la sortie générale) devient rouge pendant 3 secondes.
 - Le moteur ne calcule que les modules qui mènent quelque part (sortie,
-  enregistreur, oscilloscope, tempo). Une voix silencieuse depuis un
+  enregistreur, oscilloscope, tempo). Un module coupé par son haut-parleur,
+  ou dont aucune sortie n'est branchée, ne l'est pas, ni, de proche en
+  proche, ceux qui ne servaient qu'à lui. Rétablie, une courbe reprend où
+  elle en serait sans la coupure. Une voix silencieuse depuis un
   instant, sans note tenue, s'endort : sa chaîne n'est plus calculée
   jusqu'à la note suivante. Une chaîne qui ne retombe jamais au silence
   (un oscillateur branché sans enveloppe) reste éveillée.
@@ -189,6 +198,14 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   joué, calé sur la double croche, dans le presse-papier, et « Créer un
   Motif » ajoute un module « Motif » qui le rejoue, branché à la place du
   clavier.
+- Le module « Entrée MIDI » reçoit un clavier MIDI en entier : notes et leur
+  force, pédale de maintien, molettes de hauteur et de modulation. Un
+  instrument choisi sur le clavier l'est aussi dans les modules
+  « Instrument » branchés sur lui. Le module « Sortie MIDI » fait jouer les
+  sons d'un appareil MIDI : il choisit son instrument, parmi les 128 de
+  General MIDI, et lui envoie les notes d'un motif, d'un séquenceur ou d'un
+  clavier. Si un clavier joue alors chaque note en double, coupez son
+  « Local Control ». Application autonome seulement, pour la sortie.
 - Le module « Enregistreur » écrit en WAV stéréo ce qui lui arrive :
   « ● Enregistrer » en direct, « Rendre hors ligne » pour la durée réglée.
   Les fichiers vont dans Musique/Ear, ou dans le dossier choisi.
@@ -235,10 +252,11 @@ macro 1 = filtre.cutoff
   ne modifie pas le patch.
 
 Les types de module sont ceux du format de fichier : `keyboard`,
+`midi_input`, `midi_output`,
 `sequencer`, `piano_roll`, `oscillator`, `wavetable`, `noise`, `sampler`,
 `filter`, `envelope`, `lfo`, `vca`, `mixer`, `pan`, `surround_pan`, `math`,
 `distortion`, `compressor`, `chorus`, `phaser`, `delay`, `reverb`, `scope`,
-`recorder`, `surround_recorder`, `output`, `surround_output`. Le périphérique d'une sortie ou d'un clavier s'écrit
+`recorder`, `surround_recorder`, `output`, `surround_output`. Le périphérique d'une sortie, d'un clavier ou d'un module MIDI s'écrit
 `device="Nom"`, le dossier d'un enregistreur `folder="/chemin"`.
 
 ## Développement

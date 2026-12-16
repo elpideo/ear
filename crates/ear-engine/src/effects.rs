@@ -643,7 +643,7 @@ impl Module for Sampler {
         let length = data.samples.len() as f64;
         let base_speed = f64::from(data.rate / ctx.sample_rate);
         for (i, out) in out.iter_mut().enumerate() {
-            let gate = inputs[0][i] > 0.5;
+            let gate = inputs[1][i] > 0.5;
             if gate && !self.gate {
                 self.position = 0.0;
                 self.playing = true;
@@ -664,7 +664,7 @@ impl Module for Sampler {
             };
             *out = (current + (next - current) * fraction) * level;
 
-            let speed = base_speed * f64::from(inputs[1][i].clamp(-8.0, 8.0).exp2());
+            let speed = base_speed * f64::from(inputs[0][i].clamp(-8.0, 8.0).exp2());
             self.position += speed;
             if self.position >= length {
                 if self.looped {
@@ -849,7 +849,7 @@ mod tests {
         gate[100..300].fill(1.0);
         gate[2_000..2_100].fill(1.0);
         let mut sampler = ready(Sampler::new(Some(ramp_sample())), &[1.0, 0.0]);
-        let out = run(&mut sampler, &[&gate], 4_000);
+        let out = run(&mut sampler, &[&[0.0; 4_000], &gate], 4_000);
         assert_eq!(peak(&out[..100]), 0.0, "rien avant le gate");
         assert!(
             (out[600] - 0.5).abs() < 1e-3,
@@ -868,7 +868,7 @@ mod tests {
         gate[0..10].fill(1.0);
         let octave_up = vec![1.0; 2_000];
         let mut sampler = ready(Sampler::new(Some(ramp_sample())), &[1.0, 0.0]);
-        let out = run(&mut sampler, &[&gate, &octave_up], 2_000);
+        let out = run(&mut sampler, &[&octave_up, &gate], 2_000);
         assert!((out[250] - 0.5).abs() < 1e-3, "deux fois plus vite");
         assert_eq!(peak(&out[500..]), 0.0);
     }
@@ -878,11 +878,11 @@ mod tests {
         let mut gate = vec![0.0; 3_000];
         gate[0..10].fill(1.0);
         let mut looping = ready(Sampler::new(Some(ramp_sample())), &[1.0, 1.0]);
-        let out = run(&mut looping, &[&gate], 3_000);
+        let out = run(&mut looping, &[&[0.0; 3_000], &gate], 3_000);
         assert!((out[2_500] - 0.5).abs() < 1e-3);
 
         let mut empty = ready(Sampler::new(None), &[1.0, 0.0]);
-        assert_eq!(peak(&run(&mut empty, &[&gate], 3_000)), 0.0);
+        assert_eq!(peak(&run(&mut empty, &[&[0.0; 3_000], &gate], 3_000)), 0.0);
     }
 
     #[test]

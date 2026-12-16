@@ -80,6 +80,30 @@ impl Timeline {
         from + (segment.to - from) * progress
     }
 
+    /// Rattrape une absence de `seconds` secondes et `beats` temps, aussi
+    /// longue soit-elle : les tours entiers d'un programme en boucle sont
+    /// sautés d'un coup.
+    pub fn skip(&mut self, seconds: f64, beats: f64) {
+        if seconds <= 0.0 {
+            return;
+        }
+        let rate = beats / seconds;
+        let turn: f64 = self
+            .segments
+            .iter()
+            .map(|segment| match segment.unit {
+                Unit::Seconds => f64::from(segment.length),
+                Unit::Beats => f64::from(segment.length) / rate,
+            })
+            .sum();
+        let seconds = if self.looping && turn > 0.0 && turn.is_finite() {
+            seconds % turn
+        } else {
+            seconds
+        };
+        self.advance(seconds, seconds * rate);
+    }
+
     /// Avance de `seconds` secondes, pendant lesquelles passent `beats`
     /// temps. Un segment fini laisse la place au suivant, qui prend le reste
     /// du temps.
@@ -162,6 +186,20 @@ mod tests {
         t.looping = false;
         t.advance(10.0, 0.0);
         assert_eq!(t.value(), 80.0, "fini, il garde la dernière valeur");
+    }
+
+    #[test]
+    fn a_long_absence_is_caught_up_at_once() {
+        // Tour de 3 s : 1 s, puis 4 temps à 2 temps par seconde.
+        let mut t = timeline("60@1s 70@4t");
+        t.advance(0.5, 1.0);
+        t.skip(3_000.0, 6_000.0);
+        assert_eq!(t.index(), Some(0));
+        t.skip(3_001.0, 6_002.0);
+        assert_eq!(t.index(), Some(1));
+        t.looping = false;
+        t.skip(3_000.0, 6_000.0);
+        assert_eq!(t.value(), 70.0, "fini");
     }
 
     #[test]

@@ -11,6 +11,7 @@ use std::sync::Arc;
 use crate::graph::{CompiledGraph, compile_with};
 use crate::listen::InputTap;
 use crate::meters::MeterBank;
+use crate::midi::{DEFAULT_VELOCITY, MIDI_CHANNELS, MidiMessage};
 use crate::samples::SampleCache;
 use crate::surround::{CHANNELS, downmix};
 
@@ -52,6 +53,7 @@ enum Message {
     },
     NoteOn(u8),
     NoteOff(u8),
+    Midi(MidiMessage),
     AllNotesOff,
     Playback {
         playing: bool,
@@ -102,9 +104,12 @@ pub fn engine(sample_rate: f32) -> (EngineHandle, Engine) {
         playback_loop: None,
         macros: [None; MACRO_COUNT],
         meters,
-        held: [0; MAX_HELD_NOTES],
+        held: [(0, None); MAX_HELD_NOTES],
         held_len: 0,
         down: 0,
+        channels: u16::MAX,
+        bends: [0.0; MIDI_CHANNELS],
+        modulations: [0.0; MIDI_CHANNELS],
         current: None,
         previous: None,
         fading: false,
@@ -158,7 +163,15 @@ impl EngineHandle {
         self.meters.clone()
     }
 
-    /// Joue une note, comme le ferait le clavier MIDI (clavier à l'écran).
+    /// Transmet un message d'un clavier MIDI.
+    pub fn midi(&mut self, message: MidiMessage) -> Result<(), EngineError> {
+        self.messages
+            .push(Message::Midi(message))
+            .map_err(|_| EngineError::QueueFull)
+    }
+
+    /// Joue une note du clavier à l'écran : seuls les modules « Clavier »
+    /// l'entendent.
     pub fn note_on(&mut self, note: u8) -> Result<(), EngineError> {
         self.messages
             .push(Message::NoteOn(note))
@@ -229,11 +242,17 @@ pub struct Engine {
     macros: [Option<f32>; MACRO_COUNT],
     /// Mesures destinées à l'interface.
     meters: Arc<MeterBank>,
-    /// En monophonie : notes tenues, de la plus ancienne à la plus récente.
-    held: [u8; MAX_HELD_NOTES],
+    /// En monophonie : notes tenues et leur canal, de la plus ancienne à la plus récente.
+    held: [(u8, Option<u8>); MAX_HELD_NOTES],
     held_len: usize,
     /// Touches enfoncées, un bit par note MIDI : pour l'affichage.
     down: u128,
+    /// Canaux MIDI écoutés par le graphe courant, un bit par canal : les
+    /// notes des autres ne prennent pas de voix.
+    channels: u16,
+    /// Molettes de hauteur et de modulation de chaque canal.
+    bends: [f32; MIDI_CHANNELS],
+    modulations: [f32; MIDI_CHANNELS],
     current: Option<Box<CompiledGraph>>,
     /// Graphe sortant, pendant un fondu.
     previous: Option<Box<CompiledGraph>>,
@@ -305,6 +324,7 @@ impl Engine {
     /// de voix change, les notes tenues sont relâchées.
     fn adopt_voice_settings(&mut self, graph: &CompiledGraph) {
         self.legato = graph.legato();
+        self.channels = graph.channels();
         let count = graph.voices().clamp(1, MAX_VOICES);
         if count != self.voice_count {
             self.voice_count = count;
@@ -353,36 +373,91 @@ impl Engine {
         }
     }
 
+    /// Message d'un clavier MIDI.
+    pub fn midi(&mut self, message: MidiMessage) {
+        match message {
+            MidiMessage::NoteOn {
+                channel,
+                note,
+                velocity,
+            } => {
+                if self.channels >> (channel & 15) & 1 == 1 {
+                    self.press(note, Some(channel & 15), velocity);
+                }
+            }
+            MidiMessage::NoteOff { channel, note } => self.release(note, Some(channel & 15)),
+            MidiMessage::Bend { channel, value } => {
+                self.bends[usize::from(channel & 15)] = value;
+                self.turn_wheels(channel & 15);
+            }
+            MidiMessage::Modulation { channel, value } => {
+                self.modulations[usize::from(channel & 15)] = value;
+                self.turn_wheels(channel & 15);
+            }
+        }
+    }
+
+    /// Donne la position des molettes d'un canal aux voix qui y jouent.
+    fn turn_wheels(&mut self, channel: u8) {
+        for voice in &mut self.voices {
+            if voice.channel == Some(channel) {
+                voice.bend = self.bends[usize::from(channel)];
+                voice.modulation = self.modulations[usize::from(channel)];
+            }
+        }
+    }
+
+    /// Enfoncement d'une touche du clavier à l'écran.
+    pub fn note_on(&mut self, note: u8) {
+        self.press(note, None, DEFAULT_VELOCITY);
+    }
+
+    /// Relâchement d'une touche du clavier à l'écran.
+    pub fn note_off(&mut self, note: u8) {
+        self.release(note, None);
+    }
+
+    /// Fait jouer à la voix `index` une note du canal `channel`.
+    fn assign(&mut self, index: usize, note: u8, channel: Option<u8>) {
+        let wheel = |wheels: &[f32; MIDI_CHANNELS]| channel.map_or(0.0, |c| wheels[usize::from(c)]);
+        let (bend, modulation) = (wheel(&self.bends), wheel(&self.modulations));
+        let voice = &mut self.voices[index];
+        voice.note = f32::from(note);
+        voice.channel = channel;
+        voice.bend = bend;
+        voice.modulation = modulation;
+        voice.gate = true;
+    }
+
     /// Enfoncement d'une touche.
     ///
     /// En monophonie, la dernière note jouée a la priorité. En polyphonie,
     /// la note prend une voix libre (celle relâchée depuis le plus
     /// longtemps) ou, à défaut, la voix enfoncée depuis le plus longtemps.
-    pub fn note_on(&mut self, note: u8) {
+    fn press(&mut self, note: u8, channel: Option<u8>, velocity: f32) {
         self.clock += 1;
         self.down |= 1 << (note & 127);
         if self.voice_count == 1 {
-            self.release_held(note);
+            self.release_held(note, channel);
             let overlapping = self.held_len > 0;
             if self.held_len == MAX_HELD_NOTES {
                 self.held.copy_within(1.., 0);
                 self.held_len -= 1;
             }
-            self.held[self.held_len] = note;
+            self.held[self.held_len] = (note, channel);
             self.held_len += 1;
+            self.assign(0, note, channel);
             let voice = &mut self.voices[0];
-            voice.note = f32::from(note);
-            voice.gate = true;
+            voice.velocity = velocity;
             if !(self.legato && overlapping) {
                 voice.trigger = voice.trigger.wrapping_add(1);
             }
             return;
         }
-        let pitch = f32::from(note);
         let candidates = 0..self.voice_count;
         let same_note = candidates
             .clone()
-            .find(|&v| self.voices[v].gate && self.voices[v].note == pitch);
+            .find(|&v| self.voices[v].plays(note, channel));
         let free = candidates
             .clone()
             .filter(|&v| !self.voices[v].gate)
@@ -391,31 +466,29 @@ impl Engine {
         let Some(index) = same_note.or(free).or(oldest) else {
             return;
         };
+        self.assign(index, note, channel);
         let voice = &mut self.voices[index];
-        voice.note = pitch;
-        voice.gate = true;
+        voice.velocity = velocity;
         voice.trigger = voice.trigger.wrapping_add(1);
         self.ages[index] = self.clock;
     }
 
     /// Relâchement d'une touche. En monophonie, si d'autres touches sont
     /// encore tenues, la plus récente reprend la main sans réattaquer.
-    pub fn note_off(&mut self, note: u8) {
+    fn release(&mut self, note: u8, channel: Option<u8>) {
         self.clock += 1;
         self.down &= !(1 << (note & 127));
         if self.voice_count == 1 {
-            self.release_held(note);
+            self.release_held(note, channel);
             match self.held[..self.held_len].last() {
-                Some(&previous) => self.voices[0].note = f32::from(previous),
+                Some(&(previous, channel)) => self.assign(0, previous, channel),
                 None => self.voices[0].gate = false,
             }
             return;
         }
-        let pitch = f32::from(note);
         for index in 0..self.voice_count {
-            let voice = &mut self.voices[index];
-            if voice.gate && voice.note == pitch {
-                voice.gate = false;
+            if self.voices[index].plays(note, channel) {
+                self.voices[index].gate = false;
                 self.ages[index] = self.clock;
             }
         }
@@ -435,8 +508,9 @@ impl Engine {
         }
     }
 
-    fn release_held(&mut self, note: u8) {
-        if let Some(index) = self.held[..self.held_len].iter().position(|&n| n == note) {
+    fn release_held(&mut self, note: u8, channel: Option<u8>) {
+        let held = &self.held[..self.held_len];
+        if let Some(index) = held.iter().position(|&key| key == (note, channel)) {
             self.held.copy_within(index + 1..self.held_len, index);
             self.held_len -= 1;
         }
@@ -474,6 +548,7 @@ impl Engine {
                 }
                 Ok(Message::NoteOn(note)) => self.note_on(note),
                 Ok(Message::NoteOff(note)) => self.note_off(note),
+                Ok(Message::Midi(message)) => self.midi(message),
                 Ok(Message::AllNotesOff) => self.all_notes_off(),
                 Ok(Message::Playback { playing, tempo }) => {
                     if playing && !self.transport.playing {
@@ -775,6 +850,219 @@ mod tests {
         patch.set_muted(osc, "out", false).unwrap();
         engine.install(compile(&patch).unwrap());
         assert!(run(&mut engine, 0.05) > 0.1);
+    }
+
+    /// Câbles d'un patch de test, donnés par leurs prises.
+    fn wire(patch: &mut Patch, cables: &[(NodeId, &str, NodeId, &str)]) {
+        for &(from, output, to, input) in cables {
+            patch
+                .connect(PortRef::new(from, output), PortRef::new(to, input))
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn what_only_feeds_a_muted_output_is_not_computed() {
+        let mut patch = Patch::new();
+        let lfo = patch.add_node(ModuleKind::Lfo, [0.0, 0.0]);
+        let osc = patch.add_node(ModuleKind::Oscillator, [0.0, 0.0]);
+        let filter = patch.add_node(ModuleKind::Filter, [0.0, 0.0]);
+        let shared = patch.add_node(ModuleKind::Oscillator, [0.0, 0.0]);
+        let mixer = patch.add_node(ModuleKind::Mixer, [0.0, 0.0]);
+        let out = patch.add_node(ModuleKind::Output, [0.0, 0.0]);
+        wire(
+            &mut patch,
+            &[
+                (lfo, "out", osc, "param:tune"),
+                (osc, "out", filter, "in"),
+                (shared, "out", filter, "in"),
+                (filter, "out", mixer, "in1"),
+                (shared, "out", mixer, "in2"),
+                (mixer, "out", out, "in"),
+            ],
+        );
+        let (_, mut engine) = engine(48_000.0);
+        engine.install(compile(&patch).unwrap());
+        run(&mut engine, 0.01);
+        assert_eq!(work(&engine), (6, 6));
+
+        // Filtre coupé : ni lui, ni l'oscillateur, ni le LFO. L'oscillateur
+        // partagé s'entend encore par le mixeur.
+        patch.set_muted(filter, "out", true).unwrap();
+        engine.install(compile(&patch).unwrap());
+        assert!(run(&mut engine, 0.05) > 0.1);
+        assert_eq!(work(&engine), (3, 6));
+
+        // Tout est coupé au bout : seule la sortie reste.
+        patch.set_muted(mixer, "out", true).unwrap();
+        engine.install(compile(&patch).unwrap());
+        assert_eq!(run(&mut engine, 0.05), 0.0);
+        assert_eq!(work(&engine), (1, 6));
+    }
+
+    #[test]
+    fn only_a_tempo_that_serves_is_computed() {
+        let mut patch = Patch::new();
+        patch.add_node(ModuleKind::Tempo, [0.0, 0.0]);
+        let spare = patch.add_node(ModuleKind::Tempo, [0.0, 0.0]);
+        let roll = patch.add_node(ModuleKind::PianoRoll, [0.0, 0.0]);
+        let (_, mut engine) = engine(48_000.0);
+        engine.install(compile(&patch).unwrap());
+        run(&mut engine, 0.01);
+        assert_eq!(work(&engine).0, 1, "celui qui règle le tempo du patch");
+        // Une horloge câblée compte toujours, pour ne pas prendre de retard.
+        wire(&mut patch, &[(spare, "position", roll, "clock")]);
+        engine.install(compile(&patch).unwrap());
+        run(&mut engine, 0.01);
+        assert_eq!(work(&engine).0, 2);
+    }
+
+    /// Courbe qui pilote la coupure d'un filtre, et son oscillateur.
+    fn curve_patch(program: &str) -> (Patch, NodeId, NodeId) {
+        let mut patch = Patch::new();
+        let osc = patch.add_node(ModuleKind::Oscillator, [0.0, 0.0]);
+        let curve = patch.add_node(ModuleKind::Curve, [0.0, 0.0]);
+        let filter = patch.add_node(ModuleKind::Filter, [0.0, 0.0]);
+        let out = patch.add_node(ModuleKind::Output, [0.0, 0.0]);
+        patch.set_program(curve, program.to_owned()).unwrap();
+        wire(
+            &mut patch,
+            &[
+                (osc, "out", filter, "in"),
+                (curve, "out", filter, "param:cutoff"),
+                (filter, "out", out, "in"),
+            ],
+        );
+        (patch, curve, filter)
+    }
+
+    #[test]
+    fn a_curve_shows_its_segment_and_the_value_it_gives() {
+        let (patch, curve, filter) = curve_patch("117@1s 800@1s 50000@1s");
+        let layout = crate::meter_layout(&patch).unwrap();
+        let (handle, mut engine) = engine(48_000.0);
+        engine.install(compile(&patch).unwrap());
+        let seen = || {
+            let meters = handle.meters();
+            (
+                meters.curve_segment(layout.curve_slot(curve.0).unwrap()),
+                meters.param_value(layout.param_slot(filter.0, 0).unwrap()),
+            )
+        };
+        assert_eq!(layout.param_slot(filter.0, 1), None, "réglage sans câble");
+        run(&mut engine, 0.1);
+        assert_eq!(seen(), (None, Some(117.0)), "à l'arrêt");
+        engine.set_host_transport(true, Some(120.0), Some(0.0));
+        run(&mut engine, 0.5);
+        assert_eq!(seen(), (Some(0), Some(117.0)));
+        run(&mut engine, 1.0);
+        assert_eq!(seen(), (Some(1), Some(800.0)));
+        // Hors limites, la valeur reçue reste telle quelle.
+        run(&mut engine, 1.0);
+        assert_eq!(seen(), (Some(2), Some(50_000.0)));
+        assert!(!ModuleKind::Filter.params()[0].in_range(50_000.0));
+    }
+
+    #[test]
+    fn an_input_that_shifts_a_knob_is_shown_on_it() {
+        // Un signal constant sur l'entrée « Coupure », pas sur la prise du
+        // potentiomètre.
+        let mut patch = Patch::new();
+        let osc = patch.add_node(ModuleKind::Oscillator, [0.0, 0.0]);
+        let curve = patch.add_node(ModuleKind::Curve, [0.0, 0.0]);
+        let filter = patch.add_node(ModuleKind::Filter, [0.0, 0.0]);
+        let out = patch.add_node(ModuleKind::Output, [0.0, 0.0]);
+        patch.set_program(curve, "1".to_owned()).unwrap();
+        patch.set_param(filter, "cutoff", 500.0).unwrap();
+        patch.set_param(filter, "mod_amount", 3.0).unwrap();
+        wire(
+            &mut patch,
+            &[
+                (osc, "out", filter, "in"),
+                (curve, "out", filter, "cutoff"),
+                (filter, "out", out, "in"),
+            ],
+        );
+        let (handle, mut engine) = engine(48_000.0);
+        engine.install(compile(&patch).unwrap());
+        run(&mut engine, 0.05);
+        let cutoff = |patch: &Patch| {
+            let layout = crate::meter_layout(patch).unwrap();
+            handle
+                .meters()
+                .param_value(layout.param_slot(filter.0, 0).unwrap())
+        };
+        let shown = cutoff(&patch).unwrap();
+        assert!((shown - 4_000.0).abs() < 1.0, "trois octaves : {shown}");
+
+        // Coupé en aval, plus rien n'est reçu.
+        patch.set_muted(filter, "out", true).unwrap();
+        engine.install(compile(&patch).unwrap());
+        run(&mut engine, 0.05);
+        assert_eq!(cutoff(&patch), None);
+    }
+
+    #[test]
+    fn a_curve_muted_for_a_while_comes_back_in_time() {
+        let program = "100@1s 200@1s 300@1s 400@1s";
+        let (mut patch, curve, filter) = curve_patch(program);
+        let layout = crate::meter_layout(&patch).unwrap();
+        let (handle, mut engine) = engine(48_000.0);
+        let segment = || {
+            let slot = layout.curve_slot(curve.0).unwrap();
+            handle.meters().curve_segment(slot)
+        };
+        let mut mute = |engine: &mut Engine, muted| {
+            patch.set_muted(filter, "out", muted).unwrap();
+            engine.install(compile(&patch).unwrap());
+        };
+        mute(&mut engine, false);
+        engine.set_host_transport(true, Some(120.0), Some(0.0));
+        run(&mut engine, 0.5);
+        assert_eq!(segment(), Some(0));
+        mute(&mut engine, true);
+        run(&mut engine, 1.0);
+        assert_eq!(segment(), None, "elle n'est plus calculée");
+        // Une modification pendant la coupure n'y change rien.
+        mute(&mut engine, true);
+        run(&mut engine, 5.0);
+        mute(&mut engine, false);
+        run(&mut engine, 0.1);
+        assert_eq!(segment(), Some(2), "6,6 s : un tour et 2,6 s");
+
+        // Lecture relancée pendant la coupure : elle repart de là.
+        mute(&mut engine, true);
+        engine.set_host_transport(false, None, None);
+        run(&mut engine, 0.5);
+        engine.set_host_transport(true, Some(120.0), Some(0.0));
+        run(&mut engine, 1.4);
+        mute(&mut engine, false);
+        run(&mut engine, 0.1);
+        assert_eq!(segment(), Some(1));
+    }
+
+    #[test]
+    fn an_echo_cut_by_a_mute_does_not_come_back() {
+        let mut patch = Patch::new();
+        let osc = patch.add_node(ModuleKind::Oscillator, [0.0, 0.0]);
+        let delay = patch.add_node(ModuleKind::Delay, [0.0, 0.0]);
+        let out = patch.add_node(ModuleKind::Output, [0.0, 0.0]);
+        patch.set_param(delay, "mix", 1.0).unwrap();
+        wire(
+            &mut patch,
+            &[(osc, "out", delay, "in"), (delay, "out", out, "in")],
+        );
+        let (_, mut engine) = engine(48_000.0);
+        engine.install(compile(&patch).unwrap());
+        assert!(run(&mut engine, 2.0) > 0.1);
+        patch.set_muted(delay, "out", true).unwrap();
+        engine.install(compile(&patch).unwrap());
+        run(&mut engine, 0.1);
+        // Rétabli, mais plus rien n'y entre.
+        patch.set_muted(delay, "out", false).unwrap();
+        patch.set_muted(osc, "out", true).unwrap();
+        engine.install(compile(&patch).unwrap());
+        assert_eq!(run(&mut engine, 2.0), 0.0);
     }
 
     fn sounding(engine: &Engine) -> Vec<u8> {

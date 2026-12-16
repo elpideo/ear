@@ -931,3 +931,103 @@ fn every_module_of_the_add_menu_has_one_category() {
     );
     assert_eq!(ModuleKind::SubPatch.category(), None);
 }
+
+#[test]
+fn instruments_follow_the_one_chosen_on_the_midi_keyboard() {
+    let mut patch = Patch::new();
+    let input = patch.add_node(ModuleKind::MidiInput, [0.0, 0.0]);
+    let linked = patch.add_node(ModuleKind::Instrument, [300.0, 0.0]);
+    let alone = patch.add_node(ModuleKind::Instrument, [300.0, 300.0]);
+    patch
+        .connect(PortRef::new(input, "gate"), PortRef::new(linked, "gate"))
+        .unwrap();
+    let program = |patch: &Patch, id| patch.node(id).unwrap().param("program");
+    assert!(patch.follow_program(0, 40));
+    assert_eq!(program(&patch, linked), Some(40.0));
+    assert_eq!(program(&patch, alone), Some(0.0), "pas branché");
+    assert!(!patch.follow_program(0, 40), "déjà choisi");
+    assert!(!patch.follow_program(9, 1), "canal de la batterie");
+
+    // Un seul canal écouté, puis plus du tout.
+    patch.set_param(input, "channel", 2.0).unwrap();
+    assert!(!patch.follow_program(0, 1));
+    assert!(patch.follow_program(1, 1));
+    patch.set_param(input, "follow", 0.0).unwrap();
+    assert!(!patch.follow_program(1, 2));
+
+    // Dans un groupe aussi.
+    patch.set_param(input, "follow", 1.0).unwrap();
+    let mut outer = Patch::new();
+    outer.add_subpatch(patch, None, [0.0, 0.0]);
+    assert!(outer.follow_program(1, 3));
+}
+
+#[test]
+fn midi_modules_are_written_in_scripts() {
+    let patch = from_script(
+        r#"
+        entree = midi_input(device="Piano", channel=2)
+        sortie = midi_output(device="Piano", program=40)
+        entree.gate -> sortie.gate
+        "#,
+    )
+    .unwrap();
+    let again = from_script(&to_script(&patch)).unwrap();
+    for patch in [patch, again] {
+        assert_eq!(patch.nodes()[0].device.as_deref(), Some("Piano"));
+        assert_eq!(patch.nodes()[1].device.as_deref(), Some("Piano"));
+        assert_eq!(patch.cables().len(), 1);
+    }
+}
+
+#[test]
+fn note_ports_come_in_the_same_order_everywhere() {
+    let order = ["pitch", "gate", "velocity"];
+    for kind in ModuleKind::EVERY {
+        for ports in [kind.inputs(), kind.outputs()] {
+            let ranks: Vec<usize> = ports
+                .iter()
+                .filter_map(|port| order.iter().position(|&id| id == port.id))
+                .collect();
+            assert!(ranks.is_sorted(), "{}", kind.label());
+        }
+    }
+}
+
+#[test]
+fn group_ports_follow_the_modules_not_the_order_of_the_cables() {
+    let mut patch = Patch::new();
+    let keys = patch.add_node(ModuleKind::Keyboard, [0.0, 0.0]);
+    let low = patch.add_node(ModuleKind::Instrument, [300.0, 400.0]);
+    let high = patch.add_node(ModuleKind::Instrument, [300.0, 0.0]);
+    // Câbles tirés dans le désordre.
+    for (node, port) in [
+        (low, "gate"),
+        (high, "gate"),
+        (low, "pitch"),
+        (high, "pitch"),
+    ] {
+        patch
+            .connect(PortRef::new(keys, port), PortRef::new(node, port))
+            .unwrap();
+    }
+    let group = patch.group(&[low, high]).unwrap();
+    let shown: Vec<PortRef> = patch
+        .node(group)
+        .and_then(Node::inner)
+        .unwrap()
+        .connectors()
+        .iter()
+        .map(|c| c.port.clone())
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            PortRef::new(high, "pitch"),
+            PortRef::new(high, "gate"),
+            PortRef::new(low, "pitch"),
+            PortRef::new(low, "gate"),
+        ]
+    );
+    assert_eq!(patch.cables().len(), 4);
+}

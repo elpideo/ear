@@ -5,11 +5,12 @@ use ear_patch::{
     SEQUENCER_CHORDS,
 };
 
-use crate::dsp::{Context, MAX_BLOCK, MAX_INPUTS, MAX_OUTPUTS, Processor, Tempo, Voice};
+use crate::dsp::{Context, MAX_BLOCK, MAX_INPUTS, MAX_OUTPUTS, Played, Processor, Tempo, Voice};
 use crate::engine::Transport;
 use crate::flatten::{FlatId, FlatNode, flat_id_at, flatten};
 use crate::meters::{
-    HEARD_SLOTS, METER_SLOTS, MeterBank, PATTERN_SLOTS, RECORD_SLOTS, SCOPE_SLOTS,
+    HEARD_SLOTS, METER_SLOTS, MeterBank, PATTERN_SLOTS, RECORD_SLOTS, SCOPE_SLOTS, driven_params,
+    shifting_input,
 };
 use crate::samples::SampleCache;
 use crate::surround::CHANNELS;
@@ -53,6 +54,23 @@ impl Modulation {
         }
         description.denormalize(description.normalize(self.base) + signal)
     }
+
+    /// Valeur demandée par le câble, sans s'arrêter aux limites du réglage :
+    /// c'est celle que montre l'interface.
+    fn wanted(&self, signal: f32) -> f32 {
+        if self.absolute {
+            return signal;
+        }
+        let description = self.description;
+        description.extrapolate(description.normalize(self.base) + signal)
+    }
+}
+
+/// Réglage piloté par un câble, et la valeur qu'il reçoit, pour l'interface.
+struct Reading {
+    param: usize,
+    /// Valeur reçue au dernier bloc calculé ; `None` avant.
+    value: Option<f32>,
 }
 
 struct GraphNode {
@@ -64,6 +82,21 @@ struct GraphNode {
     inputs: [Vec<Source>; MAX_INPUTS],
     /// Réglages modulés par un câble, appliqués au début de chaque bloc.
     modulations: Vec<Modulation>,
+    /// Réglages pilotés par un câble, dans l'ordre de leurs cases de mesure,
+    /// et la première de ces cases.
+    readings: Vec<Reading>,
+    first_reading: usize,
+    kind: ModuleKind,
+    /// Entrée câblée qui déplace un réglage, et ce réglage (voir
+    /// [`shifting_input`]).
+    shift: Option<(usize, usize)>,
+    /// Case de mesure d'un motif.
+    pattern: Option<usize>,
+    /// Case de mesure d'une courbe.
+    curve: Option<usize>,
+    /// Pour un nœud qui n'est pas calculé : moment où il a cessé de l'être ;
+    /// `None` s'il ne l'a jamais été.
+    stopped: Option<Played>,
     /// Rang du premier tampon du nœud.
     first_buffer: usize,
     /// Case de mesure de la première sortie du nœud.
@@ -75,7 +108,8 @@ struct GraphNode {
     /// mix final : deux en stéréo, six en 5.1.
     buffer_count: usize,
     /// Le nœud mène à une sortie, un enregistreur, un oscilloscope ou règle
-    /// le tempo. Sinon, il n'est pas calculé.
+    /// le tempo, sans passer par une sortie coupée. Sinon, il n'est pas
+    /// calculé.
     alive: bool,
     /// Le nœud fait partie d'une chaîne jouée par les notes : ses voix
     /// s'endorment quand elles se taisent.
@@ -120,6 +154,8 @@ pub struct CompiledGraph {
     /// accord de séquenceur en demande davantage.
     voices: usize,
     legato: bool,
+    /// Canaux MIDI écoutés, un bit par canal.
+    channels: u16,
     /// Rang du module « Tempo » qui règle le tempo du patch.
     tempo: Option<usize>,
     /// Pour chaque macro : rang du nœud, rang du paramètre, description.
@@ -131,6 +167,12 @@ pub struct CompiledGraph {
     asleep: [bool; MAX_VOICES],
     /// Nombre de blocs de suite où chaque voix s'est tue.
     quiet: [u32; MAX_VOICES],
+    /// Voix dont le gate était ouvert au dernier bloc, et dernière voix à
+    /// s'ouvrir : c'est elle que montrent les réglages pilotés.
+    gates: [bool; MAX_VOICES],
+    lead: usize,
+    /// Temps de lecture écoulé.
+    played: Played,
     /// Nombre de traitements exécutés au dernier bloc.
     work: usize,
 }
@@ -146,6 +188,7 @@ fn note_source(kind: ModuleKind) -> bool {
     matches!(
         kind,
         ModuleKind::Keyboard
+            | ModuleKind::MidiInput
             | ModuleKind::Sequencer
             | ModuleKind::PianoRoll
             | ModuleKind::Pattern
@@ -154,7 +197,8 @@ fn note_source(kind: ModuleKind) -> bool {
 }
 
 /// Modules qui comptent même sans câble en sortie : on les entend, on les
-/// voit, ils règlent le tempo, ou ils montrent ce qu'ils entendent.
+/// voit, ou ils montrent ce qu'ils entendent (le transcripteur s'enregistre
+/// en motif sans être câblé).
 fn sink(kind: ModuleKind) -> bool {
     matches!(
         kind,
@@ -163,29 +207,46 @@ fn sink(kind: ModuleKind) -> bool {
             | ModuleKind::Recorder
             | ModuleKind::SurroundRecorder
             | ModuleKind::Scope
-            | ModuleKind::Tempo
             | ModuleKind::Transcriber
+            | ModuleKind::MidiOutput
     )
 }
 
 /// Rôle de chaque nœud mis à plat, dans l'ordre : vivant, dans une chaîne
-/// jouée par les notes, sortie d'une telle chaîne.
-fn roles(flat: &[FlatNode<'_>]) -> Vec<(bool, bool, bool)> {
+/// jouée par les notes, sortie d'une telle chaîne. `tempo` : le module qui
+/// règle le tempo du patch.
+fn roles(flat: &[FlatNode<'_>], tempo: Option<FlatId>) -> Vec<(bool, bool, bool)> {
     let count = flat.len();
     let feeds = |i: usize| flat[i].sources.iter().flatten().map(|&(source, _)| source);
     let kind = |i: usize| flat[i].node.kind;
     // Les sources précèdent toujours leurs nœuds.
     let mut chain = vec![false; count];
     for i in 0..count {
+        // Une sortie MIDI ne dort pas : il lui reste une note à relâcher.
         chain[i] = per_voice(kind(i))
+            && kind(i) != ModuleKind::MidiOutput
             && !note_source(kind(i))
             && feeds(i).any(|s| note_source(kind(s)) || chain[s]);
     }
+    // Une sortie coupée ne demande rien à son module.
+    let heard = |&&(source, output): &&(usize, usize)| {
+        let node = flat[source].node;
+        let port = node.kind.outputs().get(output);
+        port.is_some_and(|port| !node.is_muted(port.id))
+    };
     let mut alive = vec![false; count];
+    // Une horloge dont un câble part compte toujours : coupée un moment, elle
+    // reprendrait en retard.
+    let mut clock = vec![false; count];
+    for i in 0..count {
+        for source in feeds(i) {
+            clock[source] |= kind(source) == ModuleKind::Tempo;
+        }
+    }
     for i in (0..count).rev() {
-        alive[i] |= sink(kind(i));
+        alive[i] |= sink(kind(i)) || clock[i] || tempo == Some(flat[i].id);
         if alive[i] {
-            for source in feeds(i) {
+            for &(source, _) in flat[i].sources.iter().flatten().filter(heard) {
                 alive[source] = true;
             }
         }
@@ -228,7 +289,7 @@ fn per_voice(kind: ModuleKind) -> bool {
 fn own_voices(node: &Node) -> usize {
     let choice = |id: &str| node.param(id).unwrap_or(0.0) as usize;
     match node.kind {
-        ModuleKind::Keyboard | ModuleKind::PianoRoll => {
+        ModuleKind::Keyboard | ModuleKind::MidiInput | ModuleKind::PianoRoll => {
             KEYBOARD_VOICES.get(choice("voices")).copied().unwrap_or(1)
         }
         ModuleKind::Sequencer => SEQUENCER_CHORDS.get(choice("chord")).map_or(1, |c| c.len()),
@@ -247,6 +308,8 @@ struct VoiceSettings {
     /// au clavier.
     keyboard: usize,
     legato: bool,
+    /// Canaux MIDI écoutés, un bit par canal.
+    channels: u16,
 }
 
 fn voice_settings(nodes: &[FlatNode]) -> VoiceSettings {
@@ -254,13 +317,22 @@ fn voice_settings(nodes: &[FlatNode]) -> VoiceSettings {
         total: 1,
         keyboard: 1,
         legato: false,
+        channels: 0,
     };
     for node in nodes.iter().map(|n| n.node) {
         settings.total = settings.total.max(own_voices(node));
-        if node.kind == ModuleKind::Keyboard {
+        if node.kind.is_note_input() {
+            // Un module « Clavier » n'a pas de canal : il les écoute tous.
+            settings.channels |= match node.param("channel").unwrap_or(0.0) as u32 {
+                0 => u16::MAX,
+                channel => 1 << (channel - 1),
+            };
             settings.keyboard = settings.keyboard.max(own_voices(node));
             settings.legato |= node.param("legato").unwrap_or(0.0) >= 0.5;
         }
+    }
+    if settings.channels == 0 {
+        settings.channels = u16::MAX;
     }
     settings
 }
@@ -281,6 +353,7 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
         total: voices,
         keyboard: keyboard_voices,
         legato,
+        channels,
     } = voice_settings(&flat);
 
     // La polyphonie d'un nœud se déduit de celle de ses sources, déjà
@@ -294,7 +367,9 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
     let mut record_total = 0;
     let mut pattern_total = 0;
     let mut heard_total = 0;
-    let roles = roles(&flat);
+    let mut curve_total = 0;
+    let mut reading_total = 0;
+    let roles = roles(&flat, patch.tempo_module().map(|id| id.0));
     for (flat_node, &(alive, chain, exit)) in flat.iter().zip(&roles) {
         let node = flat_node.node;
         assert!(node.kind.inputs().len() <= MAX_INPUTS);
@@ -335,8 +410,14 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
             .chain(modulations.iter().map(|m| &m.sources))
             .flatten()
             .any(|s| s.voices > 1);
-        let polyphonic =
-            voices > 1 && per_voice(node.kind) && (own_voices(node) > 1 || fed_by_voices);
+        // Les notes jouées se répartissent entre les voix du moteur : toutes
+        // leurs entrées ont donc les mêmes, celles de la plus exigeante.
+        let own = if node.kind.is_note_input() {
+            keyboard_voices
+        } else {
+            own_voices(node)
+        };
+        let polyphonic = voices > 1 && per_voice(node.kind) && (own > 1 || fed_by_voices);
         let node_voices = if polyphonic { voices } else { 1 };
         // Points de mélange : une entrée qui reçoit déjà des voix, ou toutes
         // les entrées d'un mixeur dès que l'une d'elles en reçoit.
@@ -380,6 +461,14 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
             }
             _ => scope,
         };
+        let readings: Vec<Reading> = driven_params(flat_node)
+            .into_iter()
+            .map(|param| Reading { param, value: None })
+            .collect();
+        let first_reading = reading_total;
+        reading_total += readings.len();
+        let curve = (node.kind == ModuleKind::Curve).then_some(curve_total);
+        curve_total += usize::from(curve.is_some());
         let segments = node.segments();
         let pattern = node.pattern();
         let pattern_notes = pattern.clip_notes();
@@ -398,6 +487,7 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
                     if let Some(instrument) = &instrument {
                         processor.set_instrument(instrument.clone());
                     }
+                    processor.set_identity(flat_node.id);
                     processor.set_program(&segments);
                     processor.set_pattern(
                         &pattern_notes,
@@ -410,6 +500,14 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
                 .collect(),
             inputs,
             modulations,
+            readings,
+            first_reading,
+            kind: node.kind,
+            shift: shifting_input(node.kind)
+                .filter(|&(port, _)| !flat_node.sources[port].is_empty()),
+            pattern: scope.filter(|_| node.kind.plays_pattern()),
+            curve,
+            stopped: None,
             first_buffer: buffer_total,
             first_meter: meter_total,
             outputs: node.kind.outputs().len(),
@@ -463,15 +561,27 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
         outputs,
         voices: keyboard_voices,
         legato,
+        channels,
         macros,
         peaks: vec![0.0; meter_total.min(METER_SLOTS)],
         asleep: [false; MAX_VOICES],
         quiet: [0; MAX_VOICES],
+        gates: [false; MAX_VOICES],
+        lead: 0,
+        played: Played::default(),
         work: 0,
     })
 }
 
 impl GraphNode {
+    /// Retient la valeur que reçoit le réglage `param`.
+    fn read(&mut self, param: usize, value: f32) {
+        if let Some(reading) = self.readings.iter_mut().find(|r| r.param == param) {
+            // Un signal qui n'est pas un nombre n'est pas une valeur valide.
+            reading.value = Some(if value.is_nan() { f32::INFINITY } else { value });
+        }
+    }
+
     /// Règle un paramètre de toutes les voix. Un réglage modulé retient la
     /// valeur, autour de laquelle son câble le fait varier.
     fn set_param(&mut self, param: usize, value: f32) {
@@ -511,6 +621,11 @@ impl CompiledGraph {
     /// redéclenche pas les enveloppes.
     pub fn legato(&self) -> bool {
         self.legato
+    }
+
+    /// Canaux MIDI écoutés par le patch, un bit par canal.
+    pub(crate) fn channels(&self) -> u16 {
+        self.channels
     }
 
     /// Tempo réglé par le module « Tempo » du patch, s'il y en a un :
@@ -555,11 +670,37 @@ impl CompiledGraph {
 
     /// Reprend l'état des nœuds qui existaient déjà dans `old`, voix par voix.
     pub(crate) fn adopt_state(&mut self, old: &CompiledGraph) {
+        self.played = old.played;
+        self.gates = old.gates;
+        self.lead = old.lead;
         for node in &mut self.nodes {
             let Some(index) = old.index_of(node.id) else {
                 continue;
             };
-            for (new, old) in node.processors.iter_mut().zip(&old.nodes[index].processors) {
+            let before = &old.nodes[index];
+            if !node.alive {
+                node.stopped = match before.alive {
+                    true => Some(old.played),
+                    false => before.stopped,
+                };
+            } else if !before.alive {
+                // Il n'était plus calculé : il reprend à neuf, à sa place
+                // dans le temps.
+                if let Some(stopped) = &before.stopped {
+                    for (new, old) in node.processors.iter_mut().zip(&before.processors) {
+                        new.resume(old, stopped, &self.played);
+                    }
+                }
+                continue;
+            }
+            let old = &before.processors;
+            if node.processors.len() != old.len()
+                && let Some(Processor::MidiOutput(first)) = node.processors.first_mut()
+            {
+                first.restart();
+                continue;
+            }
+            for (new, old) in node.processors.iter_mut().zip(old) {
                 new.adopt(old);
             }
         }
@@ -579,9 +720,25 @@ impl CompiledGraph {
         }
     }
 
-    /// Publie le niveau crête de chaque sortie, toutes voix confondues.
+    /// Publie le niveau crête de chaque sortie, toutes voix confondues, la
+    /// valeur des réglages pilotés et le segment joué des courbes.
     fn measure(&mut self, meters: &MeterBank, len: usize) {
         for node in &self.nodes {
+            for (slot, reading) in (node.first_reading..).zip(&node.readings) {
+                meters.set_param_value(slot, reading.value);
+            }
+            if let Some(slot) = node.curve {
+                let processor = node.processors.get(self.lead).or(node.processors.first());
+                let segment = match processor {
+                    Some(Processor::Curve(curve)) if node.alive => curve.segment(),
+                    _ => None,
+                };
+                meters.set_curve_segment(slot, segment);
+            }
+            // Un motif calculé publie lui-même sa position.
+            if let Some(slot) = node.pattern.filter(|_| !node.alive) {
+                meters.set_pattern_position(slot, None);
+            }
             // Un module sans sortie a un tampon, mais pas de mesure.
             for output in 0..node.outputs {
                 let slot = node.first_meter + output;
@@ -622,6 +779,8 @@ impl CompiledGraph {
         let mut gate_open = [false; MAX_VOICES];
         let mut loud = [false; MAX_VOICES];
         self.work = 0;
+        let seconds = len as f64 / f64::from(sample_rate);
+        self.played.advance(transport, seconds);
         for node in &mut self.nodes {
             if !node.alive {
                 // Ses tampons sont restés muets depuis la compilation.
@@ -630,7 +789,8 @@ impl CompiledGraph {
             // L'ordre topologique garantit que les sources précèdent le nœud.
             let (sources, rest) = self.buffers.split_at_mut(node.first_buffer);
             let polyphonic = node.processors.len() > 1;
-            for (voice, processor) in node.processors.iter_mut().enumerate() {
+            let shown = if polyphonic { self.lead } else { 0 };
+            for voice in 0..node.processors.len() {
                 let first = voice * node.buffer_count;
                 if node.chain && self.asleep[voice] && !gate_open[voice] {
                     // Voix endormie : rien à calculer, rien à entendre.
@@ -666,7 +826,8 @@ impl CompiledGraph {
                     inputs[0][..len].copy_from_slice(&input[..len]);
                     connected[0] = true;
                 }
-                for modulation in &node.modulations {
+                for index in 0..node.modulations.len() {
+                    let modulation = &node.modulations[index];
                     let mut sum = 0.0;
                     for source in &modulation.sources {
                         let range = match (polyphonic, source.voices > 1) {
@@ -681,7 +842,30 @@ impl CompiledGraph {
                     // Moyenne sur le bloc : le réglage change une fois par
                     // bloc, et le lissage des modules fait le reste.
                     let signal = sum / len.max(1) as f32;
-                    processor.set_param(modulation.param, modulation.value(signal));
+                    let (param, value) = (modulation.param, modulation.value(signal));
+                    let wanted = modulation.wanted(signal);
+                    node.processors[voice].set_param(param, value);
+                    if voice == shown {
+                        node.read(param, wanted);
+                    }
+                }
+                if voice == shown
+                    && let Some((port, param)) = node.shift
+                {
+                    let signal = inputs[port][..len].iter().sum::<f32>() / len.max(1) as f32;
+                    // Une valeur refusée sur la prise du réglage se montre
+                    // d'abord.
+                    let description = &node.kind.params()[param];
+                    let refused = node.readings.iter().any(|r| {
+                        r.param == param
+                            && node.modulations.iter().any(|m| m.param == param)
+                            && r.value.is_some_and(|v| !description.in_range(v))
+                    });
+                    if let Some(value) = node.processors[voice].shifted(signal)
+                        && !refused
+                    {
+                        node.read(param, value);
+                    }
                 }
                 let ctx = Context {
                     sample_rate,
@@ -690,7 +874,7 @@ impl CompiledGraph {
                     meters,
                 };
                 let outputs = &mut rest[first..first + node.buffer_count];
-                processor.process(&ctx, &inputs, connected, outputs, len);
+                node.processors[voice].process(&ctx, &inputs, connected, outputs, len);
                 for (buffer, _) in outputs.iter_mut().zip(node.muted).filter(|(_, m)| *m) {
                     buffer[..len].fill(0.0);
                 }
@@ -711,6 +895,10 @@ impl CompiledGraph {
                 }
             }
         }
+        // La voix dont le gate vient de s'ouvrir devient celle qu'on montre.
+        let opened = (0..MAX_VOICES).find(|&voice| gate_open[voice] && !self.gates[voice]);
+        self.lead = opened.unwrap_or(self.lead);
+        self.gates = gate_open;
         // Une voix se tait quand aucun gate ne s'ouvre et qu'on ne l'entend
         // plus : passé un court délai, elle s'endort.
         for voice in 0..MAX_VOICES {

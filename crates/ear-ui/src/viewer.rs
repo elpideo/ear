@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use crate::keys::keyboard;
-use crate::knob::{KNOB_DIAMETER, format_value, knob, value_field};
+use crate::knob::{KNOB_DIAMETER, driven_text, format_value, knob, value_field};
 use crate::roll::{HIGHEST_LOW, MIDDLE_C, octave_label, piano_roll};
 use crate::scope::scope;
 use crate::{
@@ -416,6 +416,20 @@ impl DroppedWire {
                 .position(|port| port.kind.can_feed(signal)),
         }
     }
+
+    /// Ce câble peut se brancher sur la broche `port` d'un module `kind`.
+    pub(crate) fn accepts(self, kind: ModuleKind, port: usize) -> bool {
+        match self {
+            Self::FromOutput(signal) => kind
+                .inputs()
+                .get(port)
+                .is_some_and(|port| signal.can_feed(port.kind)),
+            Self::FromInput(signal) => kind
+                .outputs()
+                .get(port)
+                .is_some_and(|port| port.kind.can_feed(signal)),
+        }
+    }
 }
 
 pub(crate) struct Viewer<'a> {
@@ -434,6 +448,11 @@ pub(crate) struct Viewer<'a> {
     /// Position de lecture de chaque motif, en temps depuis le début de sa
     /// boucle.
     pub pattern_positions: &'a HashMap<NodeId, f64>,
+    /// Segment joué de chaque courbe.
+    pub curve_segments: &'a HashMap<NodeId, usize>,
+    /// Valeur que reçoit chaque réglage piloté par un câble : (module, rang
+    /// du réglage).
+    pub driven_params: &'a HashMap<(NodeId, usize), f32>,
     /// Position de chaque macro chez l'hôte, si elle est connue : un
     /// potentiomètre piloté par une macro la suit.
     pub macro_values: Option<[f32; MACRO_COUNT]>,
@@ -846,6 +865,22 @@ impl Viewer<'_> {
     }
 
     /// Note qu'entend un transcripteur, en grand, nommée comme dans le Motif.
+    /// Notes tenues : elles montrent que le clavier MIDI est bien reçu.
+    fn show_played(&self, ui: &mut Ui) {
+        let names: Vec<String> = (0..128u8)
+            .filter(|note| self.held_notes >> note & 1 == 1)
+            .map(ear_patch::note_name)
+            .collect();
+        ui.horizontal(|ui| {
+            ui.small("Reçoit");
+            if names.is_empty() {
+                ui.weak("—");
+            } else {
+                ui.strong(format!("♪ {}", names.join(" ")));
+            }
+        });
+    }
+
     fn show_heard(&mut self, id: NodeId, ui: &mut Ui, scale: f32) {
         let size = 22.0 * scale;
         ui.horizontal(|ui| {
@@ -1016,7 +1051,12 @@ impl Viewer<'_> {
                 ("Sortie audio", "Celle du système", &devices.audio_outputs)
             }
             ModuleKind::Microphone => ("Entrée audio", "Celle du système", &devices.audio_inputs),
-            ModuleKind::Keyboard => ("Entrée MIDI", "Tous les claviers", &devices.midi_inputs),
+            ModuleKind::Keyboard | ModuleKind::MidiInput => {
+                ("Entrée MIDI", "Tous les claviers", &devices.midi_inputs)
+            }
+            ModuleKind::MidiOutput => {
+                ("Appareil MIDI", "Tous les appareils", &devices.midi_outputs)
+            }
             _ => return,
         };
         let Some(node) = self.patch.node(id) else {
@@ -1191,7 +1231,9 @@ impl Viewer<'_> {
                 .unwrap_or_default()
         } else {
             reading
-                .and_then(|(_, index)| node.segments().get(index).map(|s| s.span.clone()))
+                .map(|(_, index)| index)
+                .or_else(|| self.curve_segments.get(&id).copied())
+                .and_then(|index| node.segments().get(index).map(|s| s.span.clone()))
                 .into_iter()
                 .collect()
         };
@@ -1405,7 +1447,8 @@ impl Viewer<'_> {
             current + 1
         ));
         if choice != current {
-            let param = &ModuleKind::Instrument.params()[0];
+            // Premier réglage du module « Instrument » et de la sortie MIDI.
+            let param = &node.kind.params()[0];
             self.set_param(id, 0, param, choice as f32);
         }
     }
@@ -1472,22 +1515,27 @@ impl Viewer<'_> {
                 let column = Layout::top_down(Align::Center);
                 ui.allocate_ui_with_layout(egui::vec2(width, 0.0), column, |ui| {
                     ui.set_width(width);
-                    let mut on = values[active] >= 0.5;
+                    // Câblée, la case montre ce qu'elle reçoit.
+                    let shown = self.driven_params.get(&(id, active)).copied();
+                    let mut on = shown.unwrap_or(values[active]) >= 0.5;
                     if ui
                         .checkbox(&mut on, "")
                         .on_hover_text(format!("Activer le pas {}", step + 1))
                         .changed()
                     {
+                        let on = values[active] < 0.5;
                         self.set_param(id, active, &params[active], f32::from(u8::from(on)));
                     }
                     // La prise de la case, juste dessous.
                     self.jack_spot(id, Some(active), width, ui, scale);
                     let mut value = values[pitch];
-                    if knob(ui, &params[pitch], &mut value, scale).0 {
+                    let driven = self.driven_params.get(&(id, pitch)).copied();
+                    if knob(ui, &params[pitch], &mut value, driven, scale).0 {
                         self.set_param(id, pitch, &params[pitch], value);
                     }
-                    let shown = format!("{value:+.0}");
-                    if value_field(ui, (id.0, pitch), &params[pitch], &mut value, &shown) {
+                    let shown = format!("{:+.0}", driven.unwrap_or(value));
+                    let shown = driven_text(ui, &params[pitch], driven, shown);
+                    if value_field(ui, (id.0, pitch), &params[pitch], &mut value, shown) {
                         self.set_param(id, pitch, &params[pitch], value);
                     }
                     self.jack_spot(id, Some(pitch), width, ui, scale);
@@ -1635,6 +1683,8 @@ impl Viewer<'_> {
             value = param.denormalize(values[index]);
         }
         let before = value;
+        // Un réglage câblé montre la valeur qu'il reçoit.
+        let driven = self.driven_params.get(&(id, index)).copied();
         let width = COLUMN_WIDTH * scale;
         let control = egui::vec2(width, KNOB_DIAMETER * scale);
         let column = Layout::top_down(Align::Center);
@@ -1645,19 +1695,22 @@ impl Viewer<'_> {
                 None => ui.small(param.label),
             };
             if param.choices.is_empty() {
-                let (_, response) = knob(ui, param, &mut value, scale);
+                let (_, response) = knob(ui, param, &mut value, driven, scale);
                 if !param.structural {
                     response.context_menu(|ui| self.show_macro_menu(id, param, macro_index, ui));
                 }
-                let shown = format_value(param, value);
-                value_field(ui, (id.0, param.id), param, &mut value, &shown);
+                let shown = format_value(param, driven.unwrap_or(value));
+                let shown = driven_text(ui, param, driven, shown);
+                value_field(ui, (id.0, param.id), param, &mut value, shown);
             } else {
                 let centered = Layout::centered_and_justified(egui::Direction::LeftToRight);
                 ui.allocate_ui_with_layout(control, centered, |ui| {
                     ui.set_min_size(control);
+                    let shown = format_value(param, param.clamp(driven.unwrap_or(value)));
+                    let shown = driven_text(ui, param, driven, shown);
                     egui::ComboBox::from_id_salt(("ear-choice", id.0, param.id))
                         .width(width - 6.0 * scale)
-                        .selected_text(format_value(param, value))
+                        .selected_text(shown)
                         .show_ui(ui, |ui| {
                             for (choice, name) in param.choices.iter().enumerate() {
                                 ui.selectable_value(&mut value, choice as f32, *name);
@@ -1900,6 +1953,8 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
             return;
         };
         let kind = patch_node.kind;
+        // Sortie MIDI : l'instrument se choisit ici, ou sur l'appareil.
+        let chosen_here = patch_node.param("choose").unwrap_or(0.0) < 0.5;
         ui.vertical(|ui| {
             match kind {
                 ModuleKind::Keyboard => {
@@ -1919,6 +1974,15 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
                 }
                 ModuleKind::Sampler => self.show_sample(id, ui, scale),
                 ModuleKind::Instrument => self.show_instruments(id, ui),
+                ModuleKind::MidiInput => {
+                    self.show_device(id, kind, ui, scale);
+                    self.show_played(ui);
+                    self.show_take(id, ui);
+                }
+                ModuleKind::MidiOutput => {
+                    self.show_device(id, kind, ui, scale);
+                    ui.add_enabled_ui(chosen_here, |ui| self.show_instruments(id, ui));
+                }
                 ModuleKind::PianoRoll => self.show_roll(id, ui, scale),
                 ModuleKind::SubPatch => self.show_subpatch(id, ui, scale),
                 ModuleKind::Scope => scope(ui, scale, self.scopes.get(&id).map(Vec::as_slice)),
@@ -1932,7 +1996,8 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
                 self.show_params(id, kind, after_steps..kind.params().len(), ui, scale);
             } else {
                 // Le choix de l'instrument a son menu, au-dessus.
-                let first = usize::from(kind == ModuleKind::Instrument);
+                let has_menu = matches!(kind, ModuleKind::Instrument | ModuleKind::MidiOutput);
+                let first = usize::from(has_menu);
                 self.show_params(id, kind, first..kind.params().len(), ui, scale);
             }
             if kind.has_program() {
@@ -2049,7 +2114,22 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
             let id = self.patch.add_node(kind, [pos.x, pos.y]);
             let node = snarl.insert_node(pos, id);
             self.changes.push(Change::Structure);
-            let port = wanted.port_on(kind).unwrap_or(0);
+            // La prise du même nom d'abord : « Gate » va sur « Gate ».
+            let same = match src_pins {
+                AnyPins::Out(pins) => pins
+                    .first()
+                    .and_then(|&pin| self.output_ref(snarl, pin))
+                    .and_then(|from| kind.input_index(&from.port))
+                    .filter(|&port| port < kind.inputs().len()),
+                AnyPins::In(pins) => pins
+                    .first()
+                    .and_then(|&pin| self.input_ref(snarl, pin))
+                    .and_then(|to| kind.output_index(&to.port)),
+            };
+            let port = same
+                .filter(|&port| wanted.accepts(kind, port))
+                .or_else(|| wanted.port_on(kind))
+                .unwrap_or(0);
             // D'un panoramique 5.1 à une sortie ou un enregistreur 5.1, les
             // six canaux se branchent d'un coup.
             let source = match src_pins {

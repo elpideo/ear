@@ -1072,6 +1072,48 @@ impl Patch {
         Ok(())
     }
 
+    /// Un clavier MIDI annonce, sur le canal `channel` (de 0 à 15), qu'on y
+    /// a choisi l'instrument `program` (de 0 à 127) : les modules
+    /// « Instrument » branchés sur une entrée MIDI qui l'écoute, et qui suit
+    /// l'instrument du clavier, le prennent. Renvoie `true` si l'un d'eux a
+    /// changé.
+    pub fn follow_program(&mut self, channel: u8, program: u8) -> bool {
+        // Sur le canal 10, le programme désigne une batterie.
+        if channel == 9 {
+            return false;
+        }
+        let mut changed = false;
+        let listens = |node: &Node| {
+            let value = |id: &str| node.param(id).unwrap_or(0.0);
+            let wanted = value("channel") as u8;
+            node.kind == ModuleKind::MidiInput
+                && value("follow") >= 0.5
+                && (wanted == 0 || wanted == channel + 1)
+        };
+        let followers: Vec<NodeId> = self
+            .cables
+            .iter()
+            .filter(|c| self.node(c.from.node).is_some_and(listens))
+            .map(|c| c.to.node)
+            .filter(|&id| {
+                self.node(id)
+                    .is_some_and(|node| node.kind == ModuleKind::Instrument)
+            })
+            .collect();
+        for id in followers {
+            let current = self.node(id).and_then(|node| node.param("program"));
+            if current != Some(f32::from(program)) {
+                changed |= self.set_param(id, "program", f32::from(program)).is_ok();
+            }
+        }
+        for node in &mut self.nodes {
+            if let Some(inner) = &mut node.inner {
+                changed |= inner.follow_program(channel, program);
+            }
+        }
+        changed
+    }
+
     /// Choisit le dossier d'un enregistreur (`None` : le dossier par défaut).
     pub fn set_folder(&mut self, id: NodeId, folder: Option<String>) -> Result<(), PatchError> {
         self.node_mut(id)?.folder = folder.filter(|f| !f.trim().is_empty());

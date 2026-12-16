@@ -64,6 +64,8 @@ fn act(
         held_notes: editor.held_notes,
         program_reading: None,
         pattern_positions: &editor.pattern_positions,
+        curve_segments: &editor.curve_segments,
+        driven_params: &editor.driven_params,
         macro_values: editor.macro_values,
         macros: &macros,
         path: &editor.path,
@@ -793,6 +795,7 @@ fn devices_are_chosen_in_the_output_and_keyboard_modules() {
         audio_outputs: vec!["Haut-parleurs".into()],
         audio_inputs: vec!["Micro intégré".into()],
         midi_inputs: vec!["LPK25".into()],
+        ..Devices::default()
     });
     frame(&ctx, &mut editor, &mut patch);
     let out = patch.nodes()[3].id;
@@ -1590,4 +1593,157 @@ fn a_saturated_output_is_remembered_for_a_while() {
     editor.set_meters(HashMap::from([((node, 0), 0.2)]), HashMap::new());
     let clipped: Vec<_> = editor.clipped.keys().map(|(_, n, o)| (*n, *o)).collect();
     assert_eq!(clipped, [(node, 0)]);
+}
+
+/// Glisse sur le fond de `from` à `to`, ces touches étant tenues.
+fn drag(
+    ctx: &egui::Context,
+    editor: &mut PatchEditor,
+    patch: &mut Patch,
+    modifiers: Modifiers,
+    which: egui::PointerButton,
+    [from, to]: [egui::Pos2; 2],
+) {
+    let press = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: which,
+        pressed,
+        modifiers,
+    };
+    let mut step = |events| frame_seen(ctx, editor, patch, modifiers, events);
+    step(vec![egui::Event::PointerMoved(from)]);
+    step(vec![press(from, true)]);
+    for i in 1..=4u8 {
+        let pos = from.lerp(to, f32::from(i) / 4.0);
+        step(vec![egui::Event::PointerMoved(pos)]);
+    }
+    step(vec![press(to, false)]);
+    step(Vec::new());
+}
+
+#[test]
+fn a_ctrl_drag_cuts_the_cables_it_crosses() {
+    let mut patch = Patch::new();
+    let keys = patch.add_node(ModuleKind::Keyboard, [0.0, 0.0]);
+    let instrument = patch.add_node(ModuleKind::Instrument, [900.0, 0.0]);
+    let out = patch.add_node(ModuleKind::Output, [1500.0, 0.0]);
+    for (from, to) in [
+        (
+            PortRef::new(keys, "pitch"),
+            PortRef::new(instrument, "pitch"),
+        ),
+        (PortRef::new(keys, "gate"), PortRef::new(instrument, "gate")),
+        (PortRef::new(instrument, "out"), PortRef::new(out, "in")),
+    ] {
+        patch.connect(from, to).unwrap();
+    }
+    let whole = patch.clone();
+    let mut editor = editor(&patch);
+    let ctx = egui::Context::default();
+    let mut seen = frame_seen(&ctx, &mut editor, &mut patch, Modifiers::NONE, Vec::new());
+    for _ in 0..3 {
+        seen = frame_seen(&ctx, &mut editor, &mut patch, Modifiers::NONE, Vec::new());
+    }
+    // Un trait vertical entre le clavier et l'instrument.
+    let (left, right) = (seen.frames[&keys], seen.frames[&instrument]);
+    let x = (left.right() + right.left()) / 2.0;
+    let stroke = [
+        egui::pos2(x, right.top() - 20.0),
+        egui::pos2(x, right.bottom() + 100.0),
+    ];
+    let primary = egui::PointerButton::Primary;
+    let ctrl = Modifiers::CTRL;
+
+    for which in [primary, egui::PointerButton::Secondary] {
+        drag(&ctx, &mut editor, &mut patch, ctrl, which, stroke);
+        assert_eq!(
+            patch.cables(),
+            &whole.cables()[2..],
+            "les deux câbles traversés, pas le troisième ({which:?})"
+        );
+        // La vue n'a pas glissé, et tout revient d'un coup.
+        let after = frame_seen(&ctx, &mut editor, &mut patch, Modifiers::NONE, Vec::new());
+        assert_eq!(after.frames[&keys], left);
+        editor.undo(&mut patch);
+        assert_eq!(patch.cables().len(), 3);
+        frame_seen(&ctx, &mut editor, &mut patch, Modifiers::NONE, Vec::new());
+    }
+
+    // Trait à côté des câbles : rien n'est coupé.
+    let beside = stroke.map(|pos| pos + egui::vec2(0.0, 500.0));
+    drag(&ctx, &mut editor, &mut patch, ctrl, primary, beside);
+    assert_eq!(patch.cables().len(), 3);
+    // Sans Ctrl, le même geste déplace la vue.
+    drag(
+        &ctx,
+        &mut editor,
+        &mut patch,
+        Modifiers::NONE,
+        primary,
+        stroke,
+    );
+    assert_eq!(patch.cables().len(), 3);
+    let after = frame_seen(&ctx, &mut editor, &mut patch, Modifiers::NONE, Vec::new());
+    assert_ne!(after.frames[&keys], left);
+}
+
+#[test]
+fn a_dropped_cable_fits_the_ports_of_the_new_module() {
+    let wire = crate::viewer::DroppedWire::FromOutput(ear_patch::SignalKind::Control);
+    let gate = ModuleKind::Instrument.input_index("gate").unwrap();
+    assert!(wire.accepts(ModuleKind::Instrument, gate));
+    assert!(
+        !wire.accepts(ModuleKind::Output, 0),
+        "un contrôle n'est pas un son"
+    );
+    assert!(!wire.accepts(ModuleKind::Instrument, 9));
+}
+
+#[test]
+fn a_playing_curve_and_driven_knobs_change_nothing_by_themselves() {
+    let mut patch = Patch::new();
+    let curve = patch.add_node(ModuleKind::Curve, [0.0, 0.0]);
+    let filter = patch.add_node(ModuleKind::Filter, [500.0, 0.0]);
+    let steps = patch.add_node(ModuleKind::Sequencer, [0.0, 600.0]);
+    let program = "117@4s >800@5s >2000@4s >117@1s";
+    patch.set_program(curve, program.to_owned()).unwrap();
+    let original = patch.clone();
+    let mut editor = editor(&patch);
+    let ctx = egui::Context::default();
+    // Dans les limites, hors limites, infinie, et sur tous les types de
+    // réglage : potentiomètre, liste de choix, pas et case du séquenceur.
+    for value in [800.0, -3.0, 50_000.0, f32::INFINITY] {
+        let mut driven = HashMap::from([((filter, 0), value), ((curve, 0), value)]);
+        for param in 0..ModuleKind::Sequencer.params().len() {
+            driven.insert((steps, param), value);
+        }
+        editor.set_driven_params(driven);
+        // Un segment qui n'existe plus ne gêne pas non plus.
+        for segment in [2, 40] {
+            editor.set_curve_segments(HashMap::from([(curve, segment)]));
+            assert_eq!(frame(&ctx, &mut editor, &mut patch), []);
+        }
+    }
+    assert_eq!(patch, original);
+}
+
+#[test]
+fn a_driven_value_turns_red_only_outside_the_range() {
+    let cutoff = &ModuleKind::Filter.params()[0];
+    let ctx = egui::Context::default();
+    let _ = ctx.run(egui::RawInput::default(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            let text = |driven| crate::knob::driven_text(ui, cutoff, driven, "800 Hz".into());
+            let red = text(Some(50_000.0));
+            assert_eq!(
+                red,
+                egui::RichText::new("800 Hz").color(ui.visuals().error_fg_color)
+            );
+            for fine in [None, Some(800.0), Some(20.0), Some(20_000.0)] {
+                assert_eq!(text(fine), egui::RichText::new("800 Hz"), "{fine:?}");
+            }
+            assert_eq!(text(Some(5.0)), red);
+            assert_eq!(text(Some(f32::INFINITY)), red);
+        });
+    });
 }

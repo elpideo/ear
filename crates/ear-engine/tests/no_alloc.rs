@@ -4,7 +4,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use ear_engine::{compile, engine};
+use ear_engine::{MidiMessage, compile, engine};
 use ear_patch::{ModuleKind, Patch};
 
 /// Allocateur qui compte les opérations faites par un thread sous surveillance.
@@ -134,6 +134,17 @@ fn audio_thread_never_allocates() {
             )
             .unwrap();
     }
+    // Une entrée MIDI, renvoyée vers une sortie MIDI.
+    let midi_in = patch.add_node(ModuleKind::MidiInput, [0.0, 0.0]);
+    let midi_out = patch.add_node(ModuleKind::MidiOutput, [0.0, 0.0]);
+    for port in ["pitch", "gate", "velocity"] {
+        patch
+            .connect(
+                ear_patch::PortRef::new(midi_in, port),
+                ear_patch::PortRef::new(midi_out, port),
+            )
+            .unwrap();
+    }
     // Le 5.1, en plus de la sortie stéréo.
     let surround_pan = patch.add_node(ModuleKind::SurroundPan, [0.0, 0.0]);
     let surround_out = patch.add_node(ModuleKind::SurroundOutput, [0.0, 0.0]);
@@ -161,6 +172,22 @@ fn audio_thread_never_allocates() {
     handle.set_param(filter, 0, 500.0).unwrap();
     patch.remove_node(filter).unwrap();
     handle.set_patch(&patch).unwrap();
+    // Une courbe coupée un moment, qui rattrape ensuite son retard.
+    let curve = patch.add_node(ModuleKind::Curve, [0.0, 0.0]);
+    patch
+        .set_program(curve, "0..1@1s >0@1t".to_owned())
+        .unwrap();
+    patch
+        .connect(
+            ear_patch::PortRef::new(curve, "out"),
+            ear_patch::PortRef::new(vca, "param:gain"),
+        )
+        .unwrap();
+    handle.set_playback(true, 120.0).unwrap();
+    for muted in [false, true, false] {
+        patch.set_muted(vca, "out", muted).unwrap();
+        handle.set_patch(&patch).unwrap();
+    }
     handle.set_param(lfo, 1, 5.0).unwrap();
     let mut buffer = vec![0.0f32; 512];
     let mut right = vec![0.0f32; 512];
@@ -177,8 +204,21 @@ fn audio_thread_never_allocates() {
     for block in 0..200 {
         if block == 50 {
             engine.note_on(64);
+            engine.midi(MidiMessage::NoteOn {
+                channel: 0,
+                note: 67,
+                velocity: 0.5,
+            });
+            engine.midi(MidiMessage::Bend {
+                channel: 0,
+                value: 1.0,
+            });
         }
         if block == 100 {
+            engine.midi(MidiMessage::NoteOff {
+                channel: 0,
+                note: 67,
+            });
             engine.note_off(64);
             engine.note_off(60);
         }
@@ -194,6 +234,7 @@ fn audio_thread_never_allocates() {
     WATCHED.set(false);
 
     assert_eq!(OPERATIONS.load(Ordering::Relaxed), 0);
+    assert!(handle.meters().midi_head() > 0, "la sortie MIDI a joué");
     // Les deux graphes remplacés ont été rendus, pas libérés par le moteur.
     WATCHED.set(true);
     handle.collect_garbage();

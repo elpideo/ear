@@ -27,6 +27,21 @@ pub(crate) fn format_value(param: &Param, value: f32) -> String {
     }
 }
 
+/// Texte `shown` d'un réglage : en rouge quand son câble lui donne une
+/// valeur hors de ses limites.
+pub(crate) fn driven_text(
+    ui: &Ui,
+    param: &Param,
+    driven: Option<f32>,
+    shown: String,
+) -> egui::RichText {
+    let text = egui::RichText::new(shown);
+    match driven {
+        Some(value) if !param.in_range(value) => text.color(ui.visuals().error_fg_color),
+        _ => text,
+    }
+}
+
 /// Angle de l'aiguille, en radians dans le repère de l'écran : de bas-gauche
 /// à bas-droite en passant par le haut.
 fn angle(t: f32) -> f32 {
@@ -40,10 +55,15 @@ pub(crate) const KNOB_DIAMETER: f32 = 34.0;
 /// réglage fin), double-clic pour revenir à la valeur par défaut ; la
 /// valeur se saisit au clavier sous le potentiomètre (voir [`value_field`]). Renvoie
 /// `true` si la valeur a changé, et la réponse du contrôle.
+///
+/// `driven` : la valeur que donne un câble, dans l'unité du réglage. L'aiguille
+/// la suit, en rouge si elle sort des limites, et un point sur l'arc marque
+/// la valeur réglée à la main.
 pub(crate) fn knob(
     ui: &mut Ui,
     param: &Param,
     value: &mut f32,
+    driven: Option<f32>,
     scale: f32,
 ) -> (bool, egui::Response) {
     let diameter = KNOB_DIAMETER * scale;
@@ -72,7 +92,13 @@ pub(crate) fn knob(
 
     if ui.is_rect_visible(rect) {
         let visuals = ui.style().interact(&response);
-        let accent = ui.visuals().selection.bg_fill;
+        let refused = driven.is_some_and(|v| !param.in_range(v));
+        let (accent, needle) = if refused {
+            let red = ui.visuals().error_fg_color;
+            (red, red)
+        } else {
+            (ui.visuals().selection.bg_fill, visuals.fg_stroke.color)
+        };
         let center = rect.center();
         let radius = diameter * 0.5 - 2.0 * scale;
         let point = |t: f32, r: f32| {
@@ -86,7 +112,7 @@ pub(crate) fn knob(
                 .collect()
         };
         let painter = ui.painter();
-        let t = param.normalize(*value);
+        let t = param.normalize(driven.unwrap_or(*value));
         painter.circle_filled(center, radius * 0.72, visuals.bg_fill);
         painter.add(Shape::line(
             arc(1.0),
@@ -100,11 +126,27 @@ pub(crate) fn knob(
         }
         painter.line_segment(
             [point(t, radius * 0.25), point(t, radius * 0.72)],
-            Stroke::new(2.0 * scale, visuals.fg_stroke.color),
+            Stroke::new(2.0 * scale, needle),
         );
+        if driven.is_some() {
+            let set = point(param.normalize(*value), radius);
+            painter.circle_filled(set, 2.2 * scale, visuals.fg_stroke.color);
+        }
     }
+    let received = match driven {
+        Some(v) if !param.in_range(v) => format!(
+            "\nReçu par le câble : {}, hors limites ({} à {}) ; le module s'arrête à {}.",
+            format_value(param, v),
+            format_value(param, param.min),
+            format_value(param, param.max),
+            format_value(param, param.clamp(v)),
+        ),
+        Some(v) => format!("\nReçu par le câble : {}", format_value(param, v)),
+        None => String::new(),
+    };
     let response = response.on_hover_text(format!(
-        "{} : {}\nGlisser pour régler (Maj : réglage fin), double-clic pour réinitialiser.",
+        "{} : {}{received}\nGlisser pour régler (Maj : réglage fin), double-clic pour \
+         réinitialiser.",
         param.label,
         format_value(param, *value)
     ));
@@ -141,13 +183,13 @@ pub(crate) fn value_field(
     salt: impl std::hash::Hash,
     param: &Param,
     value: &mut f32,
-    shown: &str,
+    shown: egui::RichText,
 ) -> bool {
     let memory = ui.id().with(("ear-value", salt));
     let editing = ui.data(|d| d.get_temp::<String>(memory));
     let Some(mut text) = editing else {
         let response = ui
-            .add(egui::Label::new(egui::RichText::new(shown).small()).sense(Sense::click()))
+            .add(egui::Label::new(shown.small()).sense(Sense::click()))
             .on_hover_text("Double-clic : saisir une valeur");
         if response.double_clicked() {
             ui.data_mut(|d| d.insert_temp(memory, editable_text(*value)));

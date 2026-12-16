@@ -17,6 +17,7 @@ use crate::engine::Transport;
 use crate::instrument::InstrumentVoice;
 use crate::listen::Transcriber;
 use crate::meters::MeterBank;
+use crate::midi::{DEFAULT_VELOCITY, MidiInput, MidiOutput};
 use crate::modules::{Chorus, Compressor, FilteredNoise, Harmonics, Phaser, Wavetable};
 use crate::percussion::Percussion;
 use crate::surround::{CHANNELS, SurroundPan};
@@ -42,6 +43,14 @@ pub(crate) struct Voice {
     pub gate: bool,
     /// Compteur incrémenté à chaque nouvelle attaque.
     pub trigger: u32,
+    /// Canal MIDI de la note ; `None` pour le clavier à l'écran.
+    pub channel: Option<u8>,
+    /// Force de la note, de 0 à 1.
+    pub velocity: f32,
+    /// Molette de hauteur du canal, de -1 à 1.
+    pub bend: f32,
+    /// Molette de modulation du canal, de 0 à 1.
+    pub modulation: f32,
 }
 
 impl Default for Voice {
@@ -50,7 +59,18 @@ impl Default for Voice {
             note: 60.0,
             gate: false,
             trigger: 0,
+            channel: None,
+            velocity: DEFAULT_VELOCITY,
+            bend: 0.0,
+            modulation: 0.0,
         }
+    }
+}
+
+impl Voice {
+    /// La voix tient la note `note`, venue du canal `channel`.
+    pub fn plays(&self, note: u8, channel: Option<u8>) -> bool {
+        self.gate && self.note == f32::from(note) && self.channel == channel
     }
 }
 
@@ -86,6 +106,11 @@ impl Smoothed {
 
     pub(crate) fn set(&mut self, value: f32) {
         self.target = value;
+    }
+
+    /// Valeur réglée, vers laquelle va la valeur courante.
+    pub(crate) fn target(&self) -> f32 {
+        self.target
     }
 
     pub(crate) fn prepare(&mut self, sample_rate: f32) {
@@ -202,6 +227,11 @@ pub(crate) struct Filter {
 }
 
 impl Filter {
+    /// Coupure `cutoff` déplacée par l'entrée « Coupure ».
+    fn shifted(&self, cutoff: f32, signal: f32) -> f32 {
+        cutoff * (self.mod_amount * signal).clamp(-10.0, 10.0).exp2()
+    }
+
     fn process(
         &mut self,
         ctx: &Context,
@@ -213,7 +243,7 @@ impl Filter {
         for (i, (out, &x)) in out.iter_mut().zip(input).enumerate() {
             let mut cutoff = self.cutoff.next();
             if let Some(modulation) = modulation {
-                cutoff *= (self.mod_amount * modulation[i]).clamp(-10.0, 10.0).exp2();
+                cutoff = self.shifted(cutoff, modulation[i]);
             }
             let g = (PI * cutoff.clamp(20.0, max_hz) / ctx.sample_rate).tan();
             let k = 2.0 - 1.96 * self.resonance.next();
@@ -351,8 +381,20 @@ pub(crate) struct Keyboard {
 }
 
 impl Keyboard {
-    fn process(&mut self, ctx: &Context, pitch: &mut [f32], gate: &mut [f32]) {
-        let voice = ctx.voice;
+    pub fn new() -> Self {
+        Self {
+            octave: 0.0,
+            seen_trigger: None,
+            held: false,
+        }
+    }
+
+    pub fn adopt(&mut self, old: &Self) {
+        self.seen_trigger = old.seen_trigger;
+        self.held = old.held;
+    }
+
+    pub fn process(&mut self, voice: &Voice, pitch: &mut [f32], gate: &mut [f32]) {
         pitch.fill((voice.note - REFERENCE_NOTE) / 12.0 + self.octave);
         gate.fill(if voice.gate { 1.0 } else { 0.0 });
         // Nouvelle note alors qu'une autre est tenue : le gate retombe le
@@ -702,6 +744,35 @@ pub(crate) struct Curve {
     was_playing: bool,
     /// Déclencheur à l'échantillon précédent.
     trigger: f32,
+    /// Un câble arrive sur le déclencheur : la courbe ne suit pas la
+    /// lecture.
+    triggered: bool,
+}
+
+/// Temps de lecture écoulé depuis son lancement : un module qui n'était pas
+/// calculé s'en sert pour reprendre là où il en serait.
+#[derive(Copy, Clone, Debug, Default)]
+pub(crate) struct Played {
+    playing: bool,
+    /// Nombre de lancements de la lecture.
+    starts: u32,
+    seconds: f64,
+    beats: f64,
+}
+
+impl Played {
+    /// Ajoute un bloc de `seconds` secondes.
+    pub fn advance(&mut self, transport: &Transport, seconds: f64) {
+        if transport.playing {
+            if !self.playing {
+                self.starts = self.starts.wrapping_add(1);
+                (self.seconds, self.beats) = (0.0, 0.0);
+            }
+            self.seconds += seconds;
+            self.beats += transport.tempo / 60.0 * seconds;
+        }
+        self.playing = transport.playing;
+    }
 }
 
 impl Curve {
@@ -711,11 +782,44 @@ impl Curve {
             running: false,
             was_playing: false,
             trigger: 0.0,
+            triggered: false,
         }
+    }
+
+    fn adopt(&mut self, old: &Self) {
+        self.timeline.adopt(&old.timeline);
+        self.running = old.running;
+        self.was_playing = old.was_playing;
+        self.trigger = old.trigger;
+        self.triggered = old.triggered;
+    }
+
+    /// Segment que la courbe joue ou, finie, qu'elle tient ; `None` tant
+    /// qu'elle n'est pas lancée.
+    pub fn segment(&self) -> Option<usize> {
+        self.timeline.index().filter(|_| self.running)
+    }
+
+    /// Rattrape ce qui s'est joué entre `from` et `to`, où la courbe n'a pas
+    /// été calculée. Un déclencheur n'a pas été entendu pendant ce temps :
+    /// la courbe qu'il lance reprend où elle s'était arrêtée.
+    fn catch_up(&mut self, from: &Played, to: &Played) {
+        if self.triggered {
+            return;
+        }
+        if from.starts == to.starts {
+            let (seconds, beats) = (to.seconds - from.seconds, to.beats - from.beats);
+            self.timeline.skip(seconds, beats);
+        } else {
+            self.timeline.restart();
+            self.timeline.skip(to.seconds, to.beats);
+        }
+        self.was_playing = to.playing;
     }
 
     fn process(&mut self, ctx: &Context, trigger: Option<&[f32]>, out: &mut [f32]) {
         let transport = ctx.transport;
+        self.triggered = trigger.is_some();
         let seconds = 1.0 / f64::from(ctx.sample_rate);
         let beats = transport.tempo / 60.0 * seconds;
         if trigger.is_none() {
@@ -752,6 +856,8 @@ pub(crate) enum Processor {
     Tempo(Tempo),
     Curve(Curve),
     Keyboard(Keyboard),
+    MidiInput(MidiInput),
+    MidiOutput(MidiOutput),
     Sequencer(Sequencer),
     PianoRoll(PianoRoll),
     /// Module « Motif » : un piano roll dont les notes viennent du texte.
@@ -845,11 +951,9 @@ impl Processor {
         let mut processor = match kind {
             ModuleKind::Tempo => Processor::Tempo(Tempo::new()),
             ModuleKind::Curve => Processor::Curve(Curve::new()),
-            ModuleKind::Keyboard => Processor::Keyboard(Keyboard {
-                octave: 0.0,
-                seen_trigger: None,
-                held: false,
-            }),
+            ModuleKind::Keyboard => Processor::Keyboard(Keyboard::new()),
+            ModuleKind::MidiInput => Processor::MidiInput(MidiInput::new()),
+            ModuleKind::MidiOutput => Processor::MidiOutput(MidiOutput::new()),
             ModuleKind::Oscillator => Processor::Oscillator(Oscillator {
                 waveform: Waveform::Saw,
                 tune: 0.0,
@@ -960,6 +1064,14 @@ impl Processor {
         }
     }
 
+    /// Dit à un module « Sortie MIDI » qui il est, pour signer ses notes ;
+    /// sans effet ailleurs.
+    pub fn set_identity(&mut self, id: crate::flatten::FlatId) {
+        if let Processor::MidiOutput(output) = self {
+            output.id = id;
+        }
+    }
+
     /// Donne son programme à un module qui en a un ; sans effet ailleurs.
     pub fn set_program(&mut self, segments: &[Segment]) {
         let current = match self {
@@ -1025,6 +1137,10 @@ impl Processor {
             (Processor::Tempo(tempo), 1) => tempo.timeline.looping = value >= 0.5,
             (Processor::Curve(curve), 0) => curve.timeline.looping = value >= 0.5,
             (Processor::Keyboard(k), 0) => k.octave = value - KEYBOARD_OCTAVE_CENTER,
+            (Processor::MidiInput(m), 0) => m.keys.octave = value - KEYBOARD_OCTAVE_CENTER,
+            (Processor::MidiInput(m), 3) => m.channel = (value.round() as u8).checked_sub(1),
+            (Processor::MidiInput(m), 4) => m.range = value,
+            (Processor::MidiOutput(m), 3) => m.level = value,
             (Processor::Oscillator(o), 0) => o.waveform = Waveform::from_param(value),
             (Processor::Oscillator(o), 1) => {
                 o.tune = value;
@@ -1067,7 +1183,12 @@ impl Processor {
                 f(&mut filter.cutoff);
                 f(&mut filter.resonance);
             }
+            Processor::MidiInput(midi) => {
+                f(&mut midi.bend);
+                f(&mut midi.modulation);
+            }
             Processor::Keyboard(_)
+            | Processor::MidiOutput(_)
             | Processor::Tempo(_)
             | Processor::Sequencer(_)
             | Processor::PianoRoll(_)
@@ -1120,16 +1241,10 @@ impl Processor {
                 new.cutoff.adopt(&old.cutoff);
                 new.resonance.adopt(&old.resonance);
             }
-            (Processor::Keyboard(new), Processor::Keyboard(old)) => {
-                new.seen_trigger = old.seen_trigger;
-                new.held = old.held;
-            }
-            (Processor::Curve(new), Processor::Curve(old)) => {
-                new.timeline.adopt(&old.timeline);
-                new.running = old.running;
-                new.was_playing = old.was_playing;
-                new.trigger = old.trigger;
-            }
+            (Processor::Keyboard(new), Processor::Keyboard(old)) => new.adopt(old),
+            (Processor::MidiInput(new), Processor::MidiInput(old)) => new.adopt(old),
+            (Processor::MidiOutput(new), Processor::MidiOutput(old)) => new.adopt(old),
+            (Processor::Curve(new), Processor::Curve(old)) => new.adopt(old),
             (Processor::Tempo(new), Processor::Tempo(old)) => {
                 // Le programme a pu changer : la lecture y reste où elle en est.
                 new.timeline.adopt(&old.timeline);
@@ -1183,6 +1298,45 @@ impl Processor {
         }
     }
 
+    /// Reprend, après une absence de `from` à `to`, la place dans le temps
+    /// d'un module que l'ancien graphe ne calculait plus. Le reste de l'état
+    /// est oublié : ni fin d'écho, ni note d'avant la coupure.
+    pub fn resume(&mut self, old: &Processor, from: &Played, to: &Played) {
+        let restarted = from.starts != to.starts;
+        let kept = |clock: &ClockReader| match restarted {
+            true => ClockReader::default(),
+            false => clock.clone(),
+        };
+        match (self, old) {
+            (Processor::Curve(new), Processor::Curve(old)) => {
+                new.adopt(old);
+                new.catch_up(from, to);
+            }
+            (Processor::PianoRoll(new), Processor::PianoRoll(old))
+            | (Processor::Pattern(new), Processor::Pattern(old)) => new.clock = kept(&old.clock),
+            (Processor::Sequencer(new), Processor::Sequencer(old)) => {
+                new.clock = kept(&old.clock);
+            }
+            (Processor::Percussion(new), Processor::Percussion(old)) => {
+                new.clock = kept(&old.clock);
+            }
+            _ => {}
+        }
+    }
+
+    /// Valeur qu'a vraiment le réglage que déplace une entrée du module (voir
+    /// [`crate::meters::shifting_input`]) quand elle reçoit `signal`, limites
+    /// non comprises.
+    pub fn shifted(&self, signal: f32) -> Option<f32> {
+        Some(match self {
+            Processor::Filter(f) => f.shifted(f.cutoff.target(), signal),
+            Processor::Pan(position) => position.target() + signal,
+            Processor::SurroundPan(pan) => pan.shifted(signal),
+            Processor::Wavetable(wavetable) => wavetable.shifted(signal),
+            _ => return None,
+        })
+    }
+
     /// Remet l'état à zéro, sans toucher aux réglages.
     pub fn reset(&mut self) {
         match self {
@@ -1194,6 +1348,11 @@ impl Processor {
             Processor::Keyboard(k) => {
                 k.seen_trigger = None;
                 k.held = false;
+            }
+            Processor::MidiInput(midi) => {
+                midi.keys.seen_trigger = None;
+                midi.keys.held = false;
+                midi.last = Voice::default();
             }
             Processor::Envelope(e) => {
                 e.stage = Stage::Idle;
@@ -1247,6 +1406,18 @@ impl Processor {
             }
             return;
         }
+        if let Processor::MidiInput(midi) = self {
+            if let Some(outputs) = outputs.first_chunk_mut::<4>() {
+                midi.process(ctx, outputs.each_mut().map(|out| &mut out[..len]));
+            }
+            return;
+        }
+        if let Processor::MidiOutput(midi) = self {
+            outputs[0][..len].fill(0.0);
+            let velocity = connected[2].then(|| &inputs[2][..len]);
+            midi.process(ctx, &inputs[1][..len], &inputs[0][..len], velocity);
+            return;
+        }
         if let Processor::Transcriber(transcriber) = self {
             if let [pitch, gate, velocity, ..] = outputs {
                 transcriber.process(
@@ -1298,7 +1469,7 @@ impl Processor {
             let (pitch, gate) = (&mut pitch[..len], &mut gate[..len]);
             let clock = connected[0].then(|| &inputs[0][..len]);
             match self {
-                Processor::Keyboard(keyboard) => keyboard.process(ctx, pitch, gate),
+                Processor::Keyboard(keyboard) => keyboard.process(ctx.voice, pitch, gate),
                 Processor::Sequencer(sequencer) => sequencer.process(ctx, clock, pitch, gate),
                 Processor::PianoRoll(roll) | Processor::Pattern(roll) => {
                     roll.process(ctx, clock, pitch, gate, extras);
@@ -1494,6 +1665,7 @@ mod tests {
             note: 69.0,
             gate: true,
             trigger: 1,
+            ..Voice::default()
         };
         let [pitch, gate] = run_all(&mut keyboard, &a4, 0.0, None, 64);
         assert!(pitch.iter().all(|&p| p == 0.75));
@@ -1864,6 +2036,7 @@ mod tests {
             note: 60.0,
             gate: true,
             trigger: 1,
+            ..Voice::default()
         };
         let ctx = Context {
             sample_rate: SR,
