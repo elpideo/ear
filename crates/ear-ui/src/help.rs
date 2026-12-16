@@ -229,7 +229,7 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
             "Place un son mono autour de vous, sur les six canaux du 5.1.",
             "« Entrée » : le son. Chaque sortie va vers l'entrée de même nom du module \
              « Sortie 5.1 » : tirez un câble dans le vide et choisissez « Sortie 5.1 », les six \
-             se branchent d'un coup. Un LFO en scie sur « Angle » fait tourner le son.",
+             se branchent d'un coup. Un LFO en scie sur « Rotation » fait tourner le son.",
         ),
         ModuleKind::Math => (
             "Combine deux signaux (somme, différence, produit, minimum, maximum), puis \
@@ -282,6 +282,15 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
              de la sortie générale : par exemple les deux sorties d'une réverbe. Une sortie \
              peut alimenter plusieurs entrées. Les fichiers vont dans le dossier choisi \
              (Musique/Ear par défaut).",
+        ),
+        ModuleKind::SurroundRecorder => (
+            "Enregistre sur disque ce qui lui arrive en 5.1 : un fichier WAV à six canaux, quelle \
+             que soit la sortie audio. « ● Enregistrer » capte en direct, « Rendre hors ligne » \
+             calcule d'un coup la durée réglée, lecture lancée. Il ne produit aucun son.",
+            "Branchez-y les six sorties d'un « Panoramique 5.1 », en plus de la sortie 5.1 : un \
+             câble tiré du panoramique dans le vide, puis « Enregistreur 5.1 », les branche d'un \
+             coup. Une entrée sans câble donne un canal muet. Les fichiers vont dans le dossier \
+             choisi (Musique/Ear par défaut).",
         ),
         ModuleKind::Output => (
             "Sortie générale : ce qui y arrive part vers les haut-parleurs (ou vers l'hôte, \
@@ -643,25 +652,21 @@ pub(crate) fn port_help(kind: ModuleKind, port: &str, input: bool) -> Option<&'s
             "Fait tourner le son, en plus du réglage « Angle » : 1 vaut un demi-tour. Un LFO en \
              scie fait donc un tour complet par période."
         }
-        (ModuleKind::SurroundPan, "out", false) | (ModuleKind::SurroundOutput, "in", true) => {
+        (ModuleKind::SurroundPan, "out", false)
+        | (ModuleKind::SurroundOutput | ModuleKind::SurroundRecorder, "in", true) => {
             "Haut-parleur avant gauche (-30°)."
         }
-        (ModuleKind::SurroundPan, "right", false) | (ModuleKind::SurroundOutput, "right", true) => {
+        (ModuleKind::SurroundPan, "right", false)
+        | (ModuleKind::SurroundOutput | ModuleKind::SurroundRecorder, "right", true) => {
             "Haut-parleur avant droit (30°)."
         }
-        (ModuleKind::SurroundPan | ModuleKind::SurroundOutput, "center", _) => {
-            "Haut-parleur central, juste devant."
-        }
-        (ModuleKind::SurroundPan | ModuleKind::SurroundOutput, "lfe", _) => {
+        (_, "center", _) => "Haut-parleur central, juste devant.",
+        (_, "lfe", _) => {
             "Canal des effets graves, pour le caisson de basses. Il n'est pas repris quand le \
              son est réduit en stéréo."
         }
-        (ModuleKind::SurroundPan | ModuleKind::SurroundOutput, "surround_left", _) => {
-            "Haut-parleur arrière gauche (-110°)."
-        }
-        (ModuleKind::SurroundPan | ModuleKind::SurroundOutput, "surround_right", _) => {
-            "Haut-parleur arrière droit (110°)."
-        }
+        (_, "surround_left", _) => "Haut-parleur arrière gauche (-110°).",
+        (_, "surround_right", _) => "Haut-parleur arrière droit (110°).",
         (ModuleKind::Math, "a" | "b", true) => "Signal à combiner, audio ou contrôle.",
         (ModuleKind::Scope, "in", true) => "Signal à afficher, audio ou contrôle.",
         (ModuleKind::Transcriber, "in", true) => {
@@ -876,7 +881,9 @@ pub(crate) fn param_help(kind: ModuleKind, param: &str) -> Option<&'static str> 
         (ModuleKind::Reverb, "size") => "Taille de la pièce, donc durée de la réverbération.",
         (ModuleKind::Reverb, "damping") => "Absorbe les aigus des réflexions : son plus feutré.",
         (_, "mix") => "Dosage entre le son d'origine (0) et le son traité (1).",
-        (ModuleKind::Recorder, "length") => "Durée d'un rendu hors ligne.",
+        (ModuleKind::Recorder | ModuleKind::SurroundRecorder, "length") => {
+            "Durée d'un rendu hors ligne."
+        }
         (ModuleKind::Scope, "time") => "Durée affichée : courte pour l'audio, longue pour un LFO.",
         (ModuleKind::Microphone, "gain") => "Amplifie (ou baisse) le son du micro.",
         (ModuleKind::Transcriber, "threshold") => {

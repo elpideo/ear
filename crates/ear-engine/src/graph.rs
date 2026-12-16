@@ -161,6 +161,7 @@ fn sink(kind: ModuleKind) -> bool {
         ModuleKind::Output
             | ModuleKind::SurroundOutput
             | ModuleKind::Recorder
+            | ModuleKind::SurroundRecorder
             | ModuleKind::Scope
             | ModuleKind::Tempo
             | ModuleKind::Transcriber
@@ -215,6 +216,7 @@ fn per_voice(kind: ModuleKind) -> bool {
             | ModuleKind::Compressor
             | ModuleKind::Scope
             | ModuleKind::Recorder
+            | ModuleKind::SurroundRecorder
             | ModuleKind::Microphone
             | ModuleKind::Transcriber
             | ModuleKind::Percussion
@@ -364,7 +366,7 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
         scope_total += usize::from(node.kind == ModuleKind::Scope);
         // L'enregistreur prend sa case comme l'oscilloscope la sienne.
         let scope = match node.kind {
-            ModuleKind::Recorder => {
+            kind if kind.recorded_channels().is_some() => {
                 record_total += 1;
                 (record_total <= RECORD_SLOTS).then_some(record_total - 1)
             }

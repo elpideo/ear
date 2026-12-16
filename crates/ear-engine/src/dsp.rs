@@ -758,6 +758,8 @@ pub(crate) enum Processor {
     Pattern(PianoRoll),
     Scope(Scope),
     Recorder(Recorder),
+    /// Enregistreur 5.1 : toutes ses entrées, telles quelles.
+    SurroundRecorder(Recorder),
     /// Micro : gain lissé, appliqué au son de l'entrée audio.
     Microphone(Smoothed),
     /// En boîte : il garde de quoi analyser le son.
@@ -909,6 +911,7 @@ impl Processor {
                 counter: 0,
             }),
             ModuleKind::Recorder => Processor::Recorder(Recorder { slot: scope }),
+            ModuleKind::SurroundRecorder => Processor::SurroundRecorder(Recorder { slot: scope }),
             ModuleKind::Microphone => Processor::Microphone(Smoothed::new(1.0)),
             ModuleKind::Transcriber => Processor::Transcriber(Box::new(Transcriber::new(scope))),
             // Les sous-patchs et leurs frontières disparaissent à la mise à
@@ -1071,6 +1074,7 @@ impl Processor {
             | Processor::Pattern(_)
             | Processor::Scope(_)
             | Processor::Recorder(_)
+            | Processor::SurroundRecorder(_)
             | Processor::Envelope(_) => {}
             Processor::Lfo(l) => f(&mut l.depth),
             Processor::Vca(s)
@@ -1361,7 +1365,14 @@ impl Processor {
                 // côtés, comme pour la sortie générale.
                 let right = if connected[1] { &inputs[1] } else { &inputs[0] };
                 if let (Some(slot), Some(meters)) = (recorder.slot, ctx.meters) {
-                    meters.push_record(slot, &inputs[0][..len], &right[..len]);
+                    meters.push_record(slot, [&inputs[0][..len], &right[..len]]);
+                }
+            }
+            Processor::SurroundRecorder(recorder) => {
+                out.fill(0.0);
+                if let (Some(slot), Some(meters)) = (recorder.slot, ctx.meters) {
+                    let channels: [&[f32]; CHANNELS] = std::array::from_fn(|c| &inputs[c][..len]);
+                    meters.push_record(slot, channels);
                 }
             }
             Processor::Oscillator(o) => o.process(ctx, &inputs[0], &inputs[1], out),

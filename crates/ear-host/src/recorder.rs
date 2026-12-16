@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use ear_engine::{MeterBank, flat_id_at, meter_layout, render_recorder, write_wav_stereo};
-use ear_patch::{ModuleKind, Patch};
+use ear_engine::{MeterBank, flat_id_at, meter_layout, render_recorder, write_wav_channels};
+use ear_patch::Patch;
 use ear_ui::{RecorderKey, RecorderRequest, RecorderStatus};
 
 /// Intervalle entre deux relevés : bien moins que ce que l'anneau contient.
@@ -42,6 +42,8 @@ fn free_file(folder: &Path, stem: &str) -> PathBuf {
 struct Take {
     key: RecorderKey,
     slot: usize,
+    /// Nombre de canaux : deux, ou six en 5.1.
+    channels: usize,
     writer: hound::WavWriter<BufWriter<File>>,
     /// Prochaine image à lire dans l'anneau.
     next: u64,
@@ -69,7 +71,7 @@ impl Shared {
         for (index, take) in self.takes.iter_mut().enumerate() {
             let head = meters.record_head(take.slot);
             frames.clear();
-            meters.read_record(take.slot, take.next, head, &mut frames);
+            meters.read_record(take.slot, take.channels, take.next, head, &mut frames);
             take.next = head;
             if frames
                 .iter()
@@ -79,7 +81,7 @@ impl Shared {
                 failed.push(index);
                 continue;
             }
-            take.written += (frames.len() / 2) as u64;
+            take.written += (frames.len() / take.channels) as u64;
             let status = self.status.entry(take.key.clone()).or_default();
             status.seconds = take.written as f64 / f64::from(self.sample_rate.max(1));
         }
@@ -176,7 +178,7 @@ impl Recorders {
                 patch
                     .subpatch(path)
                     .and_then(|level| level.node(*node))
-                    .is_none_or(|n| n.kind != ModuleKind::Recorder)
+                    .is_none_or(|n| n.kind.recorded_channels().is_none())
             })
             .collect();
         for key in gone {
@@ -220,9 +222,14 @@ impl Recorders {
                 .ok()
                 .and_then(|layout| layout.record_slot(flat_id_at(&key.0, key.1)))
                 .ok_or("quatre enregistreurs au plus enregistrent à la fois")?;
+            let channels = patch
+                .subpatch(&key.0)
+                .and_then(|level| level.node(key.1))
+                .and_then(|node| node.kind.recorded_channels())
+                .ok_or("enregistreur introuvable")?;
             let file = free_file(&Self::folder(&key, patch)?, "prise");
             let spec = hound::WavSpec {
-                channels: 2,
+                channels: channels as u16,
                 sample_rate: shared.sample_rate,
                 bits_per_sample: 32,
                 sample_format: hound::SampleFormat::Float,
@@ -231,6 +238,7 @@ impl Recorders {
             Ok::<_, String>(Take {
                 key: key.clone(),
                 slot,
+                channels,
                 writer,
                 // On part de maintenant, pas de ce que l'anneau contient déjà.
                 next: meters.record_head(slot),
@@ -290,8 +298,8 @@ impl Recorders {
                 tempo,
             )
             .map_err(|e| e.to_string())
-            .and_then(|[left, right]| {
-                write_wav_stereo(&file, &left, &right, sample_rate).map_err(|e| e.to_string())
+            .and_then(|channels| {
+                write_wav_channels(&file, &channels, sample_rate).map_err(|e| e.to_string())
             });
             let mut shared = shared.lock().unwrap_or_else(|e| e.into_inner());
             let status = shared.status.entry(key).or_default();
@@ -323,7 +331,7 @@ impl Drop for Recorders {
 #[cfg(test)]
 mod tests {
     use ear_engine::{compile, engine};
-    use ear_patch::{NodeId, PortRef};
+    use ear_patch::{ModuleKind, NodeId, PortRef};
 
     use super::*;
 
@@ -391,6 +399,62 @@ mod tests {
         recorders.handle(RecorderRequest::Start(key.clone()), &patch, 120.0);
         recorders.handle(RecorderRequest::Stop(key.clone()), &patch, 120.0);
         assert!(folder.join("Ear – prise 2.wav").exists());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_surround_recorder_writes_six_channels_live_and_offline() {
+        let folder = std::env::temp_dir().join(format!("ear-surround-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        // Un son à l'arrière droit, dans un enregistreur 5.1.
+        let mut patch = Patch::new();
+        let osc = patch.add_node(ModuleKind::Oscillator, [0.0, 0.0]);
+        let pan = patch.add_node(ModuleKind::SurroundPan, [200.0, 0.0]);
+        let recorder = patch.add_node(ModuleKind::SurroundRecorder, [400.0, 0.0]);
+        patch.set_param(pan, "angle", 110.0).unwrap();
+        patch.set_param(recorder, "length", 1.0).unwrap();
+        patch
+            .connect(PortRef::new(osc, "out"), PortRef::new(pan, "in"))
+            .unwrap();
+        let outputs = ModuleKind::SurroundPan.outputs().iter();
+        for (from, to) in outputs.zip(ModuleKind::SurroundRecorder.inputs()) {
+            patch
+                .connect(PortRef::new(pan, from.id), PortRef::new(recorder, to.id))
+                .unwrap();
+        }
+        patch
+            .set_folder(recorder, Some(folder.display().to_string()))
+            .unwrap();
+
+        let (handle, mut engine) = engine(48_000.0);
+        engine.install(compile(&patch).unwrap());
+        let recorders = Recorders::new();
+        recorders.set_engine(handle.shared_meters(), 48_000);
+        let key = (Vec::new(), recorder);
+        recorders.handle(RecorderRequest::Start(key.clone()), &patch, 120.0);
+        for _ in 0..10 {
+            engine.process(&mut [0.0; 4800]);
+        }
+        recorders.handle(RecorderRequest::Stop(key.clone()), &patch, 120.0);
+        recorders.handle(RecorderRequest::Render(key.clone()), &patch, 120.0);
+        wait_for(&recorders, &key, |s| !s.rendering);
+
+        for name in ["Ear – prise 1.wav", "Ear – rendu 1.wav"] {
+            let path = folder.join(name);
+            // Disposition annoncée par l'en-tête : les six haut-parleurs du
+            // 5.1, un bit chacun.
+            let header = std::fs::read(&path).unwrap();
+            assert_eq!(header[40..44], [0x3F, 0, 0, 0], "{name}");
+            let reader = hound::WavReader::open(&path).unwrap();
+            assert_eq!(reader.spec().channels, 6, "{name}");
+            assert_eq!(reader.duration(), 48_000, "{name}");
+            let mut peaks = [0.0f32; 6];
+            for (i, x) in reader.into_samples::<f32>().enumerate() {
+                peaks[i % 6] = peaks[i % 6].max(x.unwrap().abs());
+            }
+            assert!(peaks[5] > 0.5, "{name} : {peaks:?}");
+            assert!(peaks[..5].iter().all(|&p| p < 1e-3), "{name} : {peaks:?}");
+        }
         std::fs::remove_dir_all(folder).unwrap();
     }
 

@@ -36,7 +36,7 @@ pub use meters::{
 };
 pub use render::{
     NoteEvent, RenderError, render, render_recorder, render_stereo, render_surround, render_to_wav,
-    render_with, write_wav, write_wav_stereo,
+    render_with, write_wav, write_wav_channels,
 };
 pub use samples::{SampleCache, SampleData, load_wav};
 pub use surround::CHANNELS as SURROUND_CHANNELS;

@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use ear_patch::{ModuleKind, Patch, PatchError};
 
 use crate::flatten::{FlatId, flatten};
+use crate::surround::CHANNELS;
 
 /// Nombre de sorties dont le niveau est mesuré.
 pub const METER_SLOTS: usize = 512;
@@ -24,7 +25,7 @@ pub const PATTERN_SLOTS: usize = 16;
 pub const HEARD_SLOTS: usize = 8;
 /// Nombre d'enregistreurs servis.
 pub const RECORD_SLOTS: usize = 4;
-/// Nombre d'images stéréo gardées pour chaque enregistreur, le temps que le
+/// Nombre d'images gardées pour chaque enregistreur, le temps que le
 /// fil d'écriture les lise : plus d'une seconde à 48 kHz.
 pub const RECORD_FRAMES: usize = 1 << 16;
 
@@ -36,8 +37,9 @@ pub struct MeterBank {
     scope_heads: Vec<AtomicUsize>,
     /// Touches enfoncées : un bit par note MIDI, en deux moitiés.
     notes: [AtomicU64; 2],
-    /// Signal reçu par chaque enregistreur : gauche et droite entrelacées,
-    /// en anneau.
+    /// Signal reçu par chaque enregistreur, en anneau : [`CHANNELS`] cases
+    /// par image, dont un enregistreur stéréo n'occupe que les deux
+    /// premières.
     records: Vec<AtomicU32>,
     /// Nombre total d'images écrites par chaque enregistreur.
     record_heads: Vec<AtomicU64>,
@@ -63,7 +65,7 @@ impl Default for MeterBank {
             scopes: zeros(SCOPE_SLOTS * SCOPE_POINTS),
             scope_heads: (0..SCOPE_SLOTS).map(|_| AtomicUsize::new(0)).collect(),
             notes: [AtomicU64::new(0), AtomicU64::new(0)],
-            records: zeros(RECORD_SLOTS * RECORD_FRAMES * 2),
+            records: zeros(RECORD_SLOTS * RECORD_FRAMES * CHANNELS),
             record_heads: (0..RECORD_SLOTS).map(|_| AtomicU64::new(0)).collect(),
             tempo: AtomicU64::new(120f64.to_bits()),
             program: AtomicUsize::new(0),
@@ -169,21 +171,30 @@ impl MeterBank {
             .collect()
     }
 
-    /// Ajoute un bloc au signal de l'enregistreur `slot`.
-    pub(crate) fn push_record(&self, slot: usize, left: &[f32], right: &[f32]) {
+    /// Anneau de l'enregistreur `slot`.
+    fn record_ring(&self, slot: usize) -> &[AtomicU32] {
+        let len = RECORD_FRAMES * CHANNELS;
+        &self.records[slot * len..(slot + 1) * len]
+    }
+
+    /// Ajoute un bloc au signal de l'enregistreur `slot` : ses canaux, de
+    /// même longueur.
+    pub(crate) fn push_record<const N: usize>(&self, slot: usize, channels: [&[f32]; N]) {
+        const { assert!(N > 0 && N <= CHANNELS) };
         let Some(head) = self.record_heads.get(slot) else {
             return;
         };
         let start = head.load(Ordering::Relaxed);
-        let ring = &self.records[slot * RECORD_FRAMES * 2..(slot + 1) * RECORD_FRAMES * 2];
-        for (i, (&l, &r)) in left.iter().zip(right).enumerate() {
-            let position = (start as usize + i) % RECORD_FRAMES * 2;
-            ring[position].store(l.to_bits(), Ordering::Relaxed);
-            ring[position + 1].store(r.to_bits(), Ordering::Relaxed);
+        let ring = self.record_ring(slot);
+        for (channel, samples) in channels.iter().enumerate() {
+            for (i, x) in samples.iter().enumerate() {
+                let frame = (start as usize + i) % RECORD_FRAMES;
+                ring[frame * CHANNELS + channel].store(x.to_bits(), Ordering::Relaxed);
+            }
         }
         // Publié après les échantillons : le lecteur ne voit que des images
         // complètes.
-        head.store(start + left.len() as u64, Ordering::Release);
+        head.store(start + channels[0].len() as u64, Ordering::Release);
     }
 
     /// Nombre total d'images reçues par l'enregistreur `slot`.
@@ -193,23 +204,35 @@ impl MeterBank {
             .map_or(0, |head| head.load(Ordering::Acquire))
     }
 
-    /// Lit les images `from..to` de l'enregistreur `slot`, gauche et droite
-    /// entrelacées. Seules les [`RECORD_FRAMES`] dernières sont gardées :
+    /// Lit les images `from..to` de l'enregistreur `slot` : ses `channels`
+    /// premiers canaux (six au plus), entrelacés. Seules les [`RECORD_FRAMES`] dernières sont gardées :
     /// les plus anciennes sont perdues, et lues comme du silence.
-    pub fn read_record(&self, slot: usize, from: u64, to: u64, out: &mut Vec<f32>) {
+    pub fn read_record(
+        &self,
+        slot: usize,
+        channels: usize,
+        from: u64,
+        to: u64,
+        out: &mut Vec<f32>,
+    ) {
         if slot >= RECORD_SLOTS {
             return;
         }
+        let channels = channels.min(CHANNELS);
         let oldest = to.saturating_sub(RECORD_FRAMES as u64);
-        let ring = &self.records[slot * RECORD_FRAMES * 2..(slot + 1) * RECORD_FRAMES * 2];
+        let ring = self.record_ring(slot);
         for frame in from..to {
             if frame < oldest {
-                out.extend([0.0, 0.0]);
+                out.extend(std::iter::repeat_n(0.0, channels));
                 continue;
             }
-            let position = frame as usize % RECORD_FRAMES * 2;
-            out.push(f32::from_bits(ring[position].load(Ordering::Relaxed)));
-            out.push(f32::from_bits(ring[position + 1].load(Ordering::Relaxed)));
+            let position = frame as usize % RECORD_FRAMES * CHANNELS;
+            let cells = &ring[position..position + channels];
+            out.extend(
+                cells
+                    .iter()
+                    .map(|x| f32::from_bits(x.load(Ordering::Relaxed))),
+            );
         }
     }
 
@@ -298,7 +321,7 @@ pub fn meter_layout(patch: &Patch) -> Result<MeterLayout, PatchError> {
             }
             next_pattern += 1;
         }
-        if node.node.kind == ModuleKind::Recorder {
+        if node.node.kind.recorded_channels().is_some() {
             if next_record < RECORD_SLOTS {
                 layout.records.insert(node.id, next_record);
             }

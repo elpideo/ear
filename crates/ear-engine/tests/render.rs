@@ -734,13 +734,16 @@ fn a_recorder_receives_what_is_plugged_into_it() {
             .connect(PortRef::new(from, from_port), PortRef::new(to, to_port))
             .unwrap();
     }
-    let [left, right] = render_recorder(&patch, &[], recorder, 48_000, 0.5, 120.0).unwrap();
+    let channels = render_recorder(&patch, &[], recorder, 48_000, 0.5, 120.0).unwrap();
+    let [left, right] = &channels[..] else {
+        panic!("deux canaux attendus");
+    };
     assert_eq!((left.len(), right.len()), (24_000, 24_000));
-    assert!(peak(&left) < 1e-3, "tout est à droite");
-    assert!(peak(&right) > 0.1);
+    assert!(peak(left) < 1e-3, "tout est à droite");
+    assert!(peak(right) > 0.1);
     // Le rendu est déterministe, et la sortie générale reste muette.
     let again = render_recorder(&patch, &[], recorder, 48_000, 0.5, 120.0).unwrap();
-    assert_eq!(again, [left, right]);
+    assert_eq!(again, channels);
     assert!(peak(&render(&patch, 48_000, 0.5, &[]).unwrap()) == 0.0);
     // Un module qui n'est pas un enregistreur est refusé.
     assert!(render_recorder(&patch, &[], osc, 48_000, 0.5, 120.0).is_err());
@@ -755,9 +758,12 @@ fn a_recorder_inside_a_group_is_reached_by_its_path() {
         .connect(PortRef::new(osc, "out"), PortRef::new(recorder, "in"))
         .unwrap();
     let group = patch.group(&[osc, recorder]).unwrap();
-    let [left, right] = render_recorder(&patch, &[group], recorder, 48_000, 0.1, 120.0).unwrap();
-    assert!(peak(&left) > 0.1);
-    assert_eq!(left, right, "sans câble à droite, la gauche des deux côtés");
+    let channels = render_recorder(&patch, &[group], recorder, 48_000, 0.1, 120.0).unwrap();
+    assert!(peak(&channels[0]) > 0.1);
+    assert_eq!(
+        channels[0], channels[1],
+        "sans câble à droite, la gauche des deux côtés"
+    );
     // Le moteur temps réel publie le même signal.
     let (handle, mut engine) = engine(48_000.0);
     engine.install(compile(&patch).unwrap());

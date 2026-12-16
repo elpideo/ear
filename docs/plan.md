@@ -126,8 +126,8 @@ jalons précédents, passer en stéréo et élargir la palette sonore.
   entrée droite (voir « Stéréo » dans [decisions.md](decisions.md))
 - [x] Module « Panoramique », réverbe et chorus stéréo
 - [x] Son 5.1 : modules « Panoramique 5.1 » et « Sortie 5.1 », réduits en
-  stéréo sur une sortie à deux canaux. Jamais essayé sur une vraie
-  installation 5.1 ; l'enregistreur reste stéréo
+  stéréo sur une sortie à deux canaux, et « Enregistreur 5.1 » (WAV à six
+  canaux). Jamais essayé sur une vraie installation 5.1
 
 ### Nouveaux modules
 

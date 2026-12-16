@@ -1910,7 +1910,9 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
                 ModuleKind::Output | ModuleKind::SurroundOutput | ModuleKind::Microphone => {
                     self.show_device(id, kind, ui, scale);
                 }
-                ModuleKind::Recorder => self.show_recorder(id, ui, scale),
+                ModuleKind::Recorder | ModuleKind::SurroundRecorder => {
+                    self.show_recorder(id, ui, scale)
+                }
                 ModuleKind::Transcriber => {
                     self.show_heard(id, ui, scale);
                     self.show_take(id, ui);
@@ -2048,14 +2050,17 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
             let node = snarl.insert_node(pos, id);
             self.changes.push(Change::Structure);
             let port = wanted.port_on(kind).unwrap_or(0);
-            // Entre un panoramique et une sortie 5.1, les six canaux se
-            // branchent d'un coup.
+            // D'un panoramique 5.1 à une sortie ou un enregistreur 5.1, les
+            // six canaux se branchent d'un coup.
             let source = match src_pins {
                 AnyPins::Out([pin]) => Some(pin.node),
                 _ => None,
             };
             if let Some(from) = source
-                && kind == ModuleKind::SurroundOutput
+                && matches!(
+                    kind,
+                    ModuleKind::SurroundOutput | ModuleKind::SurroundRecorder
+                )
                 && self.kind(snarl[from]) == Some(ModuleKind::SurroundPan)
             {
                 for channel in 0..kind.inputs().len() {

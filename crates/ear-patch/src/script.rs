@@ -413,7 +413,7 @@ impl Parser {
                 return Ok(());
             }
             (ModuleKind::Output | ModuleKind::SurroundOutput | ModuleKind::Keyboard, "device")
-            | (ModuleKind::Recorder, "folder") => {
+            | (ModuleKind::Recorder | ModuleKind::SurroundRecorder, "folder") => {
                 let Some(Token::Text(text)) = self.next() else {
                     return error(line, format!("« {name} » s'écrit entre guillemets"));
                 };

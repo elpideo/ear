@@ -274,6 +274,8 @@ pub enum ModuleKind {
     Scope,
     /// Enregistre sur disque ce qui lui arrive, en direct ou hors ligne.
     Recorder,
+    /// Le même, sur les six canaux du 5.1.
+    SurroundRecorder,
     /// Son du micro (l'entrée audio de l'application autonome).
     Microphone,
     /// Écoute un son et en tire des notes : hauteur, gate et vélocité, qu'une
@@ -363,8 +365,12 @@ const SURROUND_OUTPUTS: &[Port] = &[
     port("surround_left", "Arrière gauche", Audio),
     port("surround_right", "Arrière droite", Audio),
 ];
-const SURROUND_PAN_INPUTS: &[Port] =
-    &[port("in", "Entrée", Audio), port("angle", "Angle", Control)];
+/// L'entrée « Rotation » s'ajoute au réglage « Angle », et fait autant de
+/// tours qu'on veut ; la prise du réglage, elle, s'arrête à ses bornes.
+const SURROUND_PAN_INPUTS: &[Port] = &[
+    port("in", "Entrée", Audio),
+    port("angle", "Rotation", Control),
+];
 const SURROUND_PAN_PARAMS: &[Param] = &[
     Param::continuous("angle", "Angle", -180.0, 180.0, 0.0, "°", Linear),
     Param::continuous("spread", "Étendue", 0.0, 1.0, 0.0, "", Linear),
@@ -730,7 +736,7 @@ impl ModuleKind {
     }
 
     /// Tous les modules, dans l'ordre du menu d'ajout.
-    pub const ALL: [ModuleKind; 34] = [
+    pub const ALL: [ModuleKind; 35] = [
         ModuleKind::Tempo,
         ModuleKind::Keyboard,
         ModuleKind::Sequencer,
@@ -763,12 +769,13 @@ impl ModuleKind {
         ModuleKind::Reverb,
         ModuleKind::Scope,
         ModuleKind::Recorder,
+        ModuleKind::SurroundRecorder,
         ModuleKind::Output,
         ModuleKind::SurroundOutput,
     ];
 
     /// Tous les types de module, y compris ceux des sous-patchs.
-    pub const EVERY: [ModuleKind; 37] = [
+    pub const EVERY: [ModuleKind; 38] = [
         ModuleKind::Tempo,
         ModuleKind::Keyboard,
         ModuleKind::Sequencer,
@@ -801,6 +808,7 @@ impl ModuleKind {
         ModuleKind::Reverb,
         ModuleKind::Scope,
         ModuleKind::Recorder,
+        ModuleKind::SurroundRecorder,
         ModuleKind::Output,
         ModuleKind::SurroundOutput,
         ModuleKind::SubPatch,
@@ -844,6 +852,7 @@ impl ModuleKind {
             ModuleKind::SubOutput => "sub_output",
             ModuleKind::Scope => "scope",
             ModuleKind::Recorder => "recorder",
+            ModuleKind::SurroundRecorder => "surround_recorder",
             ModuleKind::Microphone => "microphone",
             ModuleKind::Transcriber => "transcriber",
             ModuleKind::Tempo => "tempo",
@@ -886,6 +895,7 @@ impl ModuleKind {
             | ModuleKind::Reverb => ModuleCategory::Processing,
             ModuleKind::Scope
             | ModuleKind::Recorder
+            | ModuleKind::SurroundRecorder
             | ModuleKind::Output
             | ModuleKind::SurroundOutput => ModuleCategory::Output,
             ModuleKind::SubPatch | ModuleKind::SubInput | ModuleKind::SubOutput => return None,
@@ -933,6 +943,7 @@ impl ModuleKind {
             ModuleKind::SubOutput => "Sorties",
             ModuleKind::Scope => "Oscilloscope",
             ModuleKind::Recorder => "Enregistreur",
+            ModuleKind::SurroundRecorder => "Enregistreur 5.1",
             ModuleKind::Microphone => "Micro",
             ModuleKind::Transcriber => "Transcripteur",
             ModuleKind::Tempo => "Tempo",
@@ -972,7 +983,7 @@ impl ModuleKind {
             ModuleKind::Mixer => MIXER_INPUTS,
             ModuleKind::Pan => PAN_INPUTS,
             ModuleKind::SurroundPan => SURROUND_PAN_INPUTS,
-            ModuleKind::SurroundOutput => SURROUND_INPUTS,
+            ModuleKind::SurroundOutput | ModuleKind::SurroundRecorder => SURROUND_INPUTS,
             ModuleKind::Math => MATH_INPUTS,
             ModuleKind::Envelope => ENVELOPE_INPUTS,
             ModuleKind::Vca => VCA_INPUTS,
@@ -1013,6 +1024,7 @@ impl ModuleKind {
             | ModuleKind::SubOutput
             | ModuleKind::Scope
             | ModuleKind::Recorder
+            | ModuleKind::SurroundRecorder
             | ModuleKind::SubPatch => &[],
             ModuleKind::SubInput => BOUNDARY_OUTPUTS,
         }
@@ -1049,7 +1061,7 @@ impl ModuleKind {
             ModuleKind::Pattern => PATTERN_PARAMS,
             ModuleKind::SubPatch | ModuleKind::SubInput | ModuleKind::SubOutput => &[],
             ModuleKind::Scope => SCOPE_PARAMS,
-            ModuleKind::Recorder => RECORDER_PARAMS,
+            ModuleKind::Recorder | ModuleKind::SurroundRecorder => RECORDER_PARAMS,
             ModuleKind::Microphone => MICROPHONE_PARAMS,
             ModuleKind::Transcriber => TRANSCRIBER_PARAMS,
             ModuleKind::Tempo => TEMPO_PARAMS,
@@ -1060,6 +1072,13 @@ impl ModuleKind {
     /// Module qui envoie le son aux haut-parleurs, en stéréo ou en 5.1.
     pub fn is_output(self) -> bool {
         matches!(self, ModuleKind::Output | ModuleKind::SurroundOutput)
+    }
+
+    /// Nombre de canaux qu'écrit un enregistreur ; `None` pour les autres
+    /// modules.
+    pub fn recorded_channels(self) -> Option<usize> {
+        matches!(self, ModuleKind::Recorder | ModuleKind::SurroundRecorder)
+            .then(|| self.inputs().len())
     }
 
     /// Modules « Entrées » et « Sorties » des anciens groupes, remplacés par

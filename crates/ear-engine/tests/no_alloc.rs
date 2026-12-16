@@ -137,6 +137,7 @@ fn audio_thread_never_allocates() {
     // Le 5.1, en plus de la sortie stéréo.
     let surround_pan = patch.add_node(ModuleKind::SurroundPan, [0.0, 0.0]);
     let surround_out = patch.add_node(ModuleKind::SurroundOutput, [0.0, 0.0]);
+    let surround_recorder = patch.add_node(ModuleKind::SurroundRecorder, [0.0, 0.0]);
     patch
         .connect(
             ear_patch::PortRef::new(instrument, "out"),
@@ -145,12 +146,14 @@ fn audio_thread_never_allocates() {
         .unwrap();
     let outputs = ModuleKind::SurroundPan.outputs().iter();
     for (output, input) in outputs.zip(ModuleKind::SurroundOutput.inputs()) {
-        patch
-            .connect(
-                ear_patch::PortRef::new(surround_pan, output.id),
-                ear_patch::PortRef::new(surround_out, input.id),
-            )
-            .unwrap();
+        for target in [surround_out, surround_recorder] {
+            patch
+                .connect(
+                    ear_patch::PortRef::new(surround_pan, output.id),
+                    ear_patch::PortRef::new(target, input.id),
+                )
+                .unwrap();
+        }
     }
     handle.set_patch(&patch).unwrap();
     std::thread::sleep(std::time::Duration::from_secs(1));
