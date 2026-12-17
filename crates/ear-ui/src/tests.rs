@@ -1458,10 +1458,12 @@ fn a_program_is_laid_out_with_its_comment_lit_segment_and_error() {
 }
 
 /// Ce qu'une image a laissé voir : la sélection d'egui-snarl et le cadre de
-/// chaque module à l'écran.
+/// chaque module à l'écran, et les textes dessinés, avec leur
+/// position et la zone où ils se voient.
 struct Seen {
     selected: Vec<NodeId>,
     frames: HashMap<NodeId, egui::Rect>,
+    texts: Vec<(String, egui::Pos2, egui::Rect)>,
 }
 
 /// Dessine une image de l'éditeur avec ces événements, ces touches de
@@ -1476,6 +1478,7 @@ fn frame_seen(
     let mut seen = Seen {
         selected: Vec::new(),
         frames: HashMap::new(),
+        texts: Vec::new(),
     };
     let input = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
@@ -1486,7 +1489,7 @@ fn frame_seen(
         events,
         ..Default::default()
     };
-    let _ = ctx.run(input, |ctx| {
+    let output = ctx.run(input, |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
             editor.show(ui, patch);
             let view = ui.make_persistent_id(editor.view_id());
@@ -1502,6 +1505,12 @@ fn frame_seen(
             }
         });
     });
+    for shape in &output.shapes {
+        if let egui::Shape::Text(text) = &shape.shape {
+            seen.texts
+                .push((text.galley.text().to_owned(), text.pos, shape.clip_rect));
+        }
+    }
     seen
 }
 
@@ -1531,6 +1540,7 @@ fn grouping_modules_leaves_no_selection_on_the_others() {
     let mut seen = Seen {
         selected: Vec::new(),
         frames: HashMap::new(),
+        texts: Vec::new(),
     };
     for _ in 0..3 {
         seen = frame_seen(&ctx, &mut editor, &mut patch, none, Vec::new());
@@ -1940,4 +1950,67 @@ fn a_driven_value_turns_red_only_outside_the_range() {
             assert_eq!(text(Some(f32::INFINITY)), red);
         });
     });
+}
+
+#[test]
+fn a_long_pattern_scrolls_in_its_field() {
+    let mut patch = Patch::new();
+    let text = |lines: usize| vec!["36 // Grosse caisse."; lines].join("\n");
+    let long = patch.add_node(ModuleKind::Pattern, [0.0, 0.0]);
+    patch.set_program(long, text(60)).unwrap();
+    let dozen = patch.add_node(ModuleKind::Pattern, [800.0, 0.0]);
+    patch.set_program(dozen, text(12)).unwrap();
+    let small = patch.add_node(ModuleKind::Pattern, [1600.0, 0.0]);
+    patch.set_program(small, text(60)).unwrap();
+    patch.set_program_size(small, Some([230.0, 60.0])).unwrap();
+    let mut editor = editor(&patch);
+    let ctx = egui::Context::default();
+    let none = Modifiers::NONE;
+    let mut seen = frame_seen(&ctx, &mut editor, &mut patch, none, Vec::new());
+    for _ in 0..5 {
+        seen = frame_seen(&ctx, &mut editor, &mut patch, none, Vec::new());
+    }
+    // Soixante lignes ne prennent pas plus de place que douze, et un champ
+    // étiré garde sa taille, même plus petite que son texte.
+    let height = |node: NodeId| seen.frames[&node].height();
+    assert!((height(long) - height(dozen)).abs() < 2.0);
+    assert!(height(small) < height(dozen) - 50.0);
+
+    // La molette fait défiler le texte, sans déplacer ni agrandir le plan.
+    let before = seen.frames[&long];
+    let over = before.min + egui::vec2(before.width() / 2.0, 90.0);
+    // Le premier des deux champs de soixante lignes, le plus à gauche.
+    let top = |seen: &Seen| {
+        let fields = seen.texts.iter().filter(|(t, ..)| *t == text(60));
+        let left = fields.min_by(|a, b| a.1.x.total_cmp(&b.1.x));
+        left.expect("le champ est dessiné").1.y
+    };
+    let first = top(&seen);
+    // Rien ne dépasse du champ : le texte se voit sur douze lignes, plus les
+    // marges.
+    let row = ctx.style().text_styles[&egui::TextStyle::Monospace].clone();
+    let row = ctx.fonts(|f| f.row_height(&row));
+    for (text, _, clip) in &seen.texts {
+        if text.lines().count() == 60 {
+            assert!(clip.height() <= 12.0 * row + 4.5, "{clip} {row}");
+        }
+    }
+    let wheel = egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -100.0),
+        modifiers: none,
+    };
+    frame_seen(
+        &ctx,
+        &mut editor,
+        &mut patch,
+        none,
+        vec![egui::Event::PointerMoved(over)],
+    );
+    frame_seen(&ctx, &mut editor, &mut patch, none, vec![wheel]);
+    for _ in 0..30 {
+        seen = frame_seen(&ctx, &mut editor, &mut patch, none, Vec::new());
+    }
+    assert_eq!(seen.frames[&long], before);
+    assert!((top(&seen) - (first - 100.0)).abs() < 1.0);
 }

@@ -1358,7 +1358,8 @@ pub(crate) fn show_general_help(ui: &mut Ui) {
         "Double-clic sur le titre d'un module : le renommer (Entrée pour valider, Échap \
          pour annuler ; un nom vide rend celui du type).",
         "Poignée en bas à droite d'un champ de programme (Motif, Percussions, Tempo, Courbe) : le \
-         glisser pour l'étirer ; double-clic : taille automatique.",
+         glisser pour l'étirer ; double-clic : taille automatique. Un texte plus long que le \
+         champ y défile, à la molette ou par l'ascenseur.",
         "Tab : entrer dans le groupe sélectionné, ou en sortir.",
         "« ? » en haut d'un module : son aide. « − » / « + » : masquer ou afficher ses \
          réglages. « × » : le supprimer.",

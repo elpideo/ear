@@ -1489,37 +1489,89 @@ impl Viewer<'_> {
         };
         // Le corps d'un module serre ses widgets : la largeur est imposée.
         // Étiré par sa poignée, le champ garde la taille donnée ; sinon il
-        // suit le nombre de lignes du texte.
+        // suit le nombre de lignes du texte, jusqu'à PROGRAM_ROWS. Au-delà, le
+        // texte défile.
         let stretched = node.program_size;
         let width = stretched.map_or(PROGRAM_WIDTH, |[w, _]| w) * scale;
         let row_height = ui.text_style_height(&egui::TextStyle::Monospace);
         let lines = match stretched {
             // Le champ ajoute ses marges (4 points en haut et en bas).
             Some([_, h]) => (((h - 8.0) * scale / row_height).round() as usize).max(1),
-            None => draft.lines().count().clamp(2, 12),
+            None => draft.lines().count().clamp(2, PROGRAM_ROWS),
         };
+        // Le champ ajoute 2 points de marge en haut et en bas de son texte.
+        let most = stretched.map_or(PROGRAM_ROWS, |_| lines) as f32 * row_height + 4.0;
         ui.set_min_width(width);
-        let response = ui.add(
-            egui::TextEdit::multiline(&mut draft)
-                .id(edit_id)
-                .code_editor()
-                .desired_rows(lines)
-                .desired_width(width)
-                // Un exemple, nettement en retrait : vide, le champ ne joue
-                // rien, et l'exemple ne doit pas passer pour son contenu.
-                .hint_text(
-                    egui::RichText::new(match node.kind {
-                        ModuleKind::Tempo => "vide · ex. : 60@20s 120@10s >40@5s",
-                        ModuleKind::Pattern => "vide · ex. : c3 [e3 g3] <a3 b3> ~",
-                        ModuleKind::Percussion => "vide · ex. : bd sd [bd bd] sd, hh*8",
-                        _ => "vide · ex. : 0..1@2s 1@1m >0@4t",
-                    })
-                    .italics()
-                    .color(ui.visuals().weak_text_color().gamma_multiply(0.6)),
-                )
-                .layouter(&mut layouter),
+        // Le cadre entoure la partie visible : il ne défile pas avec le texte.
+        let frame = ui.painter().add(egui::Shape::Noop);
+        // L'ascenseur s'arrête au-dessus de la poignée.
+        let bar = egui::Rect::from_min_size(
+            ui.cursor().min,
+            egui::vec2(width, most - PROGRAM_GRIP * scale),
         );
-        self.program_grip(id, ui, response.rect, scale);
+        let style = std::mem::replace(
+            &mut ui.spacing_mut().scroll,
+            egui::style::ScrollStyle {
+                bar_width: 6.0 * scale,
+                handle_min_length: 16.0 * scale,
+                bar_inner_margin: 2.0 * scale,
+                bar_outer_margin: 2.0 * scale,
+                ..egui::style::ScrollStyle::solid()
+            },
+        );
+        // Sans marge, sinon une tranche de la ligne suivante dépasse du cadre.
+        let margin = std::mem::take(&mut ui.visuals_mut().clip_rect_margin);
+        let area = egui::ScrollArea::vertical()
+            .id_salt(memory.with("scroll"))
+            .max_width(width)
+            .max_height(most)
+            .min_scrolled_height(most)
+            .auto_shrink([false, true])
+            .drag_to_scroll(false)
+            .scroll_bar_rect(bar);
+        let shown = area.show(ui, |ui| {
+            ui.add(
+                egui::TextEdit::multiline(&mut draft)
+                    .id(edit_id)
+                    .frame(false)
+                    .code_editor()
+                    .desired_rows(lines)
+                    .desired_width(width)
+                    // Un exemple, nettement en retrait : vide, le champ ne joue
+                    // rien, et l'exemple ne doit pas passer pour son contenu.
+                    .hint_text(
+                        egui::RichText::new(match node.kind {
+                            ModuleKind::Tempo => "vide · ex. : 60@20s 120@10s >40@5s",
+                            ModuleKind::Pattern => "vide · ex. : c3 [e3 g3] <a3 b3> ~",
+                            ModuleKind::Percussion => "vide · ex. : bd sd [bd bd] sd, hh*8",
+                            _ => "vide · ex. : 0..1@2s 1@1m >0@4t",
+                        })
+                        .italics()
+                        .color(ui.visuals().weak_text_color().gamma_multiply(0.6)),
+                    )
+                    .layouter(&mut layouter),
+            )
+        });
+        ui.spacing_mut().scroll = style;
+        ui.visuals_mut().clip_rect_margin = margin;
+        let response = shown.inner;
+        let mut field = shown.inner_rect;
+        field.max.x = field.min.x + width;
+        let visuals = ui.visuals();
+        let stroke = if response.has_focus() {
+            visuals.selection.stroke
+        } else {
+            ui.style().interact(&response).bg_stroke
+        };
+        let shape = egui::epaint::RectShape::new(
+            field,
+            visuals.widgets.inactive.corner_radius,
+            visuals.extreme_bg_color,
+            stroke,
+            egui::StrokeKind::Inside,
+        );
+        ui.painter().set(frame, shape);
+        self.program_grip(id, ui, field, scale);
         if let Some(error) = &error {
             ui.colored_label(ui.visuals().error_fg_color, small(&error.message));
         } else if draft != applied {
@@ -1554,7 +1606,7 @@ impl Viewer<'_> {
     /// Poignée du coin inférieur droit du champ de programme : la glisser
     /// étire le champ ; un double-clic lui rend la taille qui suit le texte.
     fn program_grip(&mut self, id: NodeId, ui: &mut Ui, field: egui::Rect, scale: f32) {
-        let size = egui::vec2(10.0, 10.0) * scale;
+        let size = egui::Vec2::splat(PROGRAM_GRIP) * scale;
         let rect = egui::Rect::from_min_size(field.max - size, size);
         let response = ui
             .interact(
@@ -2576,6 +2628,10 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
 
 /// Largeur de l'éditeur de programme.
 const PROGRAM_WIDTH: f32 = 230.0;
+/// Lignes montrées au plus par un champ de programme qui n'est pas étiré.
+const PROGRAM_ROWS: usize = 12;
+/// Côté de la poignée d'un champ de programme.
+const PROGRAM_GRIP: f32 = 10.0;
 
 /// Aide du langage des programmes.
 const PATTERN_SYNTAX: &str = "Un cycle dure une mesure ; ses pas le partagent à parts égales.\n\
