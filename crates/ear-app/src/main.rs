@@ -43,6 +43,9 @@ fn main() -> eframe::Result {
         options,
         Box::new(|cc| {
             ear_ui::apply_theme(&cc.egui_ctx);
+            // La barre de titre, dessinée par le système, reste sombre aussi.
+            let dark = egui::ViewportCommand::SetTheme(egui::SystemTheme::Dark);
+            cc.egui_ctx.send_viewport_cmd(dark);
             Ok(Box::new(EarApp::new()))
         }),
     )

@@ -1,7 +1,7 @@
 //! Habillage de l'éditeur : un thème sombre, à l'accent chaud, pour donner
 //! à egui un air d'instrument plutôt que d'outil.
 
-use egui::{Color32, Context, CornerRadius, Stroke, Visuals};
+use egui::{Color32, Context, CornerRadius, Stroke, Theme, Visuals};
 
 /// Couleur d'accent : potentiomètres, notes, sélection.
 pub const ACCENT: Color32 = Color32::from_rgb(0xF2, 0x9D, 0x35);
@@ -14,7 +14,11 @@ const TEXT: Color32 = Color32::from_rgb(0xE4, 0xE6, 0xEB);
 
 /// Applique le thème d'Ear au contexte egui. À appeler une fois, à
 /// l'ouverture de l'éditeur.
+///
+/// Ear n'a qu'un affichage, sombre : sans ce choix, egui suivrait le système
+/// et prendrait son propre thème clair quand celui-ci passe en clair.
 pub fn apply_theme(ctx: &Context) {
+    ctx.set_theme(Theme::Dark);
     let mut visuals = Visuals::dark();
     visuals.panel_fill = PANEL;
     visuals.window_fill = MODULE;
@@ -45,7 +49,7 @@ pub fn apply_theme(ctx: &Context) {
     widgets.active.corner_radius = radius;
     widgets.open.bg_fill = CONTROL;
     widgets.open.corner_radius = radius;
-    ctx.set_visuals(visuals);
+    ctx.set_visuals_of(Theme::Dark, visuals);
 
     ctx.style_mut(|style| {
         style.spacing.item_spacing = egui::vec2(8.0, 6.0);
@@ -65,5 +69,24 @@ mod tests {
         assert!(visuals.dark_mode);
         assert_eq!(visuals.selection.bg_fill, ACCENT);
         assert_eq!(visuals.panel_fill, PANEL);
+    }
+
+    #[test]
+    fn a_light_system_leaves_the_theme_dark() {
+        for before in [true, false] {
+            let ctx = Context::default();
+            let light = || egui::RawInput {
+                system_theme: Some(Theme::Light),
+                ..Default::default()
+            };
+            // Système déjà clair à l'ouverture, ou qui le devient ensuite.
+            if before {
+                let _ = ctx.run(light(), |_| {});
+            }
+            apply_theme(&ctx);
+            let _ = ctx.run(light(), |_| {});
+            assert_eq!(ctx.theme(), Theme::Dark);
+            assert_eq!(ctx.style().visuals.panel_fill, PANEL);
+        }
     }
 }
