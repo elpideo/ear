@@ -1557,6 +1557,8 @@ impl Viewer<'_> {
         let response = shown.inner;
         let mut field = shown.inner_rect;
         field.max.x = field.min.x + width;
+        // egui donne la place offerte, pas celle qu'un texte court occupe.
+        field.max.y = field.max.y.min(field.min.y + shown.content_size.y);
         let visuals = ui.visuals();
         let stroke = if response.has_focus() {
             visuals.selection.stroke

@@ -1464,6 +1464,8 @@ struct Seen {
     selected: Vec<NodeId>,
     frames: HashMap<NodeId, egui::Rect>,
     texts: Vec<(String, egui::Pos2, egui::Rect)>,
+    /// Rectangles dessinés, et leur couleur.
+    rects: Vec<(egui::Rect, egui::Color32)>,
 }
 
 /// Dessine une image de l'éditeur avec ces événements, ces touches de
@@ -1479,6 +1481,7 @@ fn frame_seen(
         selected: Vec::new(),
         frames: HashMap::new(),
         texts: Vec::new(),
+        rects: Vec::new(),
     };
     let input = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
@@ -1506,6 +1509,9 @@ fn frame_seen(
         });
     });
     for shape in &output.shapes {
+        if let egui::Shape::Rect(rect) = &shape.shape {
+            seen.rects.push((rect.rect, rect.fill));
+        }
         if let egui::Shape::Text(text) = &shape.shape {
             seen.texts
                 .push((text.galley.text().to_owned(), text.pos, shape.clip_rect));
@@ -1541,6 +1547,7 @@ fn grouping_modules_leaves_no_selection_on_the_others() {
         selected: Vec::new(),
         frames: HashMap::new(),
         texts: Vec::new(),
+        rects: Vec::new(),
     };
     for _ in 0..3 {
         seen = frame_seen(&ctx, &mut editor, &mut patch, none, Vec::new());
@@ -2013,4 +2020,43 @@ fn a_long_pattern_scrolls_in_its_field() {
     }
     assert_eq!(seen.frames[&long], before);
     assert!((top(&seen) - (first - 100.0)).abs() < 1.0);
+}
+
+#[test]
+fn a_new_program_field_stays_inside_its_module() {
+    let kinds = ModuleKind::ALL.iter().filter(|kind| kind.has_program());
+    for &kind in kinds {
+        // Tel qu'il vient d'être créé, vide, puis étiré.
+        for (program, size) in [(None, None), (Some(""), None), (None, Some([300.0, 200.0]))] {
+            let mut patch = Patch::new();
+            let node = patch.add_node(kind, [0.0, 0.0]);
+            if let Some(program) = program {
+                patch.set_program(node, program.to_owned()).unwrap();
+            }
+            patch.set_program_size(node, size).unwrap();
+            let mut editor = editor(&patch);
+            let ctx = egui::Context::default();
+            let none = Modifiers::NONE;
+            for _ in 0..5 {
+                frame_seen(&ctx, &mut editor, &mut patch, none, Vec::new());
+            }
+            let seen = frame_seen(&ctx, &mut editor, &mut patch, none, Vec::new());
+            let frame = seen.frames[&node];
+            let dark = ctx.style().visuals.extreme_bg_color;
+            // Le champ : le plus grand fond sombre posé sur le module.
+            let field = seen
+                .rects
+                .iter()
+                .filter(|(rect, fill)| *fill == dark && frame.contains(rect.min))
+                .map(|(rect, _)| *rect)
+                .max_by(|a, b| a.area().total_cmp(&b.area()))
+                .expect("le champ est dessiné");
+            assert!(frame.contains_rect(field), "{kind:?} {frame} {field}");
+            let height = size.map_or(45.0, |[_, h]| h);
+            assert!(
+                (field.height() - height).abs() < 20.0,
+                "{kind:?} {size:?} {field}"
+            );
+        }
+    }
 }
