@@ -2,9 +2,9 @@
 //! appliqué au patch, qui peut le refuser.
 
 use ear_patch::{
-    Cable, MACRO_COUNT, MUTE_PORT, MacroTarget, ModuleCategory, ModuleKind, NodeId,
-    PIANO_ROLL_BARS, Param, Patch, PortInfo, PortRef, SEQUENCER_FIRST_STEP_PARAM, SEQUENCER_STEPS,
-    SignalKind, ValueKind, read_program,
+    Cable, KEYBOARD_OCTAVE_CENTER, MACRO_COUNT, MUTE_PORT, MacroTarget, ModuleCategory, ModuleKind,
+    NodeId, PIANO_ROLL_BARS, Param, Patch, PortInfo, PortRef, SEQUENCER_FIRST_STEP_PARAM,
+    SEQUENCER_STEPS, SignalKind, ValueKind, read_program,
 };
 use egui::{Align, Color32, Layout, Painter, Pos2, Rect, Style, Ui, Vec2, pos2, vec2};
 use egui_snarl::ui::{AnyPins, PinInfo, PinWireInfo, SnarlPin, SnarlStyle, SnarlViewer};
@@ -13,7 +13,7 @@ use egui_snarl::{InPin, InPinId, NodeId as SnarlId, OutPin, OutPinId, Snarl};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use crate::keys::keyboard;
+use crate::keys::{keyboard, played_notes};
 use crate::knob::{KNOB_DIAMETER, driven_text, format_value, knob, value_field};
 use crate::roll::{HIGHEST_LOW, MIDDLE_C, octave_label, piano_roll};
 use crate::scope::scope;
@@ -1012,7 +1012,15 @@ impl Viewer<'_> {
         // La touche cliquée s'allume tout de suite ; celles du clavier MIDI
         // suivent ce que le moteur rapporte.
         let lit = self.held_notes | held.map_or(0, |note| 1 << note);
-        let under_pointer = keyboard(ui, scale, lit);
+        let octave = self.patch.node(id).and_then(|node| node.param("octave"));
+        let octaves = octave.map_or(0.0, |value| value.round() - KEYBOARD_OCTAVE_CENTER);
+        let under_pointer = ui
+            .horizontal(|ui| {
+                let under_pointer = keyboard(ui, scale, lit);
+                played_notes(ui, scale, lit, octaves as i32);
+                under_pointer
+            })
+            .inner;
         if under_pointer == held {
             return;
         }

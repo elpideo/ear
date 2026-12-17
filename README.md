@@ -54,7 +54,8 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   « Hauteur » se branche sur un oscillateur, sa sortie « Gate » sur une
   enveloppe. Il reçoit les notes du clavier MIDI et celles de son clavier à
   l'écran, jouable à la souris ; les touches tenues au clavier MIDI s'y
-  allument.
+  allument. Les notes jouées s'écrivent à droite, en notation anglo-saxonne
+  et classique (« C4 Do »), décalage d'octave compris.
 - « Couper les notes » relâche toutes les notes, y compris une note restée
   bloquée.
 - Un oscillateur sans câble de hauteur joue le do central en continu ; une

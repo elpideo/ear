@@ -1,6 +1,8 @@
 //! Clavier de piano à l'écran, affiché dans le module « Clavier ».
 
-use egui::{Color32, CornerRadius, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
+use egui::{
+    Align2, Color32, CornerRadius, FontId, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
+};
 
 /// Note MIDI de la touche la plus à gauche (do 3).
 pub(crate) const FIRST_NOTE: u8 = 48;
@@ -97,6 +99,88 @@ pub(crate) fn keyboard(ui: &mut Ui, scale: f32, lit: u128) -> Option<u8> {
     under_pointer
 }
 
+/// Largeur de la colonne des notes jouées.
+const NAMES_WIDTH: f32 = 78.0;
+/// Notes montrées au plus l'une sous l'autre ; au-delà, la dernière ligne
+/// compte les autres.
+const NAMED_NOTES: usize = 5;
+
+/// Nom d'une note en notation anglo-saxonne, avec son octave (do central :
+/// C4, comme dans le Motif), et en notation classique. Celle-ci va sans
+/// octave : selon les usages, le do central y est do 3 ou do 4.
+fn note_names(note: i32) -> (String, &'static str) {
+    const ENGLISH: [&str; 12] = [
+        "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
+    ];
+    const CLASSICAL: [&str; 12] = [
+        "Do", "Do#", "Ré", "Ré#", "Mi", "Fa", "Fa#", "Sol", "Sol#", "La", "La#", "Si",
+    ];
+    let name = note.rem_euclid(12) as usize;
+    let octave = note.div_euclid(12) - 1;
+    (format!("{}{octave}", ENGLISH[name]), CLASSICAL[name])
+}
+
+/// Noms des notes jouées, à droite du clavier, la plus aiguë en haut. `held`
+/// donne les touches tenues, un bit par note MIDI, que le module décale de
+/// `octaves`. La colonne garde sa place quand rien n'est joué : le module ne
+/// change pas de taille.
+pub(crate) fn played_notes(ui: &mut Ui, scale: f32, held: u128, octaves: i32) {
+    let size = vec2(NAMES_WIDTH, WHITE_KEY_SIZE.y) * scale;
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    let names: Vec<_> = (0..128)
+        .rev()
+        .filter(|note| held >> note & 1 == 1)
+        .map(|note| note_names(note + 12 * octaves))
+        .collect();
+    let strong = ui.visuals().strong_text_color();
+    let text = ui.visuals().text_color();
+    // Trois notes ou moins s'écrivent plus gros.
+    let (font, row) = match names.len() {
+        0..=3 => (16.0, size.y / 3.0),
+        _ => (11.0, size.y / NAMED_NOTES as f32),
+    };
+    let font_id = FontId::proportional(font * scale);
+    let left = rect.left() + 2.0 * scale;
+    let painter = ui.painter();
+    let shown = if names.len() > NAMED_NOTES {
+        NAMED_NOTES - 1
+    } else {
+        names.len()
+    };
+    for (line, (english, classical)) in names[..shown].iter().enumerate() {
+        let y = rect.top() + (line as f32 + 0.5) * row;
+        let write = |x: f32, name: &str, color| {
+            painter.text(
+                pos2(x, y),
+                Align2::LEFT_CENTER,
+                name,
+                font_id.clone(),
+                color,
+            );
+        };
+        write(left, english, strong);
+        write(left + 2.6 * font * scale, classical, text);
+    }
+    if shown < names.len() {
+        painter.text(
+            pos2(left, rect.bottom() - 0.5 * row),
+            Align2::LEFT_CENTER,
+            format!("+ {}", names.len() - shown),
+            font_id,
+            text,
+        );
+    }
+    let all: Vec<String> = names
+        .iter()
+        .map(|(english, classical)| format!("{english} · {classical}"))
+        .collect();
+    response.on_hover_text(if all.is_empty() {
+        "Notes jouées, décalage d'octave compris.".to_owned()
+    } else {
+        all.join("\n")
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -134,6 +218,22 @@ mod tests {
         }
         let expected: Vec<u8> = (FIRST_NOTE..FIRST_NOTE + 24).collect();
         assert_eq!(reachable.into_iter().collect::<Vec<_>>(), expected);
+    }
+
+    #[test]
+    fn notes_are_named_in_both_notations() {
+        let named = |note| {
+            let (english, classical) = note_names(note);
+            format!("{english} {classical}")
+        };
+        assert_eq!(named(60), "C4 Do");
+        assert_eq!(named(69), "A4 La");
+        assert_eq!(named(56), "G#3 Sol#");
+        assert_eq!(named(62), "D4 Ré");
+        // Décalées, des notes sortent de l'étendue MIDI.
+        assert_eq!(named(0), "C-1 Do");
+        assert_eq!(named(-1), "B-2 Si");
+        assert_eq!(named(127 + 36), "G12 Sol");
     }
 
     #[test]

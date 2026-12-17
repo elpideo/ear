@@ -54,7 +54,9 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
         ),
         ModuleKind::Keyboard => (
             "Point d'entrée des notes : celles du clavier MIDI et celles du clavier à \
-             l'écran, jouable à la souris. Il règle aussi la polyphonie. « ● Enregistrer » \
+             l'écran, jouable à la souris. Les notes jouées s'écrivent à droite, en notation \
+             anglo-saxonne (C4 : do central) et classique (Do), décalage d'octave compris. Il \
+             règle aussi la polyphonie. « ● Enregistrer » \
              note ce qui est joué pendant la lecture (elle attend qu'on la lance), calé sur \
              la double croche ; après « ■ Arrêter », « Copier » met le texte du motif dans \
              le presse-papier, et « Créer un Motif » ajoute un module « Motif » qui le \

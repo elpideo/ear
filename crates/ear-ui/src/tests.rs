@@ -2060,3 +2060,34 @@ fn a_new_program_field_stays_inside_its_module() {
         }
     }
 }
+
+#[test]
+fn the_keyboard_names_the_notes_played_beside_its_keys() {
+    let mut patch = Patch::new();
+    let keys = patch.add_node(ModuleKind::Keyboard, [0.0, 0.0]);
+    // Une octave plus haut.
+    patch.set_param(keys, "octave", 4.0).unwrap();
+    let mut editor = editor(&patch);
+    let ctx = egui::Context::default();
+    let mut draw = |held: &[u8]| {
+        editor.set_held_notes(held.iter().fold(0, |all, note| all | 1 << note));
+        for _ in 0..4 {
+            frame_seen(&ctx, &mut editor, &mut patch, Modifiers::NONE, Vec::new());
+        }
+        let seen = frame_seen(&ctx, &mut editor, &mut patch, Modifiers::NONE, Vec::new());
+        let frame = seen.frames[&keys];
+        let texts: Vec<String> = seen.texts.into_iter().map(|(text, ..)| text).collect();
+        (frame, texts)
+    };
+    let (silent, texts) = draw(&[]);
+    assert!(!texts.iter().any(|text| text == "Do"));
+    // L'accord, de l'aigu au grave, dans les deux notations.
+    let (chord, texts) = draw(&[60, 64, 67]);
+    let names = ["G5", "Sol", "E5", "Mi", "C5", "Do"];
+    assert!(texts.windows(6).any(|w| w == names), "{texts:?}");
+    assert_eq!(silent, chord, "le module garde sa taille");
+    // Trop de notes pour la colonne : la dernière ligne compte les autres.
+    let (many, texts) = draw(&[48, 50, 52, 53, 55, 57, 59]);
+    assert!(texts.iter().any(|text| text == "+ 3"), "{texts:?}");
+    assert_eq!(silent, many);
+}
