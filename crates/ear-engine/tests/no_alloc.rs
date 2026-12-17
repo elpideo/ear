@@ -134,6 +134,19 @@ fn audio_thread_never_allocates() {
             )
             .unwrap();
     }
+    // Une batterie, sur la seule hauteur du clavier.
+    let drums = patch.add_node(ModuleKind::DrumKit, [0.0, 0.0]);
+    for (source, port, node, input) in [
+        (keyboard, "pitch", drums, "pitch"),
+        (drums, "out", out, "in"),
+    ] {
+        patch
+            .connect(
+                ear_patch::PortRef::new(source, port),
+                ear_patch::PortRef::new(node, input),
+            )
+            .unwrap();
+    }
     // Une entrée MIDI, renvoyée vers une sortie MIDI.
     let midi_in = patch.add_node(ModuleKind::MidiInput, [0.0, 0.0]);
     let midi_out = patch.add_node(ModuleKind::MidiOutput, [0.0, 0.0]);

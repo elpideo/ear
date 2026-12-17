@@ -193,6 +193,18 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
             "Sortie vers un filtre (pour colorer le souffle) puis un VCA piloté par une \
              enveloppe.",
         ),
+        ModuleKind::DrumKit => (
+            "Batterie de General MIDI : chaque note reçue frappe une percussion, la même que \
+             sur la plupart des appareils et des logiciels (36 : grosse caisse, 38 : caisse \
+             claire, 42 : charleston fermé…). Les sons sont de vraies percussions \
+             enregistrées, fournies avec Ear, en sept batteries. Les charlestons s'étouffent \
+             l'un l'autre. La liste des notes est plus bas ; les autres se taisent, ou jouent \
+             un son propre à la batterie.",
+            "« Hauteur » depuis un motif écrit en numéros (« 36 38 [36 36] 38, 42*8 »), un \
+             séquenceur, un piano roll ou une entrée MIDI. Ce seul câble suffit : le module \
+             prend aussi le gate et la vélocité de cette source. Sa sortie est un son : \
+             branchez-la directement sur la sortie générale, un mixeur ou un effet.",
+        ),
         ModuleKind::Instrument => (
             "Joue l'un des 128 instruments de General MIDI, la liste commune à tous les \
              synthétiseurs et claviers MIDI : pianos, orgues, guitares, cordes, cuivres… \
@@ -599,12 +611,92 @@ pub(crate) fn module_gestures(kind: ModuleKind) -> &'static [(&'static str, &'st
     }
 }
 
-/// Règles d'écriture d'un module, s'il en a.
+/// Notes du module « Batterie MIDI » : les percussions de General MIDI.
+const DRUM_KIT_RULES: Rules = &[
+    (
+        "Grosses caisses et caisses claires",
+        &[
+            ("35", "Grosse caisse acoustique."),
+            ("36", "Grosse caisse."),
+            ("37", "Cercle de la caisse claire."),
+            ("38", "Caisse claire."),
+            ("39", "Claquement de mains."),
+            ("40", "Caisse claire électrique."),
+        ],
+    ),
+    (
+        "Toms",
+        &[
+            ("41", "Tom basse grave."),
+            ("43", "Tom basse aigu."),
+            ("45", "Tom grave."),
+            ("47", "Tom médium grave."),
+            ("48", "Tom médium aigu."),
+            ("50", "Tom aigu."),
+        ],
+    ),
+    (
+        "Charlestons et cymbales",
+        &[
+            ("42", "Charleston fermé."),
+            ("44", "Charleston au pied."),
+            ("46", "Charleston ouvert."),
+            ("49", "Cymbale crash."),
+            ("57", "Seconde cymbale crash."),
+            ("51", "Cymbale ride."),
+            ("59", "Seconde cymbale ride."),
+            ("53", "Cloche de la ride."),
+            ("52", "Cymbale chinoise."),
+            ("55", "Cymbale splash."),
+        ],
+    ),
+    (
+        "Percussions",
+        &[
+            ("54", "Tambourin."),
+            ("56", "Cloche à vache."),
+            ("58", "Vibraslap."),
+            ("60", "Bongo aigu."),
+            ("61", "Bongo grave."),
+            ("62", "Conga aiguë étouffée."),
+            ("63", "Conga aiguë ouverte."),
+            ("64", "Conga grave."),
+            ("65", "Timbale aiguë."),
+            ("66", "Timbale grave."),
+            ("67", "Agogo aigu."),
+            ("68", "Agogo grave."),
+            ("69", "Cabasa."),
+            ("70", "Maracas."),
+            ("71", "Sifflet court."),
+            ("72", "Sifflet long."),
+            ("73", "Güiro court."),
+            ("74", "Güiro long."),
+            ("75", "Claves."),
+            ("76", "Wood-block aigu."),
+            ("77", "Wood-block grave."),
+            ("78", "Cuica étouffée."),
+            ("79", "Cuica ouverte."),
+            ("80", "Triangle étouffé."),
+            ("81", "Triangle ouvert."),
+        ],
+    ),
+];
+
+/// Règles d'écriture d'un module, ou liste de ses notes, s'il en a.
 pub(crate) fn module_rules(kind: ModuleKind) -> Rules {
     match kind {
         ModuleKind::Pattern => PATTERN_RULES,
         ModuleKind::Percussion => PERCUSSION_RULES,
+        ModuleKind::DrumKit => DRUM_KIT_RULES,
         _ => &[],
+    }
+}
+
+/// Titre des règles d'un module.
+fn rules_title(kind: ModuleKind) -> &'static str {
+    match kind {
+        ModuleKind::DrumKit => "Notes",
+        _ => "Écriture",
     }
 }
 
@@ -725,6 +817,19 @@ pub(crate) fn port_help(kind: ModuleKind, port: &str, input: bool) -> Option<&'s
             "Canal gauche ; seul, il est enregistré des deux côtés."
         }
         (ModuleKind::Recorder, "right", true) => "Canal droit.",
+        (ModuleKind::DrumKit, "pitch", true) => {
+            "Note qui choisit la percussion : 36 pour la grosse caisse, 38 pour la caisse \
+             claire… La liste est dans l'aide du module (« ? »)."
+        }
+        (ModuleKind::DrumKit, "gate", true) => {
+            "La percussion est frappée quand il passe à 1, ou quand la note change pendant \
+             qu'il y est. Elle résonne ensuite d'elle-même. Sans câble : le gate de la source \
+             branchée sur « Hauteur » ; si elle n'en a pas, chaque changement de note frappe."
+        }
+        (ModuleKind::DrumKit, "velocity", true) => {
+            "Force du coup, de 0 à 1. Sans câble : la vélocité de la source branchée sur \
+             « Hauteur », ou 0,79 (100 en MIDI) si elle n'en a pas."
+        }
         (ModuleKind::Instrument, "gate", true) => {
             "La note commence quand il passe à 1 et s'éteint quand il retombe. Sans câble, \
              chaque changement de hauteur d'un demi-ton ou plus rejoue une note, et le son \
@@ -892,6 +997,11 @@ pub(crate) fn param_help(kind: ModuleKind, param: &str) -> Option<&'static str> 
         (ModuleKind::Percussion, "kit") => {
             "Boîte à rythmes imitée : 808 (ronde, longue) ou 909 (claquante, sèche)."
         }
+        (ModuleKind::DrumKit, "kit") => "Batterie jouée. Toutes ont les mêmes notes.",
+        (ModuleKind::DrumKit, "tune") => {
+            "Transpose le son des percussions, en demi-tons, sans changer la note qui les \
+             choisit : à partir du coup suivant."
+        }
         (ModuleKind::Percussion, "tune") => "Transpose toutes les percussions, en demi-tons.",
         (ModuleKind::Percussion, "decay") => {
             "Durée des coups, multipliée par celle du texte (« :d ») : à partir du coup \
@@ -918,6 +1028,7 @@ pub(crate) fn param_help(kind: ModuleKind, param: &str) -> Option<&'static str> 
         (
             ModuleKind::Noise
             | ModuleKind::Percussion
+            | ModuleKind::DrumKit
             | ModuleKind::Instrument
             | ModuleKind::Sampler
             | ModuleKind::Distortion,
@@ -1049,12 +1160,12 @@ pub(crate) fn color_legend(ui: &mut Ui) {
 
 /// Règles d'écriture, une par ligne : l'exemple en police de code, puis
 /// ce qu'il fait.
-fn rules(ui: &mut Ui, rules: Rules) {
+fn rules(ui: &mut Ui, title: &str, rules: Rules) {
     if rules.is_empty() {
         return;
     }
     ui.add_space(6.0);
-    ui.label(RichText::new("Écriture").strong());
+    ui.label(RichText::new(title).strong());
     for (index, (theme, lines)) in rules.iter().enumerate() {
         ui.add_space(4.0);
         ui.label(RichText::new(*theme).italics());
@@ -1139,7 +1250,7 @@ pub fn describe_modules(only: Option<&str>) -> String {
             }
         }
         for (theme, lines) in module_rules(kind) {
-            out.push_str(&format!("Écriture, {theme} :\n"));
+            out.push_str(&format!("{}, {theme} :\n", rules_title(kind)));
             for (example, text) in *lines {
                 out.push_str(&format!("- {example} : {text}\n"));
             }
@@ -1172,7 +1283,7 @@ pub(crate) fn show_module_help(ui: &mut Ui, kind: ModuleKind) {
                 }
             });
     }
-    rules(ui, module_rules(kind));
+    rules(ui, rules_title(kind), module_rules(kind));
     ports(ui, kind, "Entrées", kind.inputs(), true);
     ports(ui, kind, "Sorties", kind.outputs(), false);
     let params = kind.params();

@@ -39,6 +39,23 @@ pub const DRUM_VARIANTS: u8 = 8;
 /// Boîtes à rythmes imitées, dans l'ordre des valeurs du réglage `kit`.
 pub const DRUM_KITS: &[&str] = &["808", "909"];
 
+/// Batteries du module « Batterie MIDI », dans l'ordre des valeurs de son
+/// réglage `kit` : celles qui suivent la liste des percussions de General
+/// MIDI.
+pub const MIDI_KITS: &[&str] = &[
+    "Standard",
+    "Salle",
+    "Puissante",
+    "Électronique",
+    "TR-808",
+    "Jazz",
+    "Balais",
+];
+
+/// Notes des percussions de General MIDI, de la grosse caisse acoustique au
+/// triangle ouvert.
+pub const MIDI_DRUM_NOTES: std::ops::RangeInclusive<u8> = 35..=81;
+
 /// Rythmes tout prêts : nom et texte. Le premier est celui d'un module neuf.
 pub const RHYTHMS: &[(&str, &str)] = &[
     ("Rock", "[bd ~] sd [bd bd] sd,\nhh*8:v0.7"),

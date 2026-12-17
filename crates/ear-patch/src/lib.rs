@@ -35,7 +35,9 @@ pub use pattern::{
     MAX_CYCLES, Pattern, PatternNote, RANDOM_CYCLES, WRITE_STEPS_PER_BEAT, note_name,
     parse_pattern, parse_percussion, write_pattern,
 };
-pub use percussion::{DRUM_KITS, DRUM_VARIANTS, DRUMS, Drum, RHYTHMS, drum_by_id};
+pub use percussion::{
+    DRUM_KITS, DRUM_VARIANTS, DRUMS, Drum, MIDI_DRUM_NOTES, MIDI_KITS, RHYTHMS, drum_by_id,
+};
 
 pub use program::{BEATS_PER_BAR, ProgramError, Segment, Unit, parse_program, write_program};
 pub use script::{ScriptError, from_script, to_script};

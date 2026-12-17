@@ -36,9 +36,14 @@ mod generator {
     pub const SAMPLE: usize = 53;
     pub const LOOPING: usize = 54;
     pub const CENTS_PER_KEY: usize = 56;
+    pub const EXCLUSIVE: usize = 57;
     pub const ROOT: usize = 58;
     pub const COUNT: usize = 61;
 }
+
+/// Numéros des banques que lit Ear : les instruments, et les batteries.
+pub(crate) const MELODIC: u16 = 0;
+pub(crate) const DRUMS: u16 = 128;
 
 type Generators = [i32; generator::COUNT];
 type Range = (u8, u8);
@@ -127,8 +132,8 @@ impl SampleHeader {
 
 /// Table des matières d'une banque.
 pub(crate) struct Bank {
-    /// Zones de chaque instrument de la banque 0, par numéro de programme.
-    presets: HashMap<u16, Vec<RawZone>>,
+    /// Zones de chaque son, par numéros de banque et de programme.
+    presets: HashMap<(u16, u16), Vec<RawZone>>,
     instruments: Vec<Vec<RawZone>>,
     samples: Vec<SampleHeader>,
 }
@@ -229,13 +234,14 @@ impl Bank {
         // Chaque liste se termine par un élément qui n'en borne que la fin.
         for index in 0..(headers.len() / 38).saturating_sub(1) {
             let at = 38 * index;
-            if u16_at(headers, at + 22)? != 0 {
+            let bank = u16_at(headers, at + 22)?;
+            if bank != MELODIC && bank != DRUMS {
                 continue;
             }
             let first = usize::from(u16_at(headers, at + 24)?);
             let last = usize::from(u16_at(headers, at + 38 + 24)?);
             presets.insert(
-                u16_at(headers, at + 20)?,
+                (bank, u16_at(headers, at + 20)?),
                 zones(
                     first..last,
                     chunk(b"pbag")?,
@@ -285,12 +291,15 @@ impl Bank {
         })
     }
 
-    /// Zones de l'instrument `program` et les échantillons qu'elles
-    /// désignent.
-    pub fn instrument(&self, program: u16) -> (Vec<Zone>, Vec<SampleHeader>) {
+    /// Zones du son `program` de la banque `bank` et les échantillons
+    /// qu'elles désignent.
+    pub fn instrument(&self, bank: u16, program: u16) -> (Vec<Zone>, Vec<SampleHeader>) {
         let mut zones = Vec::new();
         let mut used: Vec<usize> = Vec::new();
-        let preset = self.presets.get(&program).map_or(&[][..], Vec::as_slice);
+        let preset = self
+            .presets
+            .get(&(bank, program))
+            .map_or(&[][..], Vec::as_slice);
         let (preset_global, presets) = split(preset);
         for preset in presets {
             let Some(instrument) = preset.link.and_then(|i| self.instruments.get(i)) else {
@@ -417,6 +426,7 @@ impl Bank {
                 + value(generator::FINE_TUNE)
                 + f32::from(header.correction),
             cents_per_key: value(generator::CENTS_PER_KEY),
+            exclusive: g[generator::EXCLUSIVE].clamp(0, 15) as u8,
             looping,
             loop_range,
             skip: moved(0, generator::START, generator::START_COARSE),

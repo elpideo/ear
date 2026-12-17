@@ -409,6 +409,26 @@ fn per_voice(kind: ModuleKind) -> bool {
     )
 }
 
+/// Le charleston fermé d'une voix étouffe l'ouvert d'une autre. Deux coups
+/// frappés ensemble, eux, sonnent tous les deux.
+fn choke_across_voices(processors: &mut [Processor]) {
+    let mut struck = [0; MAX_VOICES];
+    for (struck, processor) in struck.iter_mut().zip(processors.iter_mut()) {
+        if let Processor::Instrument(voice) = processor {
+            *struck = voice.take_struck();
+        }
+    }
+    let all = struck.iter().fold(0, |all, groups| all | groups);
+    if all == 0 {
+        return;
+    }
+    for (struck, processor) in struck.into_iter().zip(processors) {
+        if let Processor::Instrument(voice) = processor {
+            voice.choke(all & !struck);
+        }
+    }
+}
+
 /// Nombre de voix qu'une source de notes joue à elle seule ; 1 pour les
 /// autres modules.
 fn own_voices(node: &Node) -> usize {
@@ -1181,6 +1201,9 @@ impl CompiledGraph {
                         .iter()
                         .any(|buffer| buffer[..len].iter().any(|x| x.abs() > SILENCE));
                 }
+            }
+            if node.kind == ModuleKind::DrumKit && polyphonic {
+                choke_across_voices(&mut node.processors);
             }
         }
         // Celles qui ne concernent aucun module, pour l'interface.

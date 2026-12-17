@@ -185,6 +185,8 @@ autonome »).
   jouées par la mini-notation de Strudel (`bd sd, hh*8`), rythmes tout prêts
 - [x] Module « Instrument » : les 128 instruments de General MIDI, joués par
   une banque d'échantillons intégrée (MuseScore_General, crate `ear-bank`)
+- [x] Module « Batterie MIDI » : les 47 percussions de General MIDI, choisies
+  par la hauteur reçue, en sept batteries de la même banque
 - [ ] Vélocité du clavier MIDI, du Clavier, du Séquenceur et du Piano roll
 - [x] Tempo et boucle de lecture en mesures (barre du haut), gardés avec le
   projet

@@ -91,6 +91,14 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   orgues, guitares, cordes, cuivres…) avec de vraies notes enregistrées,
   fournies avec Ear. Branchez-y le gate et la hauteur d'un clavier ou d'un
   motif, et sa sortie directement sur la sortie générale.
+- Le module « Batterie MIDI » joue les percussions de General MIDI avec de
+  vrais sons enregistrés : chaque note y est une percussion (36 grosse
+  caisse, 38 caisse claire, 42 charleston fermé, 46 ouvert, 49 crash… ; la
+  liste complète est dans son aide). Branchez-y la hauteur d'un motif, par
+  exemple `36 38 [36 36] 38, 42*8` : ce câble suffit, le gate et la vélocité
+  suivent. Sept batteries au choix : Standard, Salle, Puissante,
+  Électronique, TR-808, Jazz et Balais. Le même motif peut jouer aussi un
+  appareil, par une « Sortie MIDI ».
 - Le module « Harmoniques » est un oscillateur additif : une sinusoïde et ses
   cinq harmoniques suivantes, dont les six niveaux se règlent.
 - Le module « Bruit filtré » joue deux bandes de bruit blanc centrées sur la
@@ -333,6 +341,6 @@ claude mcp add ear -- "$PWD/target/release/ear-mcp"
 
 Ear est distribué sous licence [GPLv3 ou ultérieure](LICENSE).
 
-Les sons du module « Instrument » viennent de la banque MuseScore_General, de
+Les sons des modules « Instrument » et « Batterie MIDI » viennent de la banque MuseScore_General, de
 S. Christian Collins, d'après FluidR3 de Frank Wen et FluidR3Mono de Michael
 Cowgill, sous [licence MIT](crates/ear-bank/data/MuseScore_General_License.md).

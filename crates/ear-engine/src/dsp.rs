@@ -1027,7 +1027,9 @@ impl Processor {
             ModuleKind::Noise => Processor::Noise(Noise::new(voice)),
             ModuleKind::Percussion => Processor::Percussion(Box::new(Percussion::new(scope))),
             ModuleKind::Sampler => Processor::Sampler(Sampler::new(sample)),
-            ModuleKind::Instrument => Processor::Instrument(Box::new(InstrumentVoice::new())),
+            ModuleKind::Instrument | ModuleKind::DrumKit => {
+                Processor::Instrument(Box::new(InstrumentVoice::new(kind == ModuleKind::DrumKit)))
+            }
             ModuleKind::Delay => Processor::Delay(Delay::new()),
             ModuleKind::Reverb => Processor::Reverb(Box::new(Reverb::new())),
             ModuleKind::Distortion => Processor::Distortion(Distortion::new()),

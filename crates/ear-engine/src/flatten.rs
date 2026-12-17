@@ -263,6 +263,7 @@ pub(crate) fn flatten(patch: &Patch) -> Result<Flat<'_>, PatchError> {
             flattener.nodes[target].sources[port].extend(found);
         }
     }
+    flattener.nodes = follow_the_pitch(flattener.nodes);
     let wired: Vec<_> = flattener
         .mute_index
         .iter()
@@ -274,6 +275,42 @@ pub(crate) fn flatten(patch: &Patch) -> Result<Flat<'_>, PatchError> {
         flattener.mutes[index].sources = found;
     }
     sort(flattener.nodes, flattener.mutes)
+}
+
+/// Une batterie qui ne reçoit que la hauteur d'une source de notes prend
+/// aussi son gate et sa vélocité : sans eux, deux coups de suite sur la même
+/// percussion n'en feraient qu'un.
+fn follow_the_pitch(mut nodes: Vec<FlatNode<'_>>) -> Vec<FlatNode<'_>> {
+    for index in 0..nodes.len() {
+        let kind = nodes[index].node.kind;
+        if kind != ModuleKind::DrumKit {
+            continue;
+        }
+        let Some(pitch) = kind.input_index("pitch") else {
+            continue;
+        };
+        for port in ["gate", "velocity"] {
+            let Some(input) = kind.input_index(port) else {
+                continue;
+            };
+            if !nodes[index].sources[input].is_empty() {
+                continue;
+            }
+            let links = nodes[index].sources[pitch]
+                .iter()
+                .filter_map(|link| {
+                    let source = nodes[link.node].node.kind;
+                    // La sortie « Hauteur » elle-même, pas un autre signal.
+                    (source.output_index("pitch") == Some(link.output)).then_some(Link {
+                        output: source.output_index(port)?,
+                        ..link.clone()
+                    })
+                })
+                .collect();
+            nodes[index].sources[input] = links;
+        }
+    }
+    nodes
 }
 
 /// Tri topologique, stable : à contraintes égales, l'ordre du patch est gardé.

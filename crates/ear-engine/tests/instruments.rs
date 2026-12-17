@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use ear_engine::{EngineHandle, NoteEvent, Transport, engine, render, render_with};
-use ear_patch::{INSTRUMENTS, ModuleKind, Patch, PortRef};
+use ear_patch::{INSTRUMENTS, MIDI_DRUM_NOTES, MIDI_KITS, ModuleKind, Patch, PortRef};
 
 const SR: u32 = 48_000;
 /// Premier des bruitages et percussions, sans hauteur nette.
@@ -169,4 +169,87 @@ fn a_held_note_changes_instrument_while_playing() {
     // L'orgue s'efface, puis la flûte prend la note tenue.
     engine.process(&mut [0.0; 4_800]);
     assert!(wait_for_sound(&mut handle, &mut engine));
+}
+
+/// Un motif sur une batterie. `wired` : les entrées de la batterie câblées
+/// sur les sorties de même nom du motif.
+fn drum_patch(text: &str, kit: usize, wired: &[&str]) -> Patch {
+    let mut patch = Patch::new();
+    let pattern = patch.add_node(ModuleKind::Pattern, [0.0, 0.0]);
+    let drums = patch.add_node(ModuleKind::DrumKit, [0.0, 0.0]);
+    let output = patch.add_node(ModuleKind::Output, [0.0, 0.0]);
+    patch.set_program(pattern, text.to_owned()).unwrap();
+    patch.set_param(pattern, "gate", 1.0).unwrap();
+    patch.set_param(drums, "kit", kit as f32).unwrap();
+    patch.set_param(output, "volume", 1.0).unwrap();
+    for port in wired {
+        patch
+            .connect(PortRef::new(pattern, port), PortRef::new(drums, port))
+            .unwrap();
+    }
+    patch
+        .connect(PortRef::new(drums, "out"), PortRef::new(output, "in"))
+        .unwrap();
+    patch
+}
+
+#[test]
+fn every_standard_drum_is_heard_in_every_kit() {
+    for (kit, name) in MIDI_KITS.iter().enumerate() {
+        for note in MIDI_DRUM_NOTES {
+            let sound = play(&drum_patch(&format!("{note}"), kit, &["pitch"]), 0.5);
+            let peak = peak(&sound);
+            assert!((0.005..1.0).contains(&peak), "{name} {note}: {peak}");
+        }
+        // Hors de la batterie : rien, plutôt qu'une percussion voisine.
+        assert_eq!(peak(&play(&drum_patch("110", kit, &["pitch"]), 0.5)), 0.0);
+    }
+}
+
+#[test]
+fn the_pitch_cable_is_enough_to_play_a_rhythm() {
+    // Quatre coups sur la même note : sans gate, il n'y en aurait qu'un.
+    let sound = play(&drum_patch("36 36 36:v0.3 36", 0, &["pitch"]), 2.0);
+    let beat = SR as usize / 2;
+    let attack = |n: usize| peak(&sound[n * beat..n * beat + 4_800]);
+    let before = |n: usize| peak(&sound[n * beat - 2_400..n * beat]);
+    for n in [1, 3] {
+        assert!(
+            attack(n) > 3.0 * before(n),
+            "{n}: {} {}",
+            attack(n),
+            before(n)
+        );
+    }
+    // La vélocité suit aussi.
+    assert!(attack(2) < 0.5 * attack(1), "{} {}", attack(2), attack(1));
+    let wired = drum_patch("36 36 36:v0.3 36", 0, &["pitch", "gate", "velocity"]);
+    assert_eq!(sound, play(&wired, 2.0));
+}
+
+#[test]
+fn a_closed_hat_chokes_the_open_one_even_on_another_voice() {
+    let beat = SR as usize / 2;
+    let tail = |text: &str| {
+        let sound = play(&drum_patch(text, 0, &["pitch"]), 1.0);
+        rms(&sound[beat + 12_000..beat + 20_000])
+    };
+    // Le fermé seul, puis après un ouvert : à une voix, et à deux.
+    let closed = tail("~ 42 ~ ~");
+    let ringing = tail("46 ~ ~ ~");
+    assert!(ringing > 4.0 * closed, "{ringing} {closed}");
+    for text in ["46 42 ~ ~", "[46@3 ~], [~ 42 ~ ~]", "[~ 42 ~ ~], [46@3 ~]"] {
+        assert!(tail(text) < 1.5 * closed, "{text}: {} {closed}", tail(text));
+    }
+}
+
+#[test]
+fn a_full_rhythm_does_not_clip() {
+    for (kit, name) in MIDI_KITS.iter().enumerate() {
+        for text in ["36 38 [36 36] 38, 42*8", "[36,49] [38,42] [36,46] [38,39]"] {
+            let sound = play(&drum_patch(text, kit, &["pitch"]), 2.0);
+            let peak = peak(&sound);
+            assert!((0.2..1.0).contains(&peak), "{name}, {text} : {peak}");
+        }
+    }
 }

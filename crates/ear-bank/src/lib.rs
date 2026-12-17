@@ -1,4 +1,5 @@
-//! Banque d'instruments d'Ear : les 128 sons de General MIDI.
+//! Banque d'instruments d'Ear : les 128 sons de General MIDI, et ses
+//! batteries.
 //!
 //! Les sons viennent de MuseScore_General (licence MIT, voir `data/`), au
 //! format SF3 : une banque SoundFont 2 dont les échantillons sont compressés
@@ -12,11 +13,21 @@ use std::io::Cursor;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, OnceLock, Weak};
 
-use file::{Bank, SampleHeader};
+use file::{Bank, DRUMS, MELODIC, SampleHeader};
 use lewton::inside_ogg::OggStreamReader;
 
 /// Nombre d'instruments : les programmes de General MIDI.
 pub const PROGRAMS: usize = 128;
+
+/// Batteries qui suivent la liste des percussions de General MIDI :
+/// Standard, Room, Power, Electronic, TR-808, Jazz et Brush, par leur numéro
+/// de programme dans la banque.
+pub const KITS: [u16; 7] = [0, 8, 16, 24, 25, 32, 40];
+
+/// Notes des percussions de General MIDI.
+const STANDARD_DRUMS: std::ops::RangeInclusive<u8> = 35..=81;
+/// Notes des charlestons fermé, au pied et ouvert.
+const HATS: [u8; 3] = [42, 44, 46];
 
 /// Nombre maximal de zones qu'une note fait jouer ensemble.
 pub const MAX_LAYERS: usize = 8;
@@ -137,6 +148,9 @@ pub struct Zone {
     pub tune: f32,
     /// Centièmes de demi-ton par note : 100 sauf pour quelques bruitages.
     pub cents_per_key: f32,
+    /// Groupe de sons dont un seul sonne à la fois, de 1 à 15 : le
+    /// charleston fermé étouffe l'ouvert. 0 : aucun.
+    pub exclusive: u8,
     pub looping: Looping,
     /// Début et fin de la boucle, en échantillons.
     pub loop_range: (u32, u32),
@@ -173,6 +187,11 @@ impl Zone {
         (outside(self.keys, key), outside(self.velocities, velocity))
     }
 
+    /// La note `key` fait partie de la zone.
+    pub fn covers(&self, key: u8) -> bool {
+        (self.keys.0..=self.keys.1).contains(&key)
+    }
+
     /// Ce que la note et la vélocité ajoutent au réglage `target`.
     pub fn offset(&self, target: Target, key: f32, velocity: f32) -> f32 {
         self.modulators
@@ -207,7 +226,46 @@ impl std::fmt::Debug for Instrument {
 impl Instrument {
     fn new(program: usize) -> Self {
         let program = program.min(PROGRAMS - 1);
-        let (zones, headers) = BANK.instrument(program as u16);
+        Self::read(MELODIC, program as u16)
+    }
+
+    fn new_kit(kit: usize) -> Self {
+        let program = KITS[kit.min(KITS.len() - 1)];
+        let (mut zones, mut headers) = BANK.instrument(DRUMS, program);
+        // Il manque des percussions à la TR-808 : la batterie Standard les
+        // prête.
+        let covered = |zones: &[Zone], key| zones.iter().any(|z| z.covers(key));
+        let missing: Vec<u8> = STANDARD_DRUMS
+            .filter(|&key| !covered(&zones, key))
+            .collect();
+        if !missing.is_empty() {
+            let (lent, samples) = BANK.instrument(DRUMS, KITS[0]);
+            for key in missing {
+                for zone in lent.iter().filter(|z| z.covers(key)) {
+                    zones.push(Zone {
+                        keys: (key, key),
+                        sample: headers.len(),
+                        ..zone.clone()
+                    });
+                    headers.push(samples[zone.sample]);
+                }
+            }
+        }
+        // Ses charlestons ne s'étouffent pas non plus dans la banque.
+        for zone in &mut zones {
+            if HATS.contains(&zone.keys.0) && zone.keys.0 == zone.keys.1 && zone.exclusive == 0 {
+                zone.exclusive = 1;
+            }
+        }
+        Self::with(program, zones, headers)
+    }
+
+    fn read(bank: u16, program: u16) -> Self {
+        let (zones, headers) = BANK.instrument(bank, program);
+        Self::with(program, zones, headers)
+    }
+
+    fn with(program: u16, zones: Vec<Zone>, headers: Vec<SampleHeader>) -> Self {
         let distance = |sample: usize| {
             zones
                 .iter()
@@ -218,7 +276,7 @@ impl Instrument {
         let mut order: Vec<usize> = (0..headers.len()).collect();
         order.sort_by_key(|&sample| distance(sample));
         Self {
-            program,
+            program: usize::from(program),
             zones,
             samples: headers.iter().map(|_| OnceLock::new()).collect(),
             headers,
@@ -230,7 +288,17 @@ impl Instrument {
     /// Prépare l'instrument `program` (de 0 à 127) : ses échantillons
     /// arrivent peu à peu. À appeler hors du thread audio.
     pub fn load(program: usize) -> Arc<Self> {
-        let instrument = Arc::new(Self::new(program));
+        Arc::new(Self::new(program)).decode_in_background()
+    }
+
+    /// Prépare la batterie de rang `kit` dans [`KITS`], de la même façon.
+    /// Chaque note y est une percussion.
+    pub fn load_kit(kit: usize) -> Arc<Self> {
+        Arc::new(Self::new_kit(kit)).decode_in_background()
+    }
+
+    fn decode_in_background(self: Arc<Self>) -> Arc<Self> {
+        let instrument = self;
         // On laisse des cœurs au son et à l'interface.
         let threads = std::thread::available_parallelism()
             .map_or(1, |n| n.get() / 2)
@@ -281,7 +349,7 @@ impl Instrument {
     /// Rangs des zones que fait jouer la note `key` frappée à `velocity`.
     /// Hors de l'étendue de l'instrument, les zones les plus proches : une
     /// note jouée s'entend toujours.
-    pub fn struck(&self, key: u8, velocity: u8) -> impl Iterator<Item = usize> + '_ {
+    pub fn struck(&self, key: u8, velocity: u8) -> impl Iterator<Item = usize> + Clone + '_ {
         let nearest = self.zones.iter().map(|z| z.distance(key, velocity)).min();
         self.zones
             .iter()
@@ -329,6 +397,24 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn every_kit_plays_every_standard_drum() {
+        for kit in 0..KITS.len() {
+            let drums = Instrument::new_kit(kit);
+            for key in STANDARD_DRUMS {
+                for velocity in 1..=127 {
+                    let zones: Vec<_> = drums.struck(key, velocity).collect();
+                    assert!((1..=MAX_LAYERS).contains(&zones.len()), "{kit} {key}");
+                    assert!(zones.iter().all(|&z| drums.zones()[z].covers(key)));
+                }
+            }
+            // Les trois charlestons se coupent l'un l'autre.
+            let group = |key| drums.zones()[drums.struck(key, 100).next().unwrap()].exclusive;
+            assert!(group(42) > 0, "{kit}");
+            assert_eq!([group(44), group(46)], [group(42); 2], "{kit}");
         }
     }
 

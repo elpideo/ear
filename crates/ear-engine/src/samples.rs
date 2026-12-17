@@ -39,16 +39,28 @@ pub fn load_wav(path: &Path) -> Result<SampleData, hound::Error> {
 #[derive(Default)]
 pub struct SampleCache {
     loaded: HashMap<String, Arc<SampleData>>,
-    /// Instruments du patch, par numéro de programme.
-    instruments: HashMap<usize, Arc<Instrument>>,
+    /// Instruments et batteries du patch.
+    instruments: HashMap<Sound, Arc<Instrument>>,
     /// Attendre que les instruments soient entièrement décompressés.
     complete: bool,
 }
 
-/// Numéro de programme d'un module « Instrument ».
-fn program(node: &Node) -> Option<usize> {
-    (node.kind == ModuleKind::Instrument)
-        .then(|| node.param("program").unwrap_or(0.0).max(0.0) as usize)
+/// Son de la banque que joue un module.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+enum Sound {
+    /// Numéro de programme d'un module « Instrument ».
+    Program(usize),
+    /// Rang de la batterie d'un module « Batterie MIDI ».
+    Kit(usize),
+}
+
+fn sound(node: &Node) -> Option<Sound> {
+    let choice = |id: &str| node.param(id).unwrap_or(0.0).max(0.0) as usize;
+    match node.kind {
+        ModuleKind::Instrument => Some(Sound::Program(choice("program"))),
+        ModuleKind::DrumKit => Some(Sound::Kit(choice("kit"))),
+        _ => None,
+    }
 }
 
 impl SampleCache {
@@ -61,13 +73,17 @@ impl SampleCache {
         }
     }
 
-    /// Instrument d'un module « Instrument » ; `None` pour les autres.
+    /// Instrument d'un module « Instrument », ou batterie d'un module
+    /// « Batterie MIDI » ; `None` pour les autres.
     pub fn instrument(&mut self, node: &Node) -> Option<Arc<Instrument>> {
-        let program = program(node)?;
+        let sound = sound(node)?;
         let instrument = self
             .instruments
-            .entry(program)
-            .or_insert_with(|| Instrument::load(program));
+            .entry(sound)
+            .or_insert_with(|| match sound {
+                Sound::Program(program) => Instrument::load(program),
+                Sound::Kit(kit) => Instrument::load_kit(kit),
+            });
         if self.complete {
             instrument.wait();
         }

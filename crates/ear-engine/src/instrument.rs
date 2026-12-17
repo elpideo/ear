@@ -1,4 +1,5 @@
-//! Module « Instrument » : joue les sons d'une banque d'échantillons.
+//! Modules « Instrument » et « Batterie MIDI » : jouent les sons d'une banque
+//! d'échantillons.
 //!
 //! Chaque voix du module joue une note à la fois, mais laisse les
 //! précédentes s'éteindre. Une note met en jeu une ou plusieurs couches
@@ -22,8 +23,17 @@ const SILENCE_DB: f32 = 100.0;
 /// Écart de hauteur qui relance la note sans câble sur « Gate », en
 /// demi-tons : un vibrato n'y suffit pas.
 const NEW_NOTE: f32 = 0.5;
+/// Écart de hauteur qui frappe une autre percussion pendant que le gate reste
+/// ouvert, en demi-tons : un peu plus d'un demi, pour qu'une hauteur à mi-
+/// chemin n'en frappe pas sans cesse.
+const NEXT_DRUM: f32 = 0.6;
+/// Durée, en secondes, où s'éteint une percussion qu'une autre étouffe.
+const CHOKE: f32 = 0.03;
 /// Ramène le niveau de la banque à celui des autres sources.
 const GAIN: f32 = 1.4;
+/// Baisse une batterie, dont plusieurs percussions frappent ensemble et fort,
+/// pour qu'un rythme complet ne sature pas.
+const DRUMS_GAIN: f32 = 0.38;
 
 /// Enveloppe de volume en cours : son âge, et son état au relâchement.
 #[derive(Copy, Clone, Debug, Default)]
@@ -101,6 +111,8 @@ struct Layer {
     attenuation: f32,
     cutoff: f32,
     envelope_to_cutoff: f32,
+    /// Groupe de sons qui s'étouffent (voir [`Zone::exclusive`]), en bit.
+    group: u16,
     /// La zone filtre le son.
     filtered: bool,
     ic1: f32,
@@ -138,6 +150,7 @@ impl Layer {
             attenuation: (zone.attenuation + offset(Target::Attenuation)).max(0.0),
             cutoff,
             envelope_to_cutoff,
+            group: group(zone),
             filtered: cutoff < Self::OPEN
                 || zone.resonance > 0.0
                 || envelope_to_cutoff < 0.0
@@ -163,6 +176,12 @@ impl Layer {
             let modulation = self.modulation.linear(&self.modulation_envelope);
             self.modulation.released = Some((modulation, 0.0));
         }
+    }
+
+    /// Éteint la couche en un instant : une autre percussion l'étouffe.
+    fn choke(&mut self) {
+        self.volume.released = Some((self.decibels(), 0.0));
+        self.volume_envelope.release = CHOKE;
     }
 
     /// Ajoute la suite du son à `out`, d'au plus [`STEP`] échantillons.
@@ -257,9 +276,22 @@ impl Layer {
     }
 }
 
-/// Voix du module « Instrument ».
+/// Groupe de sons de la zone, en bit ; 0 si elle n'en étouffe aucun.
+fn group(zone: &Zone) -> u16 {
+    match zone.exclusive {
+        0 => 0,
+        rank => 1 << rank.min(15),
+    }
+}
+
+/// Voix du module « Instrument » ou « Batterie MIDI ».
 #[derive(Clone, Debug)]
 pub(crate) struct InstrumentVoice {
+    /// Batterie : la hauteur choisit la percussion, sans la transposer.
+    drums: bool,
+    /// Groupes de percussions frappés depuis le dernier
+    /// [`InstrumentVoice::take_struck`].
+    groups: u16,
     instrument: Option<Arc<Instrument>>,
     level: Smoothed,
     tune: f32,
@@ -273,8 +305,10 @@ pub(crate) struct InstrumentVoice {
 }
 
 impl InstrumentVoice {
-    pub fn new() -> Self {
+    pub fn new(drums: bool) -> Self {
         Self {
+            drums,
+            groups: 0,
             instrument: None,
             level: Smoothed::new(1.0),
             tune: 0.0,
@@ -290,6 +324,20 @@ impl InstrumentVoice {
         self.instrument = Some(instrument);
     }
 
+    /// Groupes de percussions que cette voix vient de frapper.
+    pub fn take_struck(&mut self) -> u16 {
+        std::mem::take(&mut self.groups)
+    }
+
+    /// Étouffe les percussions de ces groupes.
+    pub fn choke(&mut self, groups: u16) {
+        for layer in self.layers.iter_mut().flatten() {
+            if layer.group & groups != 0 {
+                layer.choke();
+            }
+        }
+    }
+
     fn release(&mut self) {
         for layer in self.layers.iter_mut().flatten() {
             layer.release(self.release);
@@ -303,12 +351,30 @@ impl InstrumentVoice {
             return;
         };
         let key = note.round().clamp(0.0, 127.0);
+        // L'accord d'une batterie transpose ses sons, sans changer lequel.
+        let note = if self.drums { key + self.tune } else { note };
         let velocity = (velocity * 127.0).clamp(0.0, 127.0);
         // Une note de vélocité nulle est un silence, comme en MIDI.
         if velocity < 0.5 {
             return;
         }
-        for index in instrument.struck(key as u8, velocity.round() as u8) {
+        let drums = self.drums;
+        // Une note sans percussion se tait, au lieu d'en jouer une voisine.
+        let zones = instrument
+            .struck(key as u8, velocity.round() as u8)
+            .filter(|&z| !drums || instrument.zones()[z].covers(key as u8));
+        if drums {
+            let groups = zones
+                .clone()
+                .fold(0, |all, z| all | group(&instrument.zones()[z]));
+            self.groups |= groups;
+            for layer in self.layers.iter_mut().flatten() {
+                if layer.group & groups != 0 {
+                    layer.choke();
+                }
+            }
+        }
+        for index in zones {
             let layer = Layer::new(index, &instrument.zones()[index], key, note, velocity);
             // Une place libre, ou celle de la couche la plus faible.
             let quietness = |slot: &Option<Layer>| match slot {
@@ -341,7 +407,7 @@ impl InstrumentVoice {
                 }
                 continue;
             };
-            if layer.held() {
+            if layer.held() && !self.drums {
                 layer.note = self.note;
             }
             for out in out.chunks_mut(STEP) {
@@ -380,6 +446,9 @@ impl Module for InstrumentVoice {
         // est frappée de nouveau.
         if same {
             self.layers = old.layers;
+        }
+        // Une batterie, elle, attend le coup suivant.
+        if same || self.drums {
             self.gate = old.gate;
             self.struck = old.struck;
         }
@@ -402,7 +471,8 @@ impl Module for InstrumentVoice {
         out.fill(0.0);
         let mut done = 0;
         for i in 0..out.len() {
-            let note = REFERENCE_NOTE + 12.0 * pitches[i].clamp(-8.0, 8.0) + self.tune;
+            let tune = if self.drums { 0.0 } else { self.tune };
+            let note = REFERENCE_NOTE + 12.0 * pitches[i].clamp(-8.0, 8.0) + tune;
             let strike = if connected[1] {
                 let gate = gates[i] > 0.5;
                 let (rise, fall) = (gate && !self.gate, !gate && self.gate);
@@ -413,7 +483,8 @@ impl Module for InstrumentVoice {
                     done = i;
                     self.release();
                 }
-                rise
+                let moved = |struck: f32| (note - struck).abs() >= NEXT_DRUM;
+                rise || self.drums && gate && self.struck.is_some_and(moved)
             } else {
                 connected[0]
                     && self
@@ -439,8 +510,9 @@ impl Module for InstrumentVoice {
             }
         }
         self.render(ctx.sample_rate, &mut out[done..]);
+        let gain = if self.drums { DRUMS_GAIN } else { 1.0 };
         for out in out.iter_mut() {
-            *out *= self.level.next();
+            *out *= gain * self.level.next();
         }
     }
 }
