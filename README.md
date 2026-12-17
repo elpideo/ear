@@ -176,7 +176,7 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   passer, un réglage piloté par une courbe coupée revient à sa valeur. Un
   groupe coupé l'est avec tout son contenu ; le module « Tempo », lui, règle
   toujours le tempo du patch.
-- Au-dessus du haut-parleur, sur le bord haut du module ou du groupe, une
+- À l'aplomb du haut-parleur, sur le bord bas du module ou du groupe, une
   prise carrée avec un haut-parleur rouge barré le coupe par câble : coupé
   tant qu'elle reçoit 1 (en fait dès 0,5), rétabli à 0. Le module est alors
   grisé et son haut-parleur rouge. Une « Courbe » dont le programme est

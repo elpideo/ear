@@ -237,7 +237,7 @@ autonome »).
   port et réglage ; aide générale et explication des couleurs des broches
 - [x] Bouton « − / + » pour masquer ou afficher les réglages d'un module
 - [x] Haut-parleur dans la barre de chaque module : un clic le coupe
-- [x] Prise « Couper » sur le bord haut de chaque module et de chaque groupe :
+- [x] Prise « Couper » sur le bord bas de chaque module et de chaque groupe :
   un signal à 1 le coupe pendant le jeu
 - [x] Bouton de contournement (bypass) des modules qui traitent le son
 - [x] Forme des prises selon la valeur : continue, entière, oui ou non,

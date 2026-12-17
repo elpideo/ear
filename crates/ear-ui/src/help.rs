@@ -1226,8 +1226,8 @@ pub(crate) fn show_general_help(ui: &mut Ui) {
          rétablir. Coupé, il est grisé, et tout se passe comme si rien n'était branché à ses \
          sorties. Un module coupé, ou dont aucune sortie n'est branchée, n'est plus calculé, \
          ni tout ce qui ne servait qu'à lui.",
-        "Sur le bord haut de chaque module, un haut-parleur rouge barré dans un carré : la \
-         prise qui le coupe. Elle coupe le module tant qu'elle reçoit 1 (en fait dès 0,5), et \
+        "Sur le bord bas de chaque module, sous le haut-parleur de sa barre, un haut-parleur \
+         rouge barré dans un carré : la prise qui le coupe. Elle coupe le module tant qu'elle reçoit 1 (en fait dès 0,5), et \
          le rétablit à 0 : une « Courbe » « 1@8m 0@1m », sans « Boucle », le fait entrer à la neuvième mesure, \
          un LFO carré le hache.",
         "Clic sur les deux points reliés, à gauche du haut-parleur : contourner un module qui \

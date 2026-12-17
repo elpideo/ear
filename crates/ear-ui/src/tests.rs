@@ -1175,7 +1175,7 @@ fn a_click_on_the_speaker_mutes_the_module_and_another_brings_it_back() {
 }
 
 #[test]
-fn every_module_has_a_jack_that_mutes_it_above_its_speaker() {
+fn every_module_has_a_jack_that_mutes_it_below_its_speaker() {
     let mut patch = Patch::new();
     let lfo = patch.add_node(ModuleKind::Lfo, [0.0, 0.0]);
     let filter = patch.add_node(ModuleKind::Filter, [400.0, 200.0]);
@@ -1194,7 +1194,7 @@ fn every_module_has_a_jack_that_mutes_it_above_its_speaker() {
         let speaker = editor.jacks.speaker(id).unwrap();
         assert!(pin.width() > 0.0, "visible");
         assert!((pin.center().x - speaker.center().x).abs() < 1.0);
-        assert!(pin.center().y < speaker.top(), "{pin:?} {speaker:?}");
+        assert!(pin.top() > speaker.bottom(), "{pin:?} {speaker:?}");
     }
 
     // Un câble tiré du LFO jusqu'à elle s'y branche.
@@ -1230,6 +1230,38 @@ fn every_module_has_a_jack_that_mutes_it_above_its_speaker() {
     editor.set_shut(HashSet::from([filter]));
     assert!(frame_with(&ctx, &mut editor, &mut patch, Vec::new()).is_empty());
     assert!(!patch.node(filter).unwrap().muted);
+}
+
+#[test]
+fn the_jack_that_mutes_touches_no_other_jack() {
+    for kind in ModuleKind::ALL {
+        for collapsed in [false, true] {
+            let mut patch = Patch::new();
+            let id = patch.add_node(kind, [0.0, 0.0]);
+            patch.set_collapsed(id, collapsed).unwrap();
+            let mut editor = editor(&patch);
+            let ctx = egui::Context::default();
+            for _ in 0..4 {
+                frame(&ctx, &mut editor, &mut patch);
+            }
+            let node = patch.node(id).unwrap();
+            let mute = node.mute_input();
+            let place = editor.jacks.pin(id, true, mute).expect("prise");
+            let inputs = (0..node.input_count()).map(|rank| (true, rank));
+            let outputs = (0..node.output_count()).map(|rank| (false, rank));
+            for (input, rank) in inputs.chain(outputs) {
+                if (input, rank) == (true, mute) {
+                    continue;
+                }
+                if let Some(other) = editor.jacks.pin(id, input, rank) {
+                    assert!(
+                        other.width() <= 0.0 || !other.expand(2.0).intersects(place),
+                        "{kind:?} (replié : {collapsed}), {input} {rank} : {other:?} {place:?}"
+                    );
+                }
+            }
+        }
+    }
 }
 
 #[test]

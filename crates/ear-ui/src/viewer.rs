@@ -136,10 +136,10 @@ pub(crate) struct Jacks {
     /// Bas du cadre de chaque module, par rapport à ce coin, avant mise à
     /// l'échelle, mesuré à l'image précédente : c'est l'ordonnée des prises.
     bottoms: HashMap<NodeId, f32>,
-    /// Pied de la prise « Couper » de chaque module, sur le bord haut,
-    /// au-dessus de son haut-parleur : son abscisse et son ordonnée sont
-    /// mesurées comme celles des prises de réglage.
-    mutes: HashMap<NodeId, Vec2>,
+    /// Abscisse de la prise « Couper » de chaque module, sur le bord bas, à
+    /// l'aplomb de son haut-parleur, mesurée comme celle des prises de
+    /// réglage.
+    mutes: HashMap<NodeId, f32>,
     /// Place du haut-parleur de chaque module, notée au dernier dessin.
     #[cfg(test)]
     speakers: HashMap<NodeId, Rect>,
@@ -170,9 +170,10 @@ impl Jacks {
         Some(vec2(*x, *self.bottoms.get(&node)?))
     }
 
-    /// Pied de la prise « Couper » du module : le milieu de son côté bas.
-    fn mute_foot(&self, node: NodeId, scale: f32) -> Option<Pos2> {
-        Some(*self.anchors.get(&node)? + *self.mutes.get(&node)? * scale)
+    /// Centre de la prise « Couper » du module, à l'écran.
+    fn mute_center(&self, node: NodeId, scale: f32) -> Option<Pos2> {
+        let spot = vec2(*self.mutes.get(&node)?, *self.bottoms.get(&node)?);
+        Some(*self.anchors.get(&node)? + spot * scale)
     }
 
     /// Place, à l'écran, d'une broche dessinée à l'image précédente.
@@ -379,12 +380,7 @@ impl SnarlPin for Jack {
             (false, true) => size * MUTE_JACK_SIZE,
             (false, false) => size,
         };
-        let mut center = self.center.unwrap_or(pos2(x, (y0 + y1) * 0.5));
-        if self.mute {
-            // Posée sur le bord haut : la barre de titre, dessinée après les
-            // broches, en cacherait la moitié.
-            center.y -= size * 0.5;
-        }
+        let center = self.center.unwrap_or(pos2(x, (y0 + y1) * 0.5));
         Rect::from_center_size(center, vec2(size, size))
     }
 
@@ -829,7 +825,7 @@ impl Viewer<'_> {
         let hint = if muted {
             "Module coupé, et plus calculé : clic pour le rétablir"
         } else if shut {
-            "Module coupé par le signal de la prise au-dessus ; clic pour le couper à la main"
+            "Module coupé par le signal de la prise en dessous ; clic pour le couper à la main"
         } else {
             "Couper ce module : comme si rien n'était branché à ses sorties"
         };
@@ -841,7 +837,7 @@ impl Viewer<'_> {
         draw_speaker(ui.painter(), place, muted || shut, speaker);
         if let Some(anchor) = self.jacks.anchors.get(&id) {
             let x = (place.center().x - anchor.x) / scale;
-            self.jacks.mutes.entry(id).or_default().x = x;
+            self.jacks.mutes.insert(id, x);
         }
         #[cfg(test)]
         self.jacks.speakers.insert(id, place);
@@ -2047,7 +2043,13 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
         _outputs: &[OutPin],
         snarl: &Snarl<NodeId>,
     ) -> egui::Frame {
-        self.off_frame(default, snarl[node])
+        let mut frame = self.off_frame(default, snarl[node]);
+        if !self.has_body(&snarl[node]) {
+            // Sans corps, la dernière sortie serait sous la prise
+            // « Couper », à cheval sur le bord bas. La marge suit l'échelle.
+            frame.inner_margin.bottom = frame.inner_margin.bottom.saturating_mul(3);
+        }
+        frame
     }
 
     fn header_frame(
@@ -2093,7 +2095,7 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
             return Jack::port(PinInfo::circle(), ValueKind::Continuous);
         };
         if input == node.mute_input() {
-            // Au-dessus du haut-parleur, même sur un module replié ; elle
+            // À l'aplomb du haut-parleur, même sur un module replié ; elle
             // reste vive quand elle coupe.
             ui.set_opacity(opacity);
             let level = pin_ref
@@ -2101,16 +2103,16 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
                 .iter()
                 .filter_map(|remote| self.level(*snarl.get_node(remote.node)?, remote.output))
                 .reduce(f32::max);
-            let up = vec2(0.0, -1.0);
-            let center = self.jacks.mute_foot(id, scale);
+            let down = vec2(0.0, 1.0);
+            let center = self.jacks.mute_center(id, scale);
             let mut jack = Jack {
                 center: center.or(self.jacks.anchors.get(&id).copied()),
                 hidden: center.is_none(),
-                direction: Some(up),
+                direction: Some(down),
                 mute: true,
                 ..Jack::port(pin(port.kind, level), port.value)
             };
-            self.decorate(&mut jack, id, true, input, &port, up, ui);
+            self.decorate(&mut jack, id, true, input, &port, down, ui);
             return jack;
         }
         let group = node.kind == ModuleKind::SubPatch;
@@ -2222,8 +2224,6 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
         if let Some(anchor) = self.jacks.anchors.get(&id) {
             let bottom = (ui_rect.bottom() - anchor.y) / scale;
             self.jacks.bottoms.insert(id, bottom);
-            let top = (ui_rect.top() - anchor.y) / scale;
-            self.jacks.mutes.entry(id).or_default().y = top;
         }
     }
 
