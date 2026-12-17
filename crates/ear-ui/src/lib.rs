@@ -103,6 +103,8 @@ pub struct PatchEditor {
     /// Valeur que reçoit chaque réglage piloté par un câble : (module, rang
     /// du réglage).
     driven_params: HashMap<(NodeId, usize), f32>,
+    /// Modules du niveau affiché que leur prise « Couper » coupe.
+    shut: HashSet<NodeId>,
     /// Position de chaque macro chez l'hôte, si elle est connue.
     macro_values: Option<[f32; MACRO_COUNT]>,
     /// Niveau de chaque sortie du niveau affiché : (module, rang de sortie).
@@ -275,6 +277,7 @@ impl PatchEditor {
             pattern_positions: HashMap::new(),
             curve_segments: HashMap::new(),
             driven_params: HashMap::new(),
+            shut: HashSet::new(),
             macro_values: None,
         }
     }
@@ -406,6 +409,12 @@ impl PatchEditor {
     /// potentiomètre la suit, en rouge si elle sort de ses limites.
     pub fn set_driven_params(&mut self, values: HashMap<(NodeId, usize), f32>) {
         self.driven_params = values;
+    }
+
+    /// Donne les modules du niveau affiché que le signal de leur prise
+    /// « Couper » coupe en ce moment : ils sont grisés, haut-parleur rouge.
+    pub fn set_shut(&mut self, shut: HashSet<NodeId>) {
+        self.shut = shut;
     }
 
     /// Fichier du projet, s'il a été ouvert ou enregistré.
@@ -1298,6 +1307,7 @@ impl PatchEditor {
                 pattern_positions: &self.pattern_positions,
                 curve_segments: &self.curve_segments,
                 driven_params: &self.driven_params,
+                shut: &self.shut,
                 macro_values: self.macro_values,
                 macros: &macros,
                 path: &self.path,

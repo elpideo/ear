@@ -228,6 +228,25 @@ fn audio_thread_never_allocates() {
     engine.all_notes_off();
     engine.process_stereo(&mut buffer, &mut right);
     engine.process_surround(surround.each_mut().map(|channel| &mut channel[..]));
+    // Un LFO coupe et rétablit chaque module en direct.
+    WATCHED.set(false);
+    let switch = patch.add_node(ModuleKind::Lfo, [0.0, 0.0]);
+    patch.set_param(switch, "rate", 20.0).unwrap();
+    let targets: Vec<_> = patch.nodes().iter().map(|node| node.id).collect();
+    for target in targets.into_iter().filter(|&id| id != switch) {
+        patch
+            .connect(
+                ear_patch::PortRef::new(switch, "out"),
+                ear_patch::PortRef::new(target, "mute"),
+            )
+            .unwrap();
+    }
+    handle.set_patch(&patch).unwrap();
+    WATCHED.set(true);
+    engine.note_on(60);
+    for _ in 0..200 {
+        engine.process(&mut buffer);
+    }
     engine.reset();
     engine.set_sample_rate(44_100.0);
     engine.process(&mut buffer);

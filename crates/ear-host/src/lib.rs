@@ -4,7 +4,7 @@
 
 mod recorder;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use ear_engine::{EngineHandle, MeterLayout, flat_id_at, meter_layout};
 use ear_patch::{ModuleKind, NodeId, Patch};
@@ -67,12 +67,19 @@ pub fn read_meters(handle: &EngineHandle, patch: &Patch, editor: &mut PatchEdito
     let mut patterns = HashMap::new();
     let mut curves = HashMap::new();
     let mut driven = HashMap::new();
+    let mut shut = HashSet::new();
     for node in level.nodes() {
         let id = flat_id_at(editor.path(), node.id);
         for output in 0..node.kind.outputs().len() {
             if let Some(slot) = layout.level_slot(id, output) {
                 levels.insert((node.id, output), meters.level(slot));
             }
+        }
+        if layout
+            .mute_slot(id)
+            .is_some_and(|slot| meters.is_shut(slot))
+        {
+            shut.insert(node.id);
         }
         if let Some(slot) = layout.scope_slot(id) {
             scopes.insert(node.id, meters.scope(slot));
@@ -102,6 +109,7 @@ pub fn read_meters(handle: &EngineHandle, patch: &Patch, editor: &mut PatchEdito
     editor.set_pattern_positions(patterns);
     editor.set_curve_segments(curves);
     editor.set_driven_params(driven);
+    editor.set_shut(shut);
     let mut heard = HashMap::new();
     collect_heard(handle, &layout, patch, &mut Vec::new(), &mut heard);
     editor.set_heard(heard);

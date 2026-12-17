@@ -14,7 +14,9 @@
 
 use std::fmt;
 
-use crate::{ClipNote, MACRO_COUNT, ModuleKind, NodeId, PARAM_PORT_PREFIX, Param, Patch, PortRef};
+use crate::{
+    ClipNote, MACRO_COUNT, MUTE_PORT, ModuleKind, NodeId, PARAM_PORT_PREFIX, Param, Patch, PortRef,
+};
 
 /// Erreur de lecture d'un script, avec la ligne fautive.
 #[derive(Clone, Debug, PartialEq)]
@@ -604,11 +606,12 @@ impl Parser {
         let to_port = match to_port {
             Some(port) => port,
             None => {
-                // Les prises de réglage ne sont jamais implicites.
+                // Les prises de réglage, et celle qui coupe le module, ne sont
+                // jamais implicites.
                 let ports = (0..to_node.input_count())
                     .filter_map(|i| to_node.input(i))
                     .map(|p| p.id)
-                    .filter(|id| !id.starts_with(PARAM_PORT_PREFIX))
+                    .filter(|id| !id.starts_with(PARAM_PORT_PREFIX) && id != MUTE_PORT)
                     .collect();
                 only(ports, "l'entrée")?
             }

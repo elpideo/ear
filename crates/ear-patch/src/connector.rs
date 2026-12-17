@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::module::{MUTE, MUTE_PORT};
 use crate::{Cable, ModuleKind, Node, NodeId, Patch, PatchError, PortRef, SignalKind, ValueKind};
 
 /// Prise d'un module intérieur, montrée sur le groupe qui le contient.
@@ -48,12 +49,18 @@ impl Node {
             .filter(move |connector| connector.input == input)
     }
 
-    /// Nombre d'entrées, prises de réglage ou connecteurs compris.
+    /// Nombre d'entrées : prises de réglage ou connecteurs, et prise qui
+    /// coupe le module, compris.
     pub fn input_count(&self) -> usize {
+        self.mute_input() + 1
+    }
+
+    /// Rang de la prise qui coupe le module ou le groupe, la dernière.
+    pub fn mute_input(&self) -> usize {
         if self.is_group() {
             self.connectors(true).count()
         } else {
-            self.kind.input_count()
+            self.kind.mute_input()
         }
     }
 
@@ -68,8 +75,16 @@ impl Node {
 
     /// Description de l'entrée `index`.
     pub fn input(&self, index: usize) -> Option<PortInfo> {
-        if self.is_group() {
+        if self.is_group() && index != self.mute_input() {
             return self.exposed(self.connectors(true).nth(index)?);
+        }
+        if self.is_group() {
+            return Some(PortInfo {
+                id: MUTE.id.to_owned(),
+                label: MUTE.label.to_owned(),
+                kind: MUTE.kind,
+                value: MUTE.value,
+            });
         }
         let port = self.kind.input_port(index)?;
         Some(PortInfo {
@@ -115,7 +130,9 @@ impl Node {
     /// Rang de l'entrée désignée par `id`.
     pub fn input_index(&self, id: &str) -> Option<usize> {
         if self.is_group() {
-            self.connectors(true).position(|c| c.id == id)
+            self.connectors(true)
+                .position(|c| c.id == id)
+                .or_else(|| (id == MUTE_PORT).then(|| self.mute_input()))
         } else {
             self.kind.input_index(id)
         }
@@ -278,7 +295,8 @@ impl Patch {
     /// Ajoute un connecteur dont l'identifiant est choisi.
     pub(crate) fn add_connector(&mut self, connector: Connector) -> Result<(), PatchError> {
         self.check_exposable(&connector.port, connector.input)?;
-        let taken = self.connectors.iter().any(|c| c.id == connector.id)
+        let taken = connector.id == MUTE_PORT
+            || self.connectors.iter().any(|c| c.id == connector.id)
             || self
                 .connector_of(&connector.port, connector.input)
                 .is_some();

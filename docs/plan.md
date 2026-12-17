@@ -206,8 +206,9 @@ autonome »).
 - [x] Module « Clavier » : choix du clavier MIDI écouté (tous par défaut),
   claviers branchés en cours de route pris en compte
 - [x] Modules « Entrée MIDI » (vélocité, pédale, molettes, canal, instrument
-  choisi sur le clavier) et « Sortie MIDI » (appareil, canal, instrument).
-  Essayés avec un appareil virtuel, pas encore avec un vrai clavier
+  choisi sur le clavier) et « Sortie MIDI » (appareil, canal, instrument,
+  octave). Sortie essayée avec un Roland T-8 ; entrée, avec un appareil
+  virtuel seulement
 - [x] Module « Enregistreur » : prise en direct en WAV stéréo, et rendu hors
   ligne d'une durée réglée
 
@@ -236,6 +237,8 @@ autonome »).
   port et réglage ; aide générale et explication des couleurs des broches
 - [x] Bouton « − / + » pour masquer ou afficher les réglages d'un module
 - [x] Haut-parleur dans la barre de chaque module : un clic le coupe
+- [x] Prise « Couper » sur le bord haut de chaque module et de chaque groupe :
+  un signal à 1 le coupe pendant le jeu
 - [x] Bouton de contournement (bypass) des modules qui traitent le son
 - [x] Forme des prises selon la valeur : continue, entière, oui ou non,
   impulsion

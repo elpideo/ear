@@ -176,6 +176,15 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   passer, un réglage piloté par une courbe coupée revient à sa valeur. Un
   groupe coupé l'est avec tout son contenu ; le module « Tempo », lui, règle
   toujours le tempo du patch.
+- Au-dessus du haut-parleur, sur le bord haut du module ou du groupe, une
+  prise carrée avec un haut-parleur rouge barré le coupe par câble : coupé
+  tant qu'elle reçoit 1 (en fait dès 0,5), rétabli à 0. Le module est alors
+  grisé et son haut-parleur rouge. Une « Courbe » dont le programme est
+  `1@8m 0@1m`, « Boucle » décochée, fait ainsi entrer un instrument à la
+  neuvième mesure ; un LFO carré hache le son. Le son s'éteint et revient en 5 ms, sans claquement,
+  et ce qui ne servait qu'au module coupé n'est plus calculé. Le
+  haut-parleur et la prise s'ajoutent : le module joue si ni l'un ni l'autre
+  ne le coupe.
 - À gauche du haut-parleur, les modules qui ont une entrée et une sortie
   audio (filtre, VCA, délai… et les groupes) ont un bouton de contournement
   (bypass), deux points reliés par un trait. Le module contourné est grisé et
@@ -221,7 +230,9 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   « Instrument » branchés sur lui. Le module « Sortie MIDI » fait jouer les
   sons d'un appareil MIDI : il choisit son instrument, parmi les 128 de
   General MIDI, et lui envoie les notes d'un motif, d'un séquenceur ou d'un
-  clavier. Si un clavier joue alors chaque note en double, coupez son
+  clavier. « Octave » décale ces notes pour l'appareil seul. S'il reste
+  muet ou joue un autre son que prévu, essayez un autre « Canal ». Si un
+  clavier joue alors chaque note en double, coupez son
   « Local Control ». Application autonome seulement, pour la sortie.
 - Le module « Enregistreur » écrit en WAV stéréo ce qui lui arrive :
   « ● Enregistrer » en direct, « Rendre hors ligne » pour la durée réglée.

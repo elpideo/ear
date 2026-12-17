@@ -277,6 +277,16 @@ impl Param {
 /// paramètre : `param:cutoff`. Un câble qui y arrive module le réglage.
 pub const PARAM_PORT_PREFIX: &str = "param:";
 
+/// Identifiant de la prise qui coupe un module ou un groupe quand elle reçoit
+/// 1. Elle est la dernière de ses entrées.
+pub const MUTE_PORT: &str = "mute";
+
+/// Description de la prise [`MUTE_PORT`].
+pub(crate) const MUTE: Port = Port {
+    value: ValueKind::Binary,
+    ..port(MUTE_PORT, "Couper", Control)
+};
+
 /// Choix d'un réglage qui ne dit que non ou oui.
 const NO_YES: &[&str] = &["Non", "Oui"];
 
@@ -521,6 +531,7 @@ const MIDI_OUTPUT_PARAMS: &[Param] = &[
     Param::choice("choose", "Son choisi", &["Dans Ear", "Sur l'appareil"], 0).structural(),
     Param::choice("channel", "Canal", MIDI_CHANNELS, 0).structural(),
     Param::continuous("level", "Niveau", 0.0, 2.0, 1.0, "", Linear),
+    Param::choice("octave", "Octave", KEYBOARD_OCTAVES, 3),
 ];
 const OSCILLATOR_PARAMS: &[Param] = &[
     Param::choice("waveform", "Forme", WAVEFORMS, 1),
@@ -1243,9 +1254,14 @@ impl ModuleKind {
             .map(|(index, _)| index)
     }
 
-    /// Nombre total d'entrées : les ports, puis une prise par paramètre
-    /// modulable.
+    /// Nombre total d'entrées : les ports, une prise par paramètre modulable,
+    /// puis celle qui coupe le module.
     pub fn input_count(self) -> usize {
+        self.mute_input() + 1
+    }
+
+    /// Rang de la prise qui coupe le module.
+    pub fn mute_input(self) -> usize {
         self.inputs().len() + self.modulable_params().count()
     }
 
@@ -1269,6 +1285,9 @@ impl ModuleKind {
         if let Some(port) = self.inputs().get(input) {
             return Some(*port);
         }
+        if input == self.mute_input() {
+            return Some(MUTE);
+        }
         let param = &self.params()[self.param_of_input(input)?];
         Some(Port {
             value: param.value_kind(),
@@ -1282,6 +1301,9 @@ impl ModuleKind {
         if let Some(port) = self.inputs().get(input) {
             return Some(port.id.to_owned());
         }
+        if input == self.mute_input() {
+            return Some(MUTE_PORT.to_owned());
+        }
         let param = &self.params()[self.param_of_input(input)?];
         Some(format!("{PARAM_PORT_PREFIX}{}", param.id))
     }
@@ -1290,6 +1312,9 @@ impl ModuleKind {
     pub fn input_index(self, id: &str) -> Option<usize> {
         if let Some(index) = self.inputs().iter().position(|p| p.id == id) {
             return Some(index);
+        }
+        if id == MUTE_PORT {
+            return Some(self.mute_input());
         }
         let param = id.strip_prefix(PARAM_PORT_PREFIX)?;
         self.input_of_param(self.param_index(param)?)

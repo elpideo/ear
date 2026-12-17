@@ -2,9 +2,9 @@
 //! appliqué au patch, qui peut le refuser.
 
 use ear_patch::{
-    Cable, MACRO_COUNT, MacroTarget, ModuleCategory, ModuleKind, NodeId, PIANO_ROLL_BARS, Param,
-    Patch, PortInfo, PortRef, SEQUENCER_FIRST_STEP_PARAM, SEQUENCER_STEPS, SignalKind, ValueKind,
-    read_program,
+    Cable, MACRO_COUNT, MUTE_PORT, MacroTarget, ModuleCategory, ModuleKind, NodeId,
+    PIANO_ROLL_BARS, Param, Patch, PortInfo, PortRef, SEQUENCER_FIRST_STEP_PARAM, SEQUENCER_STEPS,
+    SignalKind, ValueKind, read_program,
 };
 use egui::{Align, Color32, Layout, Painter, Pos2, Rect, Style, Ui, Vec2, pos2, vec2};
 use egui_snarl::ui::{AnyPins, PinInfo, PinWireInfo, SnarlPin, SnarlStyle, SnarlViewer};
@@ -136,6 +136,10 @@ pub(crate) struct Jacks {
     /// Bas du cadre de chaque module, par rapport à ce coin, avant mise à
     /// l'échelle, mesuré à l'image précédente : c'est l'ordonnée des prises.
     bottoms: HashMap<NodeId, f32>,
+    /// Pied de la prise « Couper » de chaque module, sur le bord haut,
+    /// au-dessus de son haut-parleur : son abscisse et son ordonnée sont
+    /// mesurées comme celles des prises de réglage.
+    mutes: HashMap<NodeId, Vec2>,
     /// Place du haut-parleur de chaque module, notée au dernier dessin.
     #[cfg(test)]
     speakers: HashMap<NodeId, Rect>,
@@ -166,6 +170,17 @@ impl Jacks {
         Some(vec2(*x, *self.bottoms.get(&node)?))
     }
 
+    /// Pied de la prise « Couper » du module : le milieu de son côté bas.
+    fn mute_foot(&self, node: NodeId, scale: f32) -> Option<Pos2> {
+        Some(*self.anchors.get(&node)? + *self.mutes.get(&node)? * scale)
+    }
+
+    /// Place, à l'écran, d'une broche dessinée à l'image précédente.
+    #[cfg(test)]
+    pub fn pin(&self, node: NodeId, input: bool, rank: usize) -> Option<Rect> {
+        self.tips.get(&(node, input, rank)).map(Place::get)
+    }
+
     /// Place du bouton de contournement du module.
     #[cfg(test)]
     pub fn bypass(&self, node: NodeId) -> Option<Rect> {
@@ -191,6 +206,8 @@ pub(crate) struct Jack {
     value: ValueKind,
     /// La sortie a saturé il y a peu : elle est rouge.
     clipping: bool,
+    /// Prise qui coupe le module : un haut-parleur barré dans un carré.
+    mute: bool,
     /// Prise montrée sur le groupe, vue de l'intérieur : un T pointe dans
     /// cette direction, hors du module.
     tee: Option<Vec2>,
@@ -212,6 +229,7 @@ impl Jack {
             hidden: false,
             value,
             clipping: false,
+            mute: false,
             tee: None,
             direction: None,
             warning: None,
@@ -337,10 +355,36 @@ fn draw_speaker(painter: &Painter, rect: Rect, muted: bool, ink: Color32) {
     }
 }
 
+/// Côté de la prise « Couper », par rapport au diamètre des autres : il faut
+/// y reconnaître le haut-parleur.
+const MUTE_JACK_SIZE: f32 = 1.6;
+
+/// Dessine la prise « Couper » : un carré à la couleur de son signal, et
+/// dedans un haut-parleur rouge, barré.
+fn draw_mute_jack(painter: &Painter, rect: Rect, color: Color32, scale: f32) {
+    painter.rect(
+        rect,
+        2.0 * scale,
+        crate::theme::BACKGROUND,
+        egui::Stroke::new(1.5 * scale, color),
+        egui::StrokeKind::Inside,
+    );
+    draw_speaker(painter, rect.shrink(1.5 * scale), true, CLIP_COLOR);
+}
+
 impl SnarlPin for Jack {
     fn pin_rect(&self, x: f32, y0: f32, y1: f32, size: f32) -> Rect {
-        let size = if self.hidden { 0.0 } else { size };
-        let center = self.center.unwrap_or(pos2(x, (y0 + y1) * 0.5));
+        let size = match (self.hidden, self.mute) {
+            (true, _) => 0.0,
+            (false, true) => size * MUTE_JACK_SIZE,
+            (false, false) => size,
+        };
+        let mut center = self.center.unwrap_or(pos2(x, (y0 + y1) * 0.5));
+        if self.mute {
+            // Posée sur le bord haut : la barre de titre, dessinée après les
+            // broches, en cacherait la moitié.
+            center.y -= size * 0.5;
+        }
         Rect::from_center_size(center, vec2(size, size))
     }
 
@@ -374,7 +418,11 @@ impl SnarlPin for Jack {
         let mut wire = self.info.draw(scale, snarl_style, style, rect, &unseen);
         if !self.hidden {
             let fill = if self.clipping { CLIP_COLOR } else { color };
-            draw_shape(painter, rect, self.value, fill, stroke);
+            if self.mute {
+                draw_mute_jack(painter, rect, fill, scale);
+            } else {
+                draw_shape(painter, rect, self.value, fill, stroke);
+            }
         }
         wire.direction = self.direction;
         wire
@@ -505,6 +553,8 @@ pub(crate) struct Viewer<'a> {
     /// Valeur que reçoit chaque réglage piloté par un câble : (module, rang
     /// du réglage).
     pub driven_params: &'a HashMap<(NodeId, usize), f32>,
+    /// Modules et groupes que leur prise « Couper » coupe en ce moment.
+    pub shut: &'a std::collections::HashSet<NodeId>,
     /// Position de chaque macro chez l'hôte, si elle est connue : un
     /// potentiomètre piloté par une macro la suit.
     pub macro_values: Option<[f32; MACRO_COUNT]>,
@@ -676,6 +726,11 @@ impl Viewer<'_> {
             .connector_of(&PortRef::new(id, &port.id), input)
             .map(|c| c.id.clone());
         let tip = match (group, &exposed) {
+            (true, None) if port.id == MUTE_PORT => Some(
+                "Couper : à 1, le groupe est coupé, comme par son haut-parleur ; à 0, il est \
+                 rétabli."
+                    .to_owned(),
+            ),
             (true, Some(connector)) => Some(format!(
                 "{}\nMontrée aussi sur le groupe qui contient celui-ci ({connector}).",
                 port.label
@@ -685,6 +740,11 @@ impl Viewer<'_> {
                 "{} : connecteur « {connector} » du groupe.\nClic droit : le retirer.",
                 port.label
             )),
+            (false, None) if port.id == MUTE_PORT => Some(
+                "Couper : à 1, le module est coupé, comme par son haut-parleur ; à 0, il est \
+                 rétabli."
+                    .to_owned(),
+            ),
             (false, None) => (port.kind == SignalKind::Control)
                 .then(|| format!("{} : {}", port.label, port.value.label())),
         };
@@ -748,11 +808,12 @@ impl Viewer<'_> {
 
     /// Boutons à droite de la barre d'un module : le contourner, s'il a une
     /// entrée et une sortie audio, et le couper.
-    fn show_switches(&mut self, id: NodeId, ui: &mut Ui) {
+    fn show_switches(&mut self, id: NodeId, ui: &mut Ui, scale: f32) {
         let Some(node) = self.patch.node(id) else {
             return;
         };
         let (muted, bypassed) = (node.muted, node.bypassed);
+        let shut = self.shut.contains(&id);
         let bypass = bypassed || !node.bypass_routes().is_empty();
         // La place est prise à la suite des boutons, pour que la barre ne
         // soit jamais trop étroite, mais le dessin va au bord droit.
@@ -767,13 +828,21 @@ impl Viewer<'_> {
 
         let hint = if muted {
             "Module coupé, et plus calculé : clic pour le rétablir"
+        } else if shut {
+            "Module coupé par le signal de la prise au-dessus ; clic pour le couper à la main"
         } else {
             "Couper ce module : comme si rien n'était branché à ses sorties"
         };
         if bar_button(ui, ("ear-mute", id.0), place, hint) {
             self.toggle_mute(id);
         }
-        draw_speaker(ui.painter(), place, muted, ink);
+        // Rouge quand c'est la prise qui coupe.
+        let speaker = if shut && !muted { CLIP_COLOR } else { ink };
+        draw_speaker(ui.painter(), place, muted || shut, speaker);
+        if let Some(anchor) = self.jacks.anchors.get(&id) {
+            let x = (place.center().x - anchor.x) / scale;
+            self.jacks.mutes.entry(id).or_default().x = x;
+        }
         #[cfg(test)]
         self.jacks.speakers.insert(id, place);
         if !bypass {
@@ -816,15 +885,18 @@ impl Viewer<'_> {
         }
     }
 
-    /// Le module n'est pas calculé : il est coupé ou contourné.
+    /// Le module n'est pas calculé : il est coupé, à la main ou par sa prise,
+    /// ou contourné.
     fn is_off(&self, id: NodeId) -> bool {
-        self.patch.node(id).is_some_and(ear_patch::Node::is_off)
+        self.shut.contains(&id) || self.patch.node(id).is_some_and(ear_patch::Node::is_off)
     }
 
     /// Chemins du son dans un module contourné ; aucun s'il est coupé.
     fn open_routes(&self, id: NodeId) -> Vec<(usize, usize)> {
         match self.patch.node(id) {
-            Some(node) if node.bypassed && !node.muted => node.bypass_routes(),
+            Some(node) if node.bypassed && !node.muted && !self.shut.contains(&id) => {
+                node.bypass_routes()
+            }
             _ => Vec::new(),
         }
     }
@@ -1170,6 +1242,7 @@ impl Viewer<'_> {
         // réglage.
         let controls: Vec<usize> = self.patch.node(id).map_or_else(Vec::new, |node| {
             (0..node.input_count())
+                .filter(|&input| input != node.mute_input())
                 .filter(|&input| node.input_kind(input) == Some(SignalKind::Control))
                 .collect()
         });
@@ -1919,7 +1992,7 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
         _inputs: &[InPin],
         _outputs: &[OutPin],
         ui: &mut Ui,
-        _scale: f32,
+        scale: f32,
         snarl: &mut Snarl<NodeId>,
     ) {
         let id = snarl[node];
@@ -1963,7 +2036,7 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
         }
         // Les boutons d'un module coupé ou contourné restent bien visibles.
         ui.set_opacity(opacity);
-        self.show_switches(id, ui);
+        self.show_switches(id, ui, scale);
     }
 
     fn node_frame(
@@ -2019,6 +2092,27 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
         let Some(port) = node.input(input) else {
             return Jack::port(PinInfo::circle(), ValueKind::Continuous);
         };
+        if input == node.mute_input() {
+            // Au-dessus du haut-parleur, même sur un module replié ; elle
+            // reste vive quand elle coupe.
+            ui.set_opacity(opacity);
+            let level = pin_ref
+                .remotes
+                .iter()
+                .filter_map(|remote| self.level(*snarl.get_node(remote.node)?, remote.output))
+                .reduce(f32::max);
+            let up = vec2(0.0, -1.0);
+            let center = self.jacks.mute_foot(id, scale);
+            let mut jack = Jack {
+                center: center.or(self.jacks.anchors.get(&id).copied()),
+                hidden: center.is_none(),
+                direction: Some(up),
+                mute: true,
+                ..Jack::port(pin(port.kind, level), port.value)
+            };
+            self.decorate(&mut jack, id, true, input, &port, up, ui);
+            return jack;
+        }
         let group = node.kind == ModuleKind::SubPatch;
         let open = !node.collapsed;
         // Une prise de réglage, ou une entrée de contrôle d'un groupe, se
@@ -2128,6 +2222,8 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
         if let Some(anchor) = self.jacks.anchors.get(&id) {
             let bottom = (ui_rect.bottom() - anchor.y) / scale;
             self.jacks.bottoms.insert(id, bottom);
+            let top = (ui_rect.top() - anchor.y) / scale;
+            self.jacks.mutes.entry(id).or_default().y = top;
         }
     }
 
@@ -2199,7 +2295,7 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
                 let first = usize::from(has_menu);
                 self.show_params(id, kind, first..kind.params().len(), ui, scale);
             }
-            if kind.input_count() > kind.inputs().len() {
+            if kind.modulable_params().next().is_some() {
                 ui.add_space(BORDER_SPOT * scale);
             }
         });

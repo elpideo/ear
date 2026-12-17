@@ -141,6 +141,8 @@ pub(crate) struct MidiOutput {
     pub id: FlatId,
     /// Facteur appliqué à la vélocité.
     pub level: f32,
+    /// Décalage des notes envoyées, en octaves.
+    pub octave: f32,
     gate: bool,
     /// Note tenue sur l'appareil.
     active: Option<u8>,
@@ -153,6 +155,7 @@ impl MidiOutput {
         Self {
             id: 0,
             level: 1.0,
+            octave: 0.0,
             gate: false,
             active: None,
             restart: false,
@@ -200,7 +203,7 @@ impl MidiOutput {
                     send(MidiAction::Off { note });
                 }
             } else if gate {
-                let pitch = 60.0 + 12.0 * pitch;
+                let pitch = 60.0 + 12.0 * (pitch + self.octave);
                 let moved = self
                     .active
                     .is_none_or(|note| (pitch - f32::from(note)).abs() >= NEXT_NOTE);
@@ -306,6 +309,25 @@ mod tests {
     }
 
     #[test]
+    fn a_signal_on_the_mute_jack_releases_the_notes_sent() {
+        for mute_output in [true, false] {
+            let (mut patch, input, output) = through(&[]);
+            let switch = patch.add_node(ModuleKind::Curve, [0.0, 0.0]);
+            patch.set_program(switch, "0@1s 1@9s".to_owned()).unwrap();
+            let target = if mute_output { output } else { input };
+            patch
+                .connect(PortRef::new(switch, "out"), PortRef::new(target, "mute"))
+                .unwrap();
+            let mut rig = Rig::new(&patch);
+            rig.engine.set_host_transport(true, Some(120.0), Some(0.0));
+            rig.engine.midi(on(0, 60, 1.0));
+            assert_eq!(rig.run().len(), 1, "la note part");
+            let after: Vec<_> = (0..12).flat_map(|_| rig.run()).collect();
+            assert_eq!(after, [MidiAction::Off { note: 60 }]);
+        }
+    }
+
+    #[test]
     fn a_chord_played_in_goes_out_with_its_velocities() {
         let (patch, _, output) = through(&[]);
         let mut rig = Rig::new(&patch);
@@ -399,6 +421,30 @@ mod tests {
         patch.set_param(input, "voices", 1.0).unwrap();
         rig.handle.set_patch(&patch).unwrap();
         assert_eq!(rig.run().first(), Some(&MidiAction::AllOff));
+    }
+
+    #[test]
+    fn the_octave_moves_the_notes_sent_even_a_held_one() {
+        let (mut patch, _, output) = through(&[]);
+        patch.set_param(output, "octave", 1.0).unwrap();
+        let mut rig = Rig::new(&patch);
+        rig.engine.midi(on(0, 60, 1.0));
+        let [MidiAction::On { note: 36, .. }] = rig.run()[..] else {
+            panic!("deux octaves plus bas");
+        };
+        // Réglage changé pendant la note : elle repart à sa nouvelle hauteur,
+        // et l'ancienne est relâchée.
+        patch.set_param(output, "octave", 2.0).unwrap();
+        rig.handle.set_patch(&patch).unwrap();
+        let [
+            MidiAction::On { note: 48, .. },
+            MidiAction::Off { note: 36 },
+        ] = rig.run()[..]
+        else {
+            panic!("la nouvelle note, puis la fin de l'ancienne");
+        };
+        rig.engine.midi(off(0, 60));
+        assert_eq!(rig.run(), [MidiAction::Off { note: 48 }]);
     }
 
     #[test]

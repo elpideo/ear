@@ -25,9 +25,10 @@ pub use factory::factory_presets;
 pub use instrument::{INSTRUMENT_FAMILIES, INSTRUMENTS, instrument_family};
 pub use module::{
     CLOCK_WRAP, HARMONICS, KEYBOARD_OCTAVE_CENTER, KEYBOARD_OCTAVES, KEYBOARD_VOICES,
-    MATH_OPERATIONS, MAX_VOICES, ModuleCategory, ModuleKind, PARAM_PORT_PREFIX, PIANO_ROLL_BARS,
-    Param, Port, SCOPE_DECIMATIONS, SEQUENCER_CHORDS, SEQUENCER_FIRST_STEP_PARAM, SEQUENCER_RATES,
-    SEQUENCER_STEPS, Scale, SignalKind, TEMPO_RANGE, ValueKind, WAVEFORMS, WAVETABLES,
+    MATH_OPERATIONS, MAX_VOICES, MUTE_PORT, ModuleCategory, ModuleKind, PARAM_PORT_PREFIX,
+    PIANO_ROLL_BARS, Param, Port, SCOPE_DECIMATIONS, SEQUENCER_CHORDS, SEQUENCER_FIRST_STEP_PARAM,
+    SEQUENCER_RATES, SEQUENCER_STEPS, Scale, SignalKind, TEMPO_RANGE, ValueKind, WAVEFORMS,
+    WAVETABLES,
 };
 pub use node_preset::NodePreset;
 pub use pattern::{
@@ -61,7 +62,8 @@ pub use script::{ScriptError, from_script, to_script};
 /// - 13 : bruit filtré en deux bandes réglées par leur écart à la note.
 /// - 14 : modules coupés en entier, et non plus sortie par sortie ; modules
 ///   contournés.
-pub const FORMAT_VERSION: u32 = 14;
+/// - 15 : prise qui coupe un module.
+pub const FORMAT_VERSION: u32 = 15;
 
 /// Identifiant stable d'un nœud : jamais réutilisé au sein d'un patch.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]

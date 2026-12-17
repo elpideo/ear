@@ -2,12 +2,12 @@
 
 use ear_patch::{
     KEYBOARD_VOICES, MACRO_COUNT, MAX_VOICES, ModuleKind, Node, NodeId, Param, Patch, PatchError,
-    SEQUENCER_CHORDS,
+    SEQUENCER_CHORDS, SignalKind,
 };
 
 use crate::dsp::{Context, MAX_BLOCK, MAX_INPUTS, MAX_OUTPUTS, Played, Processor, Tempo, Voice};
 use crate::engine::Transport;
-use crate::flatten::{FlatId, FlatNode, flat_id_at, flatten};
+use crate::flatten::{Flat, FlatId, FlatNode, Link, flat_id_at, flatten};
 use crate::meters::{
     HEARD_SLOTS, METER_SLOTS, MeterBank, PATTERN_SLOTS, RECORD_SLOTS, SCOPE_SLOTS, driven_params,
     shifting_input,
@@ -16,8 +16,17 @@ use crate::samples::SampleCache;
 use crate::surround::CHANNELS;
 
 /// Sortie d'un nœud, vue depuis une entrée qu'elle alimente.
-#[derive(Copy, Clone)]
+#[derive(Clone)]
 struct Source {
+    /// Rang du nœud source.
+    node: usize,
+    /// Coupures que le signal traverse (rangs dans [`CompiledGraph`]).
+    mutes: Vec<usize>,
+    /// La sortie transporte du son : une coupure le fond au lieu de
+    /// l'arrêter net.
+    audio: bool,
+    /// La source est une courbe.
+    curve: bool,
     /// Tampon de la sortie pour la première voix du nœud source.
     buffer: usize,
     /// Écart entre les tampons de deux voix successives du nœud source.
@@ -29,6 +38,66 @@ struct Source {
     joins_voices: bool,
 }
 
+/// Durée du fondu d'un module que sa prise coupe ou rétablit, en secondes.
+const MUTE_SECONDS: f32 = 0.005;
+
+/// Prise « Couper » câblée d'un module ou d'un groupe : elle arrête ce qui en
+/// sort tant qu'elle reçoit 1.
+struct Mute {
+    id: FlatId,
+    sources: Vec<Source>,
+    /// Rang du nœud avant lequel l'évaluer.
+    at: usize,
+    /// Un nœud vivant en dépend.
+    used: bool,
+    /// Rien n'a encore été lu : la première valeur s'applique sans fondu.
+    fresh: bool,
+    /// La prise reçoit 1.
+    shut: bool,
+    /// Plus rien ne sort du module, et ce qui ne servait qu'à lui n'est plus
+    /// calculé.
+    closed: bool,
+    /// Part du son qui passe, au début et à la fin du bloc.
+    from: f32,
+    to: f32,
+}
+
+impl Mute {
+    /// Lit la prise pour un bloc où son signal est au plus `peak`.
+    fn update(&mut self, peak: f32, step: f32) {
+        self.shut = peak >= 0.5;
+        let target = if self.shut { 0.0 } else { 1.0 };
+        if std::mem::take(&mut self.fresh) {
+            self.to = target;
+            self.from = target;
+            return;
+        }
+        self.from = self.to;
+        // Rétabli, le module attend un bloc : ce qui l'alimente se réveille.
+        if self.shut || !self.closed {
+            self.to = target.clamp(self.from - step, self.from + step);
+        }
+    }
+
+    /// Les valeurs de contrôle passent : elles s'arrêtent net, sans fondu.
+    fn passes(&self) -> bool {
+        !self.shut && !self.closed
+    }
+}
+
+/// Indique si un signal de contrôle traverse toutes les coupures `ranks`.
+fn passes(mutes: &[Mute], ranks: &[usize]) -> bool {
+    ranks.iter().all(|&rank| mutes[rank].passes())
+}
+
+/// Part du son qui traverse les coupures `ranks`, au début et à la fin du
+/// bloc.
+fn gain(mutes: &[Mute], ranks: &[usize]) -> (f32, f32) {
+    ranks.iter().fold((1.0, 1.0), |(from, to), &rank| {
+        (from * mutes[rank].from, to * mutes[rank].to)
+    })
+}
+
 /// Réglage d'un nœud piloté par des câbles branchés sur sa prise.
 struct Modulation {
     /// Rang du paramètre dans [`ModuleKind::params`].
@@ -38,8 +107,9 @@ struct Modulation {
     /// autour d'elle.
     base: f32,
     sources: Vec<Source>,
-    /// Une courbe arrive sur la prise : le signal donne la valeur même du
-    /// réglage, dans son unité, au lieu de déplacer le potentiomètre.
+    /// Une courbe arrive sur la prise, sans être coupée : le signal donne la
+    /// valeur même du réglage, dans son unité, au lieu de déplacer le
+    /// potentiomètre.
     absolute: bool,
 }
 
@@ -94,6 +164,15 @@ struct GraphNode {
     pattern: Option<usize>,
     /// Case de mesure d'une courbe.
     curve: Option<usize>,
+    /// Coupures câblées du module et des groupes qui le contiennent.
+    mutes: Vec<usize>,
+    /// Un nœud vivant est calculé tant qu'aucune coupure câblée ne le rend
+    /// inutile.
+    awake: bool,
+    /// Il l'était avant la dernière coupure.
+    was_awake: bool,
+    /// Nœud endormi dont les tampons sont déjà muets.
+    hushed: bool,
     /// Pour un nœud qui n'est pas calculé : moment où il a cessé de l'être ;
     /// `None` s'il ne l'a jamais été.
     stopped: Option<Played>,
@@ -111,6 +190,10 @@ struct GraphNode {
     /// le tempo, sans passer par un module coupé. Sinon, il n'est pas
     /// calculé.
     alive: bool,
+    /// Ce qu'on entend ou voit sans câble en sortie : il compte par lui-même.
+    sink: bool,
+    /// Horloge : elle compte toujours, même coupée.
+    rooted: bool,
     /// Le nœud fait partie d'une chaîne jouée par les notes : ses voix
     /// s'endorment quand elles se taisent.
     chain: bool,
@@ -141,6 +224,8 @@ struct GraphNode {
 /// Elle n'entre alors que dans la première voix.
 pub struct CompiledGraph {
     nodes: Vec<GraphNode>,
+    /// Prises « Couper » câblées, dans l'ordre d'évaluation.
+    mutes: Vec<Mute>,
     /// Tampons de sortie des nœuds, dans l'ordre des nœuds.
     buffers: Vec<[f32; MAX_BLOCK]>,
     /// Rang de chaque nœud, trié par identifiant.
@@ -210,12 +295,23 @@ fn sink(kind: ModuleKind) -> bool {
     )
 }
 
-/// Rôle de chaque nœud mis à plat, dans l'ordre : vivant, dans une chaîne
-/// jouée par les notes, sortie d'une telle chaîne. `tempo` : le module qui
-/// règle le tempo du patch.
-fn roles(flat: &[FlatNode<'_>], tempo: Option<FlatId>) -> Vec<(bool, bool, bool)> {
+/// Rôle d'un nœud mis à plat : voir les champs de même nom de [`GraphNode`].
+#[derive(Copy, Clone)]
+struct Role {
+    alive: bool,
+    rooted: bool,
+    chain: bool,
+    exit: bool,
+}
+
+/// Rôle de chaque nœud mis à plat, dans l'ordre, et si un nœud vivant dépend
+/// de chaque coupure. `tempo` : le module qui règle le tempo du patch.
+fn roles(flat: &Flat<'_>, tempo: Option<FlatId>) -> (Vec<Role>, Vec<bool>) {
+    let mutes = &flat.mutes;
+    let flat = &flat.nodes;
     let count = flat.len();
-    let feeds = |i: usize| flat[i].sources.iter().flatten().map(|&(source, _)| source);
+    let feeds = |i: usize| flat[i].sources.iter().flatten().map(|link| link.node);
+    let mute_feeds = || mutes.iter().flat_map(|mute| &mute.sources);
     let kind = |i: usize| flat[i].node.kind;
     // Les sources précèdent toujours leurs nœuds.
     let mut chain = vec![false; count];
@@ -237,11 +333,34 @@ fn roles(flat: &[FlatNode<'_>], tempo: Option<FlatId>) -> Vec<(bool, bool, bool)
             clock[source] |= kind(source) == ModuleKind::Tempo;
         }
     }
+    for link in mute_feeds() {
+        clock[link.node] |= kind(link.node) == ModuleKind::Tempo;
+    }
+    // Retient une coupure, et tout ce qui la commande.
+    fn depend(rank: usize, mutes: &[crate::flatten::FlatMute], used: &mut [bool]) {
+        if std::mem::replace(&mut used[rank], true) {
+            return;
+        }
+        for &inner in mutes[rank].sources.iter().flat_map(|link| &link.mutes) {
+            depend(inner, mutes, used);
+        }
+    }
+    let mut used = vec![false; mutes.len()];
     for i in (0..count).rev() {
         alive[i] |= (sink(kind(i)) && !flat[i].off) || clock[i] || tempo == Some(flat[i].id);
         if alive[i] {
-            for &(source, _) in flat[i].sources.iter().flatten() {
+            for source in feeds(i) {
                 alive[source] = true;
+            }
+            let crossed = flat[i].sources.iter().flatten().flat_map(|l| &l.mutes);
+            for &rank in flat[i].mutes.iter().chain(crossed) {
+                depend(rank, mutes, &mut used);
+            }
+            // Ce qui commande une coupure est évalué avant le nœud.
+            for (mute, _) in mutes.iter().zip(&used).filter(|(_, used)| **used) {
+                for link in &mute.sources {
+                    alive[link.node] = true;
+                }
             }
         }
     }
@@ -251,7 +370,19 @@ fn roles(flat: &[FlatNode<'_>], tempo: Option<FlatId>) -> Vec<(bool, bool, bool)
             exit[source] |= chain[source];
         }
     }
-    (0..count).map(|i| (alive[i], chain[i], exit[i])).collect()
+    // Une voix qui commande une coupure ne s'endort pas.
+    for link in mute_feeds() {
+        exit[link.node] |= chain[link.node];
+    }
+    let roles = (0..count)
+        .map(|i| Role {
+            alive: alive[i],
+            rooted: clock[i] || tempo == Some(flat[i].id),
+            chain: chain[i],
+            exit: exit[i],
+        })
+        .collect();
+    (roles, used)
 }
 
 /// Facteur de retombée des niveaux crête, par bloc.
@@ -348,11 +479,11 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
         keyboard: keyboard_voices,
         legato,
         channels,
-    } = voice_settings(&flat);
+    } = voice_settings(&flat.nodes);
 
     // La polyphonie d'un nœud se déduit de celle de ses sources, déjà
     // connue puisqu'elles le précèdent.
-    let mut nodes: Vec<GraphNode> = Vec::with_capacity(flat.len());
+    let mut nodes: Vec<GraphNode> = Vec::with_capacity(flat.nodes.len());
     let mut outputs = Vec::new();
     let mut buffer_total = 0;
     // Même répartition que `meter_layout` : une case par sortie, dans l'ordre.
@@ -363,8 +494,21 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
     let mut heard_total = 0;
     let mut curve_total = 0;
     let mut reading_total = 0;
-    let roles = roles(&flat, patch.tempo_module().map(|id| id.0));
-    for (flat_node, &(alive, chain, exit)) in flat.iter().zip(&roles) {
+    let (roles, used) = roles(&flat, patch.tempo_module().map(|id| id.0));
+    let connect = |link: &Link, nodes: &[GraphNode]| {
+        let source = nodes.get(link.node).ok_or(PatchError::Cycle)?;
+        Ok(Source {
+            node: link.node,
+            mutes: link.mutes.clone(),
+            audio: source.kind.outputs()[link.output].kind == SignalKind::Audio,
+            curve: source.kind == ModuleKind::Curve,
+            buffer: source.first_buffer + link.output,
+            stride: source.buffer_count,
+            voices: source.processors.len(),
+            joins_voices: false,
+        })
+    };
+    for (flat_node, &role) in flat.nodes.iter().zip(&roles) {
         let node = flat_node.node;
         assert!(node.kind.inputs().len() <= MAX_INPUTS);
         assert!(node.kind.outputs().len() <= MAX_OUTPUTS);
@@ -373,26 +517,21 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
         let mut modulations = Vec::new();
         let values: Vec<f32> = node.param_values().collect();
         for (port, cables) in flat_node.sources.iter().enumerate() {
-            let absolute = cables
-                .iter()
-                .any(|&(source, _)| flat[source].node.kind == ModuleKind::Curve);
-            let mut sources = Vec::with_capacity(cables.len());
-            for &(source, output) in cables {
-                let source = nodes.get(source).ok_or(PatchError::Cycle)?;
-                sources.push(Source {
-                    buffer: source.first_buffer + output,
-                    stride: source.buffer_count,
-                    voices: source.processors.len(),
-                    joins_voices: false,
-                });
+            if port == node.mute_input() {
+                // La prise « Couper » ne va pas au traitement du module.
+                continue;
             }
+            let sources = cables
+                .iter()
+                .map(|link| connect(link, &nodes))
+                .collect::<Result<Vec<_>, _>>()?;
             match node.kind.param_of_input(port) {
                 Some(param) if !sources.is_empty() => modulations.push(Modulation {
                     param,
                     description: &node.kind.params()[param],
                     base: values.get(param).copied().unwrap_or_default(),
+                    absolute: sources.iter().any(|s| s.curve),
                     sources,
-                    absolute,
                 }),
                 Some(_) => {}
                 None => inputs[port] = sources,
@@ -501,14 +640,20 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
                 .filter(|&(port, _)| !flat_node.sources[port].is_empty()),
             pattern: scope.filter(|_| node.kind.plays_pattern()),
             curve,
+            mutes: flat_node.mutes.clone(),
+            awake: role.alive,
+            was_awake: role.alive,
+            hushed: true,
             stopped: None,
             first_buffer: buffer_total,
             first_meter: meter_total,
             outputs: node.kind.outputs().len(),
             buffer_count,
-            alive,
-            chain,
-            exit,
+            alive: role.alive,
+            sink: sink(node.kind),
+            rooted: role.rooted,
+            chain: role.chain,
+            exit: role.exit,
             gate: note_source(node.kind)
                 .then(|| node.kind.output_index("gate"))
                 .flatten(),
@@ -517,6 +662,29 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
         buffer_total += buffer_count * node_voices;
         meter_total += node.kind.outputs().len();
     }
+
+    let mutes = flat
+        .mutes
+        .iter()
+        .zip(used)
+        .map(|(mute, used)| {
+            Ok(Mute {
+                id: mute.id,
+                sources: mute
+                    .sources
+                    .iter()
+                    .map(|link| connect(link, &nodes))
+                    .collect::<Result<_, _>>()?,
+                at: mute.at,
+                used,
+                fresh: true,
+                shut: false,
+                closed: false,
+                from: 1.0,
+                to: 1.0,
+            })
+        })
+        .collect::<Result<_, PatchError>>()?;
 
     let mut lookup: Vec<_> = nodes.iter().enumerate().map(|(i, n)| (n.id, i)).collect();
     lookup.sort_unstable();
@@ -545,6 +713,7 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
         tempo,
         buffers: vec![[0.0; MAX_BLOCK]; buffer_total],
         nodes,
+        mutes,
         lookup,
         outputs,
         voices: keyboard_voices,
@@ -656,22 +825,96 @@ impl CompiledGraph {
         self.processors_mut().for_each(Processor::reset);
     }
 
+    /// Décide, d'après les coupures, quels nœuds vivants calculer : ceux dont
+    /// le signal arrive encore quelque part, ou commande une coupure.
+    fn settle(&mut self) {
+        let mutes = &self.mutes;
+        let open = |ranks: &[usize]| ranks.iter().all(|&rank| !mutes[rank].closed);
+        for node in &mut self.nodes {
+            node.awake = node.alive && (node.rooted || (node.sink && open(&node.mutes)));
+        }
+        for mute in mutes.iter().filter(|mute| mute.used) {
+            for source in mute.sources.iter().filter(|s| open(&s.mutes)) {
+                self.nodes[source.node].awake = true;
+            }
+        }
+        // Les sources précèdent toujours leurs nœuds.
+        for index in (0..self.nodes.len()).rev() {
+            let (before, rest) = self.nodes.split_at_mut(index);
+            let node = &rest[0];
+            if !node.awake {
+                continue;
+            }
+            let modulations = node.modulations.iter().flat_map(|m| &m.sources);
+            for source in node.inputs.iter().flatten().chain(modulations) {
+                if open(&source.mutes) {
+                    before[source.node].awake = true;
+                }
+            }
+        }
+    }
+
+    /// Endort les nœuds que les coupures viennent de rendre inutiles, et
+    /// réveille les autres, à leur place dans le temps.
+    fn rouse(&mut self) {
+        let mut changed = false;
+        for mute in &mut self.mutes {
+            let closed = mute.shut && mute.to <= 0.0;
+            changed |= closed != mute.closed;
+            mute.closed = closed;
+        }
+        if !changed {
+            return;
+        }
+        for node in &mut self.nodes {
+            // Retient l'état d'avant, le temps de le comparer.
+            node.was_awake = node.awake;
+        }
+        self.settle();
+        for node in &mut self.nodes {
+            match (node.was_awake, node.awake) {
+                (true, false) => {
+                    node.stopped = Some(self.played);
+                    node.hushed = false;
+                }
+                (false, true) => {
+                    if let Some(stopped) = node.stopped.take() {
+                        for processor in &mut node.processors {
+                            processor.wake(&stopped, &self.played);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// Reprend l'état des nœuds qui existaient déjà dans `old`, voix par voix.
     pub(crate) fn adopt_state(&mut self, old: &CompiledGraph) {
         self.played = old.played;
         self.gates = old.gates;
         self.lead = old.lead;
+        for mute in &mut self.mutes {
+            if let Some(before) = old.mutes.iter().find(|m| m.id == mute.id && m.used) {
+                mute.fresh = before.fresh;
+                mute.shut = before.shut;
+                mute.closed = before.closed;
+                (mute.from, mute.to) = (before.from, before.to);
+            }
+        }
+        self.settle();
         for node in &mut self.nodes {
             let Some(index) = old.index_of(node.id) else {
                 continue;
             };
             let before = &old.nodes[index];
-            if !node.alive {
-                node.stopped = match before.alive {
+            if !node.awake {
+                node.hushed = !before.awake && before.hushed;
+                node.stopped = match before.awake {
                     true => Some(old.played),
                     false => before.stopped,
                 };
-            } else if !before.alive {
+            } else if !before.awake {
                 // Il n'était plus calculé : il reprend à neuf, à sa place
                 // dans le temps.
                 if let Some(stopped) = &before.stopped {
@@ -711,20 +954,23 @@ impl CompiledGraph {
     /// Publie le niveau crête de chaque sortie, toutes voix confondues, la
     /// valeur des réglages pilotés et le segment joué des courbes.
     fn measure(&mut self, meters: &MeterBank, len: usize) {
+        for (slot, mute) in self.mutes.iter().enumerate() {
+            meters.set_shut(slot, mute.shut);
+        }
         for node in &self.nodes {
             for (slot, reading) in (node.first_reading..).zip(&node.readings) {
-                meters.set_param_value(slot, reading.value);
+                meters.set_param_value(slot, reading.value.filter(|_| node.awake));
             }
             if let Some(slot) = node.curve {
                 let processor = node.processors.get(self.lead).or(node.processors.first());
                 let segment = match processor {
-                    Some(Processor::Curve(curve)) if node.alive => curve.segment(),
+                    Some(Processor::Curve(curve)) if node.awake => curve.segment(),
                     _ => None,
                 };
                 meters.set_curve_segment(slot, segment);
             }
             // Un motif calculé publie lui-même sa position.
-            if let Some(slot) = node.pattern.filter(|_| !node.alive) {
+            if let Some(slot) = node.pattern.filter(|_| !node.awake) {
                 meters.set_pattern_position(slot, None);
             }
             // Un module sans sortie a un tampon, mais pas de mesure.
@@ -769,9 +1015,37 @@ impl CompiledGraph {
         self.work = 0;
         let seconds = len as f64 / f64::from(sample_rate);
         self.played.advance(transport, seconds);
-        for node in &mut self.nodes {
-            if !node.alive {
-                // Ses tampons sont restés muets depuis la compilation.
+        let mute_step = (len as f32 / (MUTE_SECONDS * sample_rate)).min(1.0);
+        let mut next_mute = 0;
+        for (rank, node) in self.nodes.iter_mut().enumerate() {
+            // Les coupures dont tout ce qui les commande est calculé.
+            while self.mutes.get(next_mute).is_some_and(|m| m.at <= rank) {
+                update_mute(&mut self.mutes, next_mute, &self.buffers, len, mute_step);
+                next_mute += 1;
+            }
+            let mutes = &self.mutes;
+            if !node.awake {
+                // Ses tampons sont muets depuis la compilation, ou le
+                // deviennent ici.
+                if node.alive && !std::mem::replace(&mut node.hushed, true) {
+                    let count = node.buffer_count * node.processors.len();
+                    let buffers = &mut self.buffers[node.first_buffer..][..count];
+                    if node.kind == ModuleKind::MidiOutput {
+                        // Ses notes sont à relâcher.
+                        for (voice, processor) in node.processors.iter_mut().enumerate() {
+                            let ctx = Context {
+                                sample_rate,
+                                voice: &voices[voice],
+                                transport,
+                                meters,
+                            };
+                            let inputs = [[0.0; MAX_BLOCK]; MAX_INPUTS];
+                            let connected = [false; MAX_INPUTS];
+                            processor.process(&ctx, &inputs, connected, buffers, len);
+                        }
+                    }
+                    buffers.iter_mut().for_each(|buffer| buffer.fill(0.0));
+                }
                 continue;
             }
             // L'ordre topologique garantit que les sources précèdent le nœud.
@@ -791,8 +1065,17 @@ impl CompiledGraph {
                 let mut inputs = [[0.0; MAX_BLOCK]; MAX_INPUTS];
                 let mut connected = [false; MAX_INPUTS];
                 for (port, cables) in node.inputs.iter().enumerate() {
-                    connected[port] = !cables.is_empty();
                     for source in cables {
+                        let (from, to) = match source.audio {
+                            true => gain(mutes, &source.mutes),
+                            false if passes(mutes, &source.mutes) => (1.0, 1.0),
+                            false => (0.0, 0.0),
+                        };
+                        if from <= 0.0 && to <= 0.0 {
+                            // Coupé : comme si le câble n'était pas là.
+                            continue;
+                        }
+                        connected[port] = true;
                         // Une source polyphonique donne sa voix à un nœud
                         // polyphonique, et la somme de ses voix aux autres.
                         // Une source à une voix mêlée à des voix ne va qu'à
@@ -804,8 +1087,14 @@ impl CompiledGraph {
                         };
                         for source_voice in range {
                             let buffer = &sources[source.buffer + source_voice * source.stride];
-                            for (sum, &x) in inputs[port][..len].iter_mut().zip(buffer) {
-                                *sum += x;
+                            let sums = inputs[port][..len].iter_mut().zip(buffer);
+                            if from >= 1.0 && to >= 1.0 {
+                                sums.for_each(|(sum, &x)| *sum += x);
+                                continue;
+                            }
+                            let slope = (to - from) / len as f32;
+                            for (i, (sum, &x)) in sums.enumerate() {
+                                *sum += x * (from + slope * i as f32);
                             }
                         }
                     }
@@ -815,9 +1104,14 @@ impl CompiledGraph {
                     connected[0] = true;
                 }
                 for index in 0..node.modulations.len() {
-                    let modulation = &node.modulations[index];
+                    let modulation = &mut node.modulations[index];
                     let mut sum = 0.0;
+                    modulation.absolute = false;
                     for source in &modulation.sources {
+                        if !passes(mutes, &source.mutes) {
+                            continue;
+                        }
+                        modulation.absolute |= source.curve;
                         let range = match (polyphonic, source.voices > 1) {
                             (true, true) => voice..voice + 1,
                             _ => 0..source.voices,
@@ -863,6 +1157,15 @@ impl CompiledGraph {
                 };
                 let outputs = &mut rest[first..first + node.buffer_count];
                 node.processors[voice].process(&ctx, &inputs, connected, outputs, len);
+                if node.kind.is_output() && !node.mutes.is_empty() {
+                    let (from, to) = gain(mutes, &node.mutes);
+                    let slope = (to - from) / len as f32;
+                    for buffer in outputs.iter_mut() {
+                        for (i, x) in buffer[..len].iter_mut().enumerate() {
+                            *x *= from + slope * i as f32;
+                        }
+                    }
+                }
                 if let Some(gate) = node.gate
                     && outputs[gate][..len].iter().any(|&x| x != 0.0)
                 {
@@ -879,6 +1182,10 @@ impl CompiledGraph {
                         .any(|buffer| buffer[..len].iter().any(|x| x.abs() > SILENCE));
                 }
             }
+        }
+        // Celles qui ne concernent aucun module, pour l'interface.
+        for rank in next_mute..self.mutes.len() {
+            update_mute(&mut self.mutes, rank, &self.buffers, len, mute_step);
         }
         // La voix dont le gate vient de s'ouvrir devient celle qu'on montre.
         let opened = (0..MAX_VOICES).find(|&voice| gate_open[voice] && !self.gates[voice]);
@@ -908,5 +1215,30 @@ impl CompiledGraph {
                 }
             }
         }
+        self.rouse();
     }
+}
+
+/// Lit la coupure `rank` : elle coupe dès que son signal atteint 1/2 dans le
+/// bloc, toutes voix confondues.
+fn update_mute(
+    mutes: &mut [Mute],
+    rank: usize,
+    buffers: &[[f32; MAX_BLOCK]],
+    len: usize,
+    step: f32,
+) {
+    let (before, rest) = mutes.split_at_mut(rank);
+    let mute = &mut rest[0];
+    let mut sum = [0.0; MAX_BLOCK];
+    for source in mute.sources.iter().filter(|s| passes(before, &s.mutes)) {
+        for voice in 0..source.voices {
+            let buffer = &buffers[source.buffer + voice * source.stride];
+            for (sum, &x) in sum[..len].iter_mut().zip(buffer) {
+                *sum += x;
+            }
+        }
+    }
+    let peak = sum[..len].iter().copied().fold(0.0, f32::max);
+    mute.update(peak, step);
 }

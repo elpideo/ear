@@ -1141,6 +1141,7 @@ impl Processor {
             (Processor::MidiInput(m), 3) => m.channel = (value.round() as u8).checked_sub(1),
             (Processor::MidiInput(m), 4) => m.range = value,
             (Processor::MidiOutput(m), 3) => m.level = value,
+            (Processor::MidiOutput(m), 4) => m.octave = value.round() - KEYBOARD_OCTAVE_CENTER,
             (Processor::Oscillator(o), 0) => o.waveform = Waveform::from_param(value),
             (Processor::Oscillator(o), 1) => {
                 o.tune = value;
@@ -1321,6 +1322,27 @@ impl Processor {
                 new.clock = kept(&old.clock);
             }
             _ => {}
+        }
+    }
+
+    /// Reprend, dans le même graphe, après une absence de `from` à `to` : le
+    /// module garde sa place dans le temps et oublie le reste (voir
+    /// [`Processor::resume`]).
+    pub fn wake(&mut self, from: &Played, to: &Played) {
+        if let Processor::Curve(curve) = self {
+            curve.catch_up(from, to);
+            return;
+        }
+        self.reset();
+        if from.starts != to.starts {
+            match self {
+                Processor::PianoRoll(roll) | Processor::Pattern(roll) => {
+                    roll.clock = ClockReader::default();
+                }
+                Processor::Sequencer(sequencer) => sequencer.clock = ClockReader::default(),
+                Processor::Percussion(percussion) => percussion.clock = ClockReader::default(),
+                _ => {}
+            }
         }
     }
 

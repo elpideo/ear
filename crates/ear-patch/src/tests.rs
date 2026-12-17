@@ -670,7 +670,14 @@ fn every_setting_but_structural_ones_has_a_jack() {
     for kind in ModuleKind::EVERY {
         let params = kind.params();
         let jacks: Vec<usize> = kind.modulable_params().collect();
-        assert_eq!(kind.input_count(), kind.inputs().len() + jacks.len());
+        // La dernière entrée coupe le module.
+        let mute = kind.inputs().len() + jacks.len();
+        assert_eq!(kind.input_count(), mute + 1);
+        assert_eq!(kind.mute_input(), mute);
+        assert_eq!(kind.input_index(MUTE_PORT), Some(mute));
+        assert_eq!(kind.input_id(mute).as_deref(), Some(MUTE_PORT));
+        assert_eq!(kind.input_port(mute).unwrap().value, ValueKind::Binary);
+        assert_eq!(kind.param_of_input(mute), None);
         for (index, param) in params.iter().enumerate() {
             let input = kind.input_of_param(index);
             assert_eq!(input.is_some(), !param.structural, "{kind:?}.{}", param.id);

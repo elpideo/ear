@@ -66,6 +66,7 @@ fn act(
         pattern_positions: &editor.pattern_positions,
         curve_segments: &editor.curve_segments,
         driven_params: &editor.driven_params,
+        shut: &editor.shut,
         macro_values: editor.macro_values,
         macros: &macros,
         path: &editor.path,
@@ -212,7 +213,8 @@ fn a_jack_inside_a_group_can_be_shown_on_the_group() {
         .unwrap()
         .id;
     let node = patch.node(group).unwrap();
-    assert_eq!((node.input_count(), node.output_count()), (1, 1));
+    // Son connecteur, et la prise qui le coupe.
+    assert_eq!((node.input_count(), node.output_count()), (2, 1));
     assert_eq!(node.input(0).unwrap().label, "Oscillateur · Hauteur");
 
     // Dans le groupe, la fréquence du filtre devient un connecteur.
@@ -223,7 +225,7 @@ fn a_jack_inside_a_group_can_be_shown_on_the_group() {
         [Change::Structure]
     );
     let node = patch.node(group).unwrap();
-    assert_eq!(node.input_count(), 2);
+    assert_eq!(node.input_count(), 3);
     assert_eq!(node.input(1).unwrap().kind, ear_patch::SignalKind::Control);
     // Dedans, la prise montrée porte un T ; dehors, l'entrée de contrôle
     // est une prise dans le bas du groupe. Les deux se dessinent.
@@ -661,8 +663,8 @@ fn a_collapsed_module_hides_its_settings_but_keeps_its_pins() {
     patch.set_collapsed(filter, true).unwrap();
     act(&mut editor, &mut patch, |viewer, _| {
         assert!(!viewer.has_body(&filter), "réglages masqués");
-        // Deux ports, et une prise par réglage.
-        assert_eq!(viewer.inputs(&filter), 5, "les broches restent");
+        // Deux ports, une prise par réglage et celle qui coupe le module.
+        assert_eq!(viewer.inputs(&filter), 6, "les broches restent");
     });
     // L'état replié est enregistré avec le patch, et se dessine.
     let read = Patch::from_json(&patch.to_json()).unwrap();
@@ -1170,6 +1172,64 @@ fn a_click_on_the_speaker_mutes_the_module_and_another_brings_it_back() {
         assert_eq!(toggle(&mut patch), [Change::Structure]);
         assert!(!patch.node(id).unwrap().muted, "rétabli");
     }
+}
+
+#[test]
+fn every_module_has_a_jack_that_mutes_it_above_its_speaker() {
+    let mut patch = Patch::new();
+    let lfo = patch.add_node(ModuleKind::Lfo, [0.0, 0.0]);
+    let filter = patch.add_node(ModuleKind::Filter, [400.0, 200.0]);
+    let keyboard = patch.add_node(ModuleKind::Keyboard, [0.0, 500.0]);
+    let osc = patch.add_node(ModuleKind::Oscillator, [900.0, 200.0]);
+    let group = patch.group(&[osc]).unwrap();
+    patch.set_collapsed(keyboard, true).unwrap();
+    let mut editor = editor(&patch);
+    let ctx = egui::Context::default();
+    for _ in 0..4 {
+        frame(&ctx, &mut editor, &mut patch);
+    }
+    for id in [lfo, filter, keyboard, group] {
+        let rank = patch.node(id).unwrap().mute_input();
+        let pin = editor.jacks.pin(id, true, rank).expect("prise");
+        let speaker = editor.jacks.speaker(id).unwrap();
+        assert!(pin.width() > 0.0, "visible");
+        assert!((pin.center().x - speaker.center().x).abs() < 1.0);
+        assert!(pin.center().y < speaker.top(), "{pin:?} {speaker:?}");
+    }
+
+    // Un câble tiré du LFO jusqu'à elle s'y branche.
+    let rank = patch.node(filter).unwrap().mute_input();
+    let from = editor
+        .jacks
+        .pin(lfo, false, 0)
+        .unwrap_or_else(|| panic!("la sortie du LFO a une bulle d'aide, donc une place"));
+    let to = editor.jacks.pin(filter, true, rank).unwrap();
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let (from, to) = (from.center(), to.center());
+    let middle = from + (to - from) * 0.5;
+    let mut changes = Vec::new();
+    for event in [
+        egui::Event::PointerMoved(from),
+        button(from, true),
+        egui::Event::PointerMoved(middle),
+        egui::Event::PointerMoved(to),
+        egui::Event::PointerMoved(to),
+        button(to, false),
+    ] {
+        changes.extend(frame_with(&ctx, &mut editor, &mut patch, vec![event]));
+    }
+    assert_eq!(changes, [Change::Structure]);
+    assert_eq!(patch.cables()[0].to, PortRef::new(filter, "mute"));
+
+    // Coupé par son câble, il ne change rien au patch.
+    editor.set_shut(HashSet::from([filter]));
+    assert!(frame_with(&ctx, &mut editor, &mut patch, Vec::new()).is_empty());
+    assert!(!patch.node(filter).unwrap().muted);
 }
 
 #[test]

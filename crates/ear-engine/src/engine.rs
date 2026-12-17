@@ -920,6 +920,156 @@ mod tests {
         assert_eq!(mute(&mut engine, false), Some(100.0));
     }
 
+    /// Ajoute une courbe qui coupe `target` de la première à la deuxième
+    /// seconde de lecture.
+    fn mute_by_curve(patch: &mut Patch, target: NodeId) -> NodeId {
+        let switch = patch.add_node(ModuleKind::Curve, [0.0, 0.0]);
+        patch
+            .set_program(switch, "0@1s 1@1s 0@10s".to_owned())
+            .unwrap();
+        wire(patch, &[(switch, "out", target, "mute")]);
+        switch
+    }
+
+    #[test]
+    fn a_signal_on_the_mute_jack_cuts_the_module_and_what_feeds_it() {
+        // Un groupe, un module de la chaîne, la sortie elle-même, puis un
+        // module contourné.
+        for case in 0..4 {
+            let mut patch = Patch::new();
+            let lfo = patch.add_node(ModuleKind::Lfo, [0.0, 0.0]);
+            let osc = patch.add_node(ModuleKind::Oscillator, [0.0, 0.0]);
+            let filter = patch.add_node(ModuleKind::Filter, [0.0, 0.0]);
+            let out = patch.add_node(ModuleKind::Output, [0.0, 0.0]);
+            patch.set_param(osc, "waveform", 0.0).unwrap();
+            wire(
+                &mut patch,
+                &[
+                    (lfo, "out", osc, "param:tune"),
+                    (osc, "out", filter, "in"),
+                    (filter, "out", out, "in"),
+                ],
+            );
+            let target = match case {
+                0 => patch.group(&[osc, filter]).unwrap(),
+                1 | 3 => filter,
+                _ => out,
+            };
+            patch.set_bypassed(target, case == 3).unwrap();
+            mute_by_curve(&mut patch, target);
+            let layout = crate::meter_layout(&patch).unwrap();
+            let slot = layout.mute_slot(target.0).unwrap();
+            let (handle, mut engine) = engine(48_000.0);
+            engine.install(compile(&patch).unwrap());
+            engine.set_host_transport(true, Some(120.0), Some(0.0));
+
+            assert!(run(&mut engine, 0.9) > 0.1, "cas {case}");
+            assert!(!handle.meters().is_shut(slot));
+            let full = work(&engine).0;
+            run(&mut engine, 0.2);
+            assert!(handle.meters().is_shut(slot));
+            assert_eq!(run(&mut engine, 0.8), 0.0, "cas {case}");
+            // Restent la courbe et, quand ce n'est pas elle, la sortie.
+            let left = if case == 2 { 1 } else { 2 };
+            assert_eq!(work(&engine).0, left, "cas {case}");
+            assert!(run(&mut engine, 0.3) > 0.1, "cas {case}");
+            assert!(!handle.meters().is_shut(slot));
+            assert_eq!(work(&engine).0, full, "cas {case}");
+        }
+    }
+
+    #[test]
+    fn the_mute_jack_fades_the_sound_without_a_click() {
+        let mut patch = Patch::new();
+        let osc = patch.add_node(ModuleKind::Oscillator, [0.0, 0.0]);
+        let out = patch.add_node(ModuleKind::Output, [0.0, 0.0]);
+        patch.set_param(osc, "waveform", 0.0).unwrap();
+        wire(&mut patch, &[(osc, "out", out, "in")]);
+        let jump = |patch: &Patch| {
+            let (_, mut engine) = engine(48_000.0);
+            engine.install(compile(patch).unwrap());
+            engine.set_host_transport(true, Some(120.0), Some(0.0));
+            let mut sound = vec![0.0f32; 144_000];
+            engine.process(&mut sound);
+            let steps = sound.windows(2).map(|w| (w[1] - w[0]).abs());
+            steps.fold(0.0, f32::max)
+        };
+        let plain = jump(&patch);
+        let switch = mute_by_curve(&mut patch, osc);
+        assert!(jump(&patch) < plain * 1.3, "{} {plain}", jump(&patch));
+        patch.remove_node(switch).unwrap();
+        mute_by_curve(&mut patch, out);
+        assert!(jump(&patch) < plain * 1.3, "{} {plain}", jump(&patch));
+    }
+
+    #[test]
+    fn a_curve_cut_by_its_jack_gives_the_knob_back_and_stays_in_time() {
+        let (mut patch, curve, filter) = curve_patch("100@1s 200@1s 300@10s");
+        patch.set_param(filter, "cutoff", 4_000.0).unwrap();
+        mute_by_curve(&mut patch, curve);
+        let layout = crate::meter_layout(&patch).unwrap();
+        let (handle, mut engine) = engine(48_000.0);
+        engine.install(compile(&patch).unwrap());
+        engine.set_host_transport(true, Some(120.0), Some(0.0));
+        let cutoff = || {
+            let slot = layout.param_slot(filter.0, 0).unwrap();
+            handle.meters().param_value(slot).unwrap()
+        };
+        for expected in [100.0, 4_000.0, 300.0] {
+            run(&mut engine, 0.4);
+            let shown = cutoff();
+            assert!((shown - expected).abs() < 1.0, "{shown} pour {expected}");
+            // Une modification du patch n'y change rien.
+            engine.install(compile(&patch).unwrap());
+            run(&mut engine, 0.4);
+            let shown = cutoff();
+            assert!((shown - expected).abs() < 1.0, "{shown} pour {expected}");
+            // Écarte la lecture des changements.
+            run(&mut engine, 0.2);
+        }
+    }
+
+    #[test]
+    fn a_muted_mute_signal_cuts_nothing() {
+        // Une courbe coupe l'oscillateur, une autre coupe la première : la
+        // coupure de l'oscillateur est levée d'autant.
+        let mut patch = Patch::new();
+        let osc = patch.add_node(ModuleKind::Oscillator, [0.0, 0.0]);
+        let out = patch.add_node(ModuleKind::Output, [0.0, 0.0]);
+        let always = patch.add_node(ModuleKind::Curve, [0.0, 0.0]);
+        patch.set_program(always, "1".to_owned()).unwrap();
+        wire(
+            &mut patch,
+            &[(osc, "out", out, "in"), (always, "out", osc, "mute")],
+        );
+        mute_by_curve(&mut patch, always);
+        let (_, mut engine) = engine(48_000.0);
+        engine.install(compile(&patch).unwrap());
+        engine.set_host_transport(true, Some(120.0), Some(0.0));
+        assert_eq!(run(&mut engine, 0.9), 0.0, "coupé dès le premier bloc");
+        run(&mut engine, 0.2);
+        assert!(run(&mut engine, 0.8) > 0.1, "rétabli");
+        run(&mut engine, 0.2);
+        assert_eq!(run(&mut engine, 0.5), 0.0, "coupé de nouveau");
+    }
+
+    #[test]
+    fn the_mute_jack_of_a_module_works_through_its_group() {
+        let mut patch = Patch::new();
+        let osc = patch.add_node(ModuleKind::Oscillator, [0.0, 0.0]);
+        let out = patch.add_node(ModuleKind::Output, [0.0, 0.0]);
+        wire(&mut patch, &[(osc, "out", out, "in")]);
+        mute_by_curve(&mut patch, osc);
+        patch.group(&[osc]).unwrap();
+        let (_, mut engine) = engine(48_000.0);
+        engine.install(compile(&patch).unwrap());
+        engine.set_host_transport(true, Some(120.0), Some(0.0));
+        assert!(run(&mut engine, 0.9) > 0.1);
+        run(&mut engine, 0.2);
+        assert_eq!(run(&mut engine, 0.8), 0.0);
+        assert!(run(&mut engine, 0.3) > 0.1);
+    }
+
     #[test]
     fn nothing_is_computed_in_a_muted_group_or_output() {
         let mut patch = Patch::new();

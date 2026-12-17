@@ -24,6 +24,8 @@ pub const SCOPE_POINTS: usize = 256;
 pub const PATTERN_SLOTS: usize = 16;
 /// Nombre de modules « Courbe » dont le segment joué est publié.
 pub const CURVE_SLOTS: usize = 64;
+/// Nombre de prises « Couper » câblées que l'interface peut suivre.
+pub const MUTE_SLOTS: usize = 256;
 /// Nombre de réglages pilotés par un câble dont la valeur est publiée.
 pub const PARAM_SLOTS: usize = 512;
 /// Nombre de transcripteurs dont la note entendue est publiée.
@@ -63,6 +65,8 @@ pub struct MeterBank {
     patterns: Vec<AtomicU64>,
     /// Segment joué de chaque courbe, plus un (0 : aucun).
     curves: Vec<AtomicUsize>,
+    /// Pour chaque prise « Couper » câblée : 1 quand elle coupe.
+    mutes: Vec<AtomicUsize>,
     /// Valeur que reçoit chaque réglage piloté par un câble (NaN : aucune).
     params: Vec<AtomicU32>,
     /// Note entendue par chaque transcripteur, plus un (0 : aucune).
@@ -91,6 +95,7 @@ impl Default for MeterBank {
                 .map(|_| AtomicU64::new(f64::NAN.to_bits()))
                 .collect(),
             curves: (0..CURVE_SLOTS).map(|_| AtomicUsize::new(0)).collect(),
+            mutes: (0..MUTE_SLOTS).map(|_| AtomicUsize::new(0)).collect(),
             params: (0..PARAM_SLOTS)
                 .map(|_| AtomicU32::new(f32::NAN.to_bits()))
                 .collect(),
@@ -156,6 +161,19 @@ impl MeterBank {
     pub fn curve_segment(&self, slot: usize) -> Option<usize> {
         let cell = self.curves.get(slot)?;
         cell.load(Ordering::Relaxed).checked_sub(1)
+    }
+
+    pub(crate) fn set_shut(&self, slot: usize, shut: bool) {
+        if let Some(cell) = self.mutes.get(slot) {
+            cell.store(usize::from(shut), Ordering::Relaxed);
+        }
+    }
+
+    /// La prise « Couper » `slot` reçoit 1 : son module est coupé.
+    pub fn is_shut(&self, slot: usize) -> bool {
+        self.mutes
+            .get(slot)
+            .is_some_and(|cell| cell.load(Ordering::Relaxed) != 0)
     }
 
     pub(crate) fn set_param_value(&self, slot: usize, value: Option<f32>) {
@@ -361,6 +379,8 @@ pub struct MeterLayout {
     patterns: HashMap<FlatId, usize>,
     /// Rang de chaque module « Courbe ».
     curves: HashMap<FlatId, usize>,
+    /// Rang de chaque prise « Couper » câblée, par module ou groupe.
+    mutes: HashMap<FlatId, usize>,
     /// Case de chaque réglage piloté par un câble : (module, rang du
     /// réglage).
     params: HashMap<(FlatId, usize), usize>,
@@ -387,6 +407,12 @@ impl MeterLayout {
     /// Rang de la courbe `id`.
     pub fn curve_slot(&self, id: FlatId) -> Option<usize> {
         self.curves.get(&id).copied()
+    }
+
+    /// Rang de la prise « Couper » du module ou du groupe `id`, si un câble y
+    /// arrive.
+    pub fn mute_slot(&self, id: FlatId) -> Option<usize> {
+        self.mutes.get(&id).copied()
     }
 
     /// Case du réglage `param` du module `id`, si un câble le pilote.
@@ -444,7 +470,11 @@ pub fn meter_layout(patch: &Patch) -> Result<MeterLayout, PatchError> {
     let mut next_heard = 0;
     let mut next_curve = 0;
     let mut next_param = 0;
-    for node in flatten(patch)? {
+    let flat = flatten(patch)?;
+    for (slot, mute) in flat.mutes.iter().enumerate().take(MUTE_SLOTS) {
+        layout.mutes.insert(mute.id, slot);
+    }
+    for node in flat.nodes {
         for param in driven_params(&node) {
             if next_param < PARAM_SLOTS {
                 layout.params.insert((node.id, param), next_param);

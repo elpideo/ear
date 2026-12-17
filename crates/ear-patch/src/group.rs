@@ -271,7 +271,8 @@ mod tests {
             from: port(keyboard, "pitch"),
             to: port(group, "in1"),
         }));
-        assert_eq!(patch.node(group).unwrap().input_count(), 1);
+        // Le connecteur, et la prise qui coupe le groupe.
+        assert_eq!(patch.node(group).unwrap().input_count(), 2);
         assert_eq!(patch.node(group).unwrap().output_count(), 1);
         assert!(patch.cables().contains(&Cable {
             from: port(group, "out1"),
@@ -382,7 +383,7 @@ mod tests {
             .unwrap();
         let group = patch.group(&[mixer, math]).unwrap();
         let node = patch.node(group).unwrap();
-        assert_eq!(node.input_count(), 6);
+        assert_eq!(node.input_count(), 7);
         // Le type et le nom de chaque port viennent de la prise montrée.
         let jack = node.input(5).unwrap();
         assert_eq!(jack.kind, SignalKind::Control);
@@ -419,7 +420,7 @@ mod tests {
             .unwrap();
         assert!(patch.prune_connectors());
         assert_eq!(patch.cables().len(), before - 2);
-        assert_eq!(patch.node(group).unwrap().input_count(), 0);
+        assert_eq!(patch.node(group).unwrap().input_count(), 1);
         assert_eq!(patch.validate(), Ok(()));
     }
 

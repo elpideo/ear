@@ -82,7 +82,7 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
              sort de l'appareil, pas d'Ear : il n'est ni traité ni enregistré.",
             "« Hauteur », « Gate » et « Vélocité » depuis un motif, un séquenceur, un piano \
              roll ou une entrée MIDI. Pour plusieurs instruments à la fois, un module et un \
-             canal pour chacun ; le canal 10 est celui de la batterie. Si le clavier joue en \
+             canal pour chacun ; le canal 10 est souvent celui de la batterie. Si le clavier joue en \
              double ce que vous y jouez, coupez son « Local Control ». Le module n'envoie rien \
              dans le plugin.",
         ),
@@ -827,9 +827,13 @@ pub(crate) fn param_help(kind: ModuleKind, param: &str) -> Option<&'static str> 
              Ear n'y touche pas."
         }
         (ModuleKind::MidiOutput, "channel") => {
-            "Canal MIDI où jouer, d'ordinaire un par instrument ; le 10 est celui de la batterie."
+            "Canal MIDI où jouer, d'ordinaire un par instrument ; le 10 est souvent celui de la \
+             batterie. À changer si l'appareil reste muet ou joue un autre son que prévu."
         }
         (ModuleKind::MidiOutput, "level") => "Multiplie la force des notes.",
+        (ModuleKind::MidiOutput, "octave") => {
+            "Décale les notes envoyées d'une à trois octaves, sans toucher aux autres modules."
+        }
         (ModuleKind::Keyboard | ModuleKind::MidiInput, "legato") => {
             "En monophonie : une note jouée sans relâcher la précédente ne relance pas les \
              enveloppes."
@@ -1099,6 +1103,10 @@ pub fn describe_modules(only: Option<&str>) -> String {
                 out.push_str(&format!("- {} ({}) : {text}\n", port.id, port.label));
             }
         }
+        out.push_str(
+            "Entrée commune à tous les modules :\n- mute (Couper) : coupe le module tant \
+             qu'elle reçoit 1, le rétablit à 0.\n",
+        );
         if !kind.params().is_empty() {
             out.push_str("Réglages :\n");
             for param in kind.params() {
@@ -1218,6 +1226,10 @@ pub(crate) fn show_general_help(ui: &mut Ui) {
          rétablir. Coupé, il est grisé, et tout se passe comme si rien n'était branché à ses \
          sorties. Un module coupé, ou dont aucune sortie n'est branchée, n'est plus calculé, \
          ni tout ce qui ne servait qu'à lui.",
+        "Sur le bord haut de chaque module, un haut-parleur rouge barré dans un carré : la \
+         prise qui le coupe. Elle coupe le module tant qu'elle reçoit 1 (en fait dès 0,5), et \
+         le rétablit à 0 : une « Courbe » « 1@8m 0@1m », sans « Boucle », le fait entrer à la neuvième mesure, \
+         un LFO carré le hache.",
         "Clic sur les deux points reliés, à gauche du haut-parleur : contourner un module qui \
          traite le son (bypass), ou le remettre dans le circuit. Contourné, il est grisé et \
          n'est plus calculé : une ligne orange montre que sa sortie donne le son qu'il \
