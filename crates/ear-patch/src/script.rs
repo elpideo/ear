@@ -903,7 +903,11 @@ mod tests {
 
         for (name, patch) in patches {
             let script = to_script(&patch);
-            let read = from_script(&script).unwrap_or_else(|e| panic!("{name} : {e}\n{script}"));
+            let mut read =
+                from_script(&script).unwrap_or_else(|e| panic!("{name} : {e}\n{script}"));
+            // La forme du morceau n'est pas dans le script : elle reste
+            // celle du patch où il s'applique.
+            read.set_form(patch.form_text().to_owned()).unwrap();
             assert_eq!(read, patch, "{name}\n{script}");
             assert_eq!(to_script(&read), script, "{name}");
         }

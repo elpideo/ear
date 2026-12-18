@@ -385,7 +385,9 @@ fn a_patch_written_as_a_script_sounds_the_same() {
     let events = [NoteEvent::on(0.0, 60), NoteEvent::off(0.5, 60)];
     for (name, patch) in ear_patch::factory_presets() {
         let script = ear_patch::to_script(&patch);
-        let read = ear_patch::from_script(&script).unwrap();
+        let mut read = ear_patch::from_script(&script).unwrap();
+        // La forme du morceau n'est pas dans le script.
+        read.set_form(patch.form_text().to_owned()).unwrap();
         let expected = render_with(&patch, SR, 1.0, &events, playing).unwrap();
         let actual = render_with(&read, SR, 1.0, &events, playing).unwrap();
         assert!(expected == actual, "{name}");

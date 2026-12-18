@@ -191,6 +191,11 @@ struct EarApp {
     resync: bool,
     /// Boucle de lecture déjà donnée au moteur (`None` : rien d'envoyé).
     sent_loop: Option<Option<(f64, f64)>>,
+    /// Frise affichée ou non, quand l'utilisateur l'a choisi.
+    timeline: Option<bool>,
+    /// Position d'où part la lecture, en temps : un moteur rouvert la
+    /// reçoit de nouveau.
+    start: f64,
     /// Pilotage par le serveur MCP ; `None` si une autre instance l'a.
     remote: Option<remote::Remote>,
     /// Le patch tel qu'enregistré dans la session, et quand il a changé.
@@ -241,6 +246,8 @@ impl EarApp {
             sent_tempo: None,
             resync: false,
             sent_loop: None,
+            timeline: None,
+            start: 0.0,
             remote: {
                 let _ = std::fs::create_dir_all(data_dir());
                 remote::listen(&socket_path())
@@ -291,6 +298,8 @@ impl EarApp {
                     .set_engine(handle.shared_meters(), output.sample_rate);
                 let mut shared = self.handle.lock();
                 *shared = handle;
+                // Moteur neuf : la position de départ aussi est à lui redonner.
+                let _ = shared.seek(self.start);
                 let _ = shared.set_playback(self.playing, f64::from(self.patch.tempo()));
                 // Moteur neuf : la boucle et le tempo sont à lui redonner.
                 self.sent_tempo = None;
@@ -442,6 +451,8 @@ impl EarApp {
                     "playing": self.playing,
                     "tempo": self.patch.tempo(),
                     "playhead_beats": self.handle.lock().meters().beats(),
+                    "form": self.patch.form_text(),
+                    "song_bars": self.patch.form().bars(),
                     "loop": {
                         "enabled": playback_loop.enabled,
                         "start_bar": playback_loop.start,
@@ -521,6 +532,16 @@ impl EarApp {
                         changes.push(ear_ui::Change::Structure);
                     }
                 }
+                if let Some(form) = args["form"].as_str() {
+                    self.patch
+                        .set_form(form.to_owned())
+                        .map_err(|e| format!("forme refusée, {e}"))?;
+                    changes.push(ear_ui::Change::Structure);
+                }
+                if let Some(bar) = args["bar"].as_u64() {
+                    let beats = bar.saturating_sub(1) as f64 * f64::from(ear_patch::BEATS_PER_BAR);
+                    changes.push(ear_ui::Change::Seek(beats));
+                }
                 if let Some(playing) = args["playing"].as_bool() {
                     self.playing = playing;
                 }
@@ -569,6 +590,7 @@ impl EarApp {
             }
             other => return Err(format!("outil inconnu : {other}")),
         };
+        self.note_start(&changes);
         forward_changes(
             &mut self.handle.lock(),
             &self.patch,
@@ -576,6 +598,23 @@ impl EarApp {
             &mut self.resync,
         );
         Ok(text)
+    }
+
+    /// Retient la position de départ que la frise vient de donner.
+    fn note_start(&mut self, changes: &[ear_ui::Change]) {
+        for change in changes {
+            if let ear_ui::Change::Seek(beats) = *change {
+                self.start = beats;
+                self.editor.set_playback_start(beats);
+            }
+        }
+    }
+
+    /// La frise est affichée : au choix de l'utilisateur, ou d'elle-même dès
+    /// que le morceau a une forme.
+    fn timeline_shown(&self) -> bool {
+        self.timeline
+            .unwrap_or_else(|| !self.patch.form_text().is_empty())
     }
 
     /// Boucle de lecture : l'activer, et ses mesures de départ et de fin.
@@ -691,6 +730,13 @@ impl EarApp {
                     .on_hover_text("Tempo joué par le programme du module « Tempo ».");
             }
             ui.separator();
+            let mut timeline = self.timeline_shown();
+            let toggle = ui.toggle_value(&mut timeline, "▤ Frise").on_hover_text(
+                "La frise du morceau, en bas : sa forme section par section, et une ligne par                  motif. On y place la lecture et on y boucle une section.",
+            );
+            if toggle.changed() {
+                self.timeline = Some(timeline);
+            }
             self.loop_controls(ui);
             // La boucle, réglée ici ou venue d'un projet ouvert, suit le
             // patch.
@@ -778,6 +824,14 @@ impl eframe::App for EarApp {
         );
         read_meters(&self.handle.lock(), &self.patch, &mut self.editor);
         self.editor.set_recorders(self.recorders.status());
+        if self.timeline_shown() {
+            let timeline = egui::TopBottomPanel::bottom("ear-timeline")
+                .resizable(true)
+                .default_height(170.0)
+                .min_height(80.0)
+                .show(ctx, |ui| self.editor.timeline(ui, &mut self.patch));
+            changes.extend(timeline.inner);
+        }
         changes.extend(
             egui::CentralPanel::default()
                 .show(ctx, |ui| self.editor.show(ui, &mut self.patch))
@@ -792,6 +846,7 @@ impl eframe::App for EarApp {
         if changes.contains(&ear_ui::Change::AllNotesOff) {
             self.midi_out.silence();
         }
+        self.note_start(&changes);
         for request in self.editor.take_recorder_requests() {
             self.recorders
                 .handle(request, &self.patch, f64::from(self.patch.tempo()));

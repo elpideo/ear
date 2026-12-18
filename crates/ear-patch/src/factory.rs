@@ -60,8 +60,9 @@ impl Builder {
 }
 
 use ModuleKind::{
-    Chorus, Compressor, Delay, Envelope, Filter, Keyboard, Lfo, Mixer, Noise, Oscillator, Output,
-    Phaser, PianoRoll, Reverb, Sequencer, SurroundOutput, SurroundPan, Vca, Wavetable,
+    Chorus, Compressor, Delay, Envelope, Filter, Instrument, Keyboard, Lfo, Mixer, Noise,
+    Oscillator, Output, Pattern, Percussion, Phaser, PianoRoll, Reverb, Sequencer, SurroundOutput,
+    SurroundPan, Tempo, Vca, Wavetable,
 };
 
 const SAW: f32 = 1.0;
@@ -443,6 +444,108 @@ fn merry_go_round() -> Patch {
     b.finish()
 }
 
+/// Forme du morceau d'exemple : sept passages, vingt-deux mesures.
+const SONG_FORM: &str = "intro@2 A@4 B@4 A pont@2 B fin@2";
+
+const SONG_BASS: &str = "\
+// Une ligne « nom: » par section de la forme
+intro: c2@3 g1
+A: <c2 a1 f1 g1> ~ <c2 a1 f1 g1> <g1 e1 c2 d2>
+B: <f1 g1 e1 a1>!4
+pont: <d2 g1>@3 <a1 b1>
+fin: <[c2 g1 c2 g1] c2>";
+
+const SONG_CHORDS: &str = "\
+intro: ~ [c4,e4,g4] ~ [c4,e4,g4]
+A: ~ <[c4,e4,g4] [a3,c4,e4] [a3,c4,f4] [g3,b3,d4]>!2 ~
+// Le même texte pour deux sections
+B, pont:
+  <[f3,a3,c4] [g3,b3,d4] [e3,g3,b3] [a3,c4,e4]>
+fin: <[c4,e4,g4]*2 [c4,e4,g4,c5]>";
+
+const SONG_MELODY: &str = "\
+// Pas de texte pour l'intro : elle s'y tait
+A: <[e5 g5 ~ e5] [c5 e5 ~ a4] [a4 c5 f5 e5] [d5@3 b4]>
+B: <[a5 g5 f5 a5] [g5@2 d5 g5] [g5 e5 b4 e5] a4>
+pont: <[f5 e5 d5 a4] [g5@3 b4]>
+fin: <[c5 e5 g5 c6] c6>";
+
+const SONG_DRUMS: &str = "\
+// Avant la première section : le rythme des
+// sections qui n'ont pas le leur (A et B)
+bd sd bd sd, hh*8
+intro: hh*4
+pont: bd*4, cp(3,8)
+fin: <[bd sd bd sd, hh*8] [bd,cr]>";
+
+/// Un morceau entier, pour la frise : une forme, trois instruments et des
+/// percussions écrits par sections, un tempo, un mixage.
+fn song() -> Patch {
+    let mut b = Builder::new();
+    // Une piste par ligne, comme dans la frise ; le mixage à droite.
+    const ROW: f32 = 320.0;
+    let place = |b: &mut Builder, id: NodeId, x: f32, y: f32| {
+        b.patch.set_position(id, [x, y]).expect("module de preset");
+    };
+    let tempo = b.add(Tempo, &[("bpm", 100.0)]);
+    place(&mut b, tempo, 920.0, 0.0);
+    let mixer = b.add(
+        Mixer,
+        &[
+            ("level1", 0.8),
+            ("level2", 0.5),
+            ("level3", 0.6),
+            ("level4", 0.7),
+        ],
+    );
+    // Instruments de la banque General MIDI : basse au doigt, piano, flûte.
+    let tracks = [
+        ("Basse", SONG_BASS, Some(33.0)),
+        ("Accords", SONG_CHORDS, Some(0.0)),
+        ("Mélodie", SONG_MELODY, Some(73.0)),
+        ("Batterie", SONG_DRUMS, None),
+    ];
+    for (index, (name, text, program)) in tracks.into_iter().enumerate() {
+        let input = format!("in{}", index + 1);
+        let label = Some(name.to_owned());
+        let source = match program {
+            Some(program) => {
+                let notes = b.add(Pattern, &[]);
+                let instrument = b.add(Instrument, &[("program", program)]);
+                for port in ["pitch", "gate", "velocity"] {
+                    b.wire((notes, port), (instrument, port));
+                }
+                b.wire((instrument, "out"), (mixer, &input));
+                place(&mut b, instrument, 480.0, index as f32 * ROW);
+                notes
+            }
+            None => {
+                let drums = b.add(Percussion, &[]);
+                b.wire((drums, "out"), (mixer, &input));
+                drums
+            }
+        };
+        place(&mut b, source, 0.0, index as f32 * ROW);
+        b.patch
+            .set_program(source, text.to_owned())
+            .expect("programme de preset valide");
+        b.patch
+            .set_label(source, label)
+            .expect("nom de preset valide");
+    }
+    let reverb = b.add(Reverb, &[("size", 0.5), ("mix", 0.2)]);
+    let out = b.add(Output, &[("volume", 0.5)]);
+    b.chain(&[mixer, reverb]);
+    b.stereo(reverb, out);
+    place(&mut b, mixer, 920.0, ROW);
+    place(&mut b, reverb, 1380.0, ROW);
+    place(&mut b, out, 1780.0, ROW);
+    b.patch
+        .set_form(SONG_FORM.to_owned())
+        .expect("forme de preset valide");
+    b.patch
+}
+
 /// Les presets fournis, avec leur nom.
 pub fn factory_presets() -> Vec<(&'static str, Patch)> {
     vec![
@@ -457,5 +560,6 @@ pub fn factory_presets() -> Vec<(&'static str, Patch)> {
         ("Table mouvante", moving_table()),
         ("Accords", chords()),
         ("Manège 5.1", merry_go_round()),
+        ("Morceau", song()),
     ]
 }

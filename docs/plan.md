@@ -251,6 +251,22 @@ autonome »).
 - [x] Clic droit sur une prise : son menu (« Débrancher », « Connecteur
   groupe »)
 
+### Composition
+
+- [x] Forme du morceau : ses sections dans l'ordre, écrites en texte
+  (`intro@4 A@8 A B@8 A!2`) et gardées avec le projet
+- [x] Motifs et percussions écrits par sections (`A: c3 e3`), déroulés sur
+  la forme : la changer réarrange le morceau
+- [x] Frise : sections, une ligne par source de notes, position de lecture
+- [x] Lecture placée d'un clic dans la frise, section bouclée d'un clic
+- [x] Pistes coupées ou seules (« M », « S ») depuis la frise
+- [ ] Tonalité et grille d'accords partagées : notes en degrés, accords
+  nommés, transposition du morceau
+- [ ] Mesures autres que 4/4
+- [ ] Export MIDI et rendu audio du morceau hors temps réel
+- [ ] Courbes et tempo qui suivent la position de lecture, et non le temps
+  écoulé
+
 ### Charge du moteur
 
 - [x] Les modules qui ne mènent à aucune sortie, aucun enregistreur, aucun

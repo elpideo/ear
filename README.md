@@ -236,6 +236,35 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   de « • » tant qu'il reste des modifications à enregistrer.
 - Les câbles s'éclairent selon le niveau du signal qu'ils portent, et le
   module « Oscilloscope » en montre la forme.
+- Un morceau a une **forme** : ses sections, dans l'ordre où elles se
+  jouent, avec leur longueur en mesures. Elle s'écrit dans la frise
+  (« ▤ Frise », dans la barre de lecture) : `intro@4 A@8 A B@8 A!2 fin@2`.
+  Une longueur donnée une fois vaut pour les autres passages de la section
+  (4 mesures par défaut), et `!2` la joue deux fois de suite. Chaque module
+  « Motif » ou « Percussions » dit alors ce qu'il joue dans chaque section :
+
+  ```text
+  c2 ~ c2 ~            // avant la première section : pour les autres
+  A: c3 e3 g3 e3
+  B, pont:             // un même texte pour deux sections
+    <[f3 a3] [g3 b3]>
+  fin: ~               // rien dans cette section
+  ```
+
+  À chaque passage d'une section, son texte repart du début et tourne
+  jusqu'à la fin du passage. Réarranger le morceau, c'est réécrire la
+  forme : aucun motif n'est à toucher. Un module sans ligne `nom:` ne suit
+  pas la forme et tourne en boucle d'un bout à l'autre, et arrivé à la fin,
+  le morceau reprend au début. Un morceau tient au plus 1 024 mesures.
+- La **frise** montre le morceau dans le temps : en haut ses sections, puis
+  une ligne par « Motif », « Percussions » ou « Piano roll » (ceux des
+  groupes compris), avec ses notes là où elles jouent. Un clic dans la
+  frise place la lecture, qui repartira de là ; un clic sur une section la
+  joue en boucle, un second clic la libère. « M » coupe une piste, « S » la
+  laisse seule. La frise s'affiche d'elle-même dès que le morceau a une
+  forme. Le preset fourni « Morceau » en donne un exemple entier : une
+  forme de sept passages, une basse, des accords, une mélodie et une
+  batterie écrits par sections, un tempo et un mixage.
 - Application autonome : le module « Sortie » choisit la sortie audio, le
   module « Clavier » le clavier MIDI écouté (tous, par défaut). Le bouton
   « ▶ Lecture » (ou Espace) lance séquenceurs et piano rolls au tempo réglé ;

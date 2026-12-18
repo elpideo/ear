@@ -55,6 +55,7 @@ fn act(
     let macros = Vec::new();
     let heard = HashMap::new();
     let clipping = HashSet::new();
+    let form = ear_patch::Form::default();
     let mut viewer = Viewer {
         patch,
         changes: &mut changes,
@@ -63,6 +64,8 @@ fn act(
         pressed: &mut editor.pressed,
         held_notes: editor.held_notes,
         sounding_notes: editor.sounding_notes,
+        form: ("", &form),
+        patterns: &mut editor.patterns,
         program_reading: None,
         pattern_positions: &editor.pattern_positions,
         curve_segments: &editor.curve_segments,
@@ -1443,7 +1446,7 @@ fn a_program_is_laid_out_with_its_comment_lit_segment_and_error() {
         egui::CentralPanel::default().show(ctx, |ui| {
             let text = "60@1s // ok\n500";
             let lit = [std::ops::Range { start: 0, end: 5 }];
-            let job = crate::viewer::program_job(ui, text, &lit, Some(12..15), 1.0);
+            let job = crate::viewer::program_job(ui, text, &lit, &[], Some(12..15), 1.0);
             let pieces: Vec<&str> = job
                 .sections
                 .iter()
@@ -2293,4 +2296,80 @@ fn a_long_pattern_follows_the_note_being_played() {
     let (far, _) = top(&mut editor, &mut patch, Vec::new());
     editor.set_pattern_positions(std::collections::HashMap::new());
     assert_eq!(top(&mut editor, &mut patch, Vec::new()).0, far);
+}
+
+#[test]
+fn a_pattern_lights_its_sections_and_warns_of_those_the_form_ignores() {
+    let mut patch = Patch::new();
+    let pattern = patch.add_node(ModuleKind::Pattern, [0.0, 0.0]);
+    let text = "A: c3 e3\nZ: g3";
+    patch.set_program(pattern, text.to_owned()).unwrap();
+    let mut editor = editor(&patch);
+    let ctx = egui::Context::default();
+    let none = Modifiers::NONE;
+    let texts = |editor: &mut PatchEditor, patch: &mut Patch| -> Vec<String> {
+        frame_seen(&ctx, editor, patch, none, Vec::new());
+        let seen = frame_seen(&ctx, editor, patch, none, Vec::new());
+        seen.texts.into_iter().map(|(text, ..)| text).collect()
+    };
+    // Des sections, mais pas encore de forme.
+    let seen = texts(&mut editor, &mut patch);
+    assert!(
+        seen.iter()
+            .any(|t| t == "Sections : écrivez la forme dans la frise"),
+        "{seen:?}"
+    );
+    // Une forme qui ne joue pas Z.
+    patch.set_form("A@2 B".to_owned()).unwrap();
+    let seen = texts(&mut editor, &mut patch);
+    assert!(
+        seen.iter().any(|t| t == "« Z » n'est pas dans la forme"),
+        "{seen:?}"
+    );
+    patch.set_form("A@2 Z".to_owned()).unwrap();
+    let seen = texts(&mut editor, &mut patch);
+    assert!(!seen.iter().any(|t| t.contains("forme")), "{seen:?}");
+
+    // La note jouée s'allume dans sa section : à la troisième mesure, Z.
+    let lit = |editor: &mut PatchEditor, beats: f64| {
+        editor.set_pattern_positions(HashMap::from([(pattern, beats)]));
+        let form = patch.form();
+        let unfolded = editor
+            .patterns
+            .get(patch.node(pattern).unwrap(), patch.form_text(), &form);
+        unfolded.pattern.playing(beats)
+    };
+    let span = |word: &str| {
+        let at = text.find(word).unwrap();
+        at..at + word.len()
+    };
+    assert_eq!(lit(&mut editor, 2.5), [span("e3")]);
+    assert_eq!(lit(&mut editor, 9.0), [span("g3")]);
+    // Un script appliqué garde la forme du morceau.
+    let script = ear_patch::to_script(&patch);
+    editor.apply_script(&script, &mut patch).unwrap();
+    assert_eq!(patch.form_text(), "A@2 Z");
+}
+
+#[test]
+fn the_modules_of_the_song_preset_do_not_cover_each_other() {
+    let presets = ear_patch::factory_presets();
+    for (name, mut patch) in presets.into_iter().filter(|(name, _)| *name == "Morceau") {
+        let mut editor = editor(&patch);
+        let ctx = egui::Context::default();
+        let mut seen = frame_seen(&ctx, &mut editor, &mut patch, Modifiers::NONE, Vec::new());
+        for _ in 0..4 {
+            seen = frame_seen(&ctx, &mut editor, &mut patch, Modifiers::NONE, Vec::new());
+        }
+        let frames: Vec<(&NodeId, &egui::Rect)> = seen.frames.iter().collect();
+        assert_eq!(frames.len(), patch.nodes().len(), "{name}");
+        for (index, (a, rect)) in frames.iter().enumerate() {
+            for (b, other) in &frames[..index] {
+                assert!(
+                    !rect.intersects(**other),
+                    "{name} : {a:?} {rect:?} couvre {b:?} {other:?}"
+                );
+            }
+        }
+    }
 }

@@ -511,6 +511,8 @@ impl Sequencer {
 pub(crate) struct PianoRoll {
     /// Notes de cette voix, triées par début.
     notes: Vec<ClipNote>,
+    /// Longueur de la plus longue de ces notes, en noires.
+    longest: f64,
     /// Longueur de la boucle, en noires.
     length: f64,
     /// Note en cours à l'échantillon précédent.
@@ -535,13 +537,17 @@ impl PianoRoll {
     /// Piano roll de la voix `voice`, parmi `voices` ; `notes` est trié par
     /// début.
     pub fn new(notes: &[ClipNote], voice: usize, voices: usize) -> Self {
+        let notes: Vec<ClipNote> = Self::share(notes, voices.max(1))
+            .into_iter()
+            .zip(notes)
+            .filter(|&(owner, _)| owner == voice)
+            .map(|(_, &note)| note)
+            .collect();
         Self {
-            notes: Self::share(notes, voices.max(1))
-                .into_iter()
-                .zip(notes)
-                .filter(|&(owner, _)| owner == voice)
-                .map(|(_, &note)| note)
-                .collect(),
+            longest: notes
+                .iter()
+                .fold(0.0, |longest, note| longest.max(f64::from(note.length))),
+            notes,
             length: 4.0,
             playing: None,
             pitch: 0.0,
@@ -571,6 +577,28 @@ impl PianoRoll {
             .collect()
     }
 
+    /// Rang de la note jouée à `position` : la dernière commencée parmi
+    /// celles qui durent encore. Les notes sont triées par début : la
+    /// recherche part de la dernière commencée et remonte, sans aller plus
+    /// loin que la plus longue note ne peut porter. Un morceau entier se lit
+    /// ainsi sans parcourir toutes ses notes à chaque échantillon.
+    fn note_at(&self, position: f64) -> Option<usize> {
+        let begun = self
+            .notes
+            .partition_point(|note| f64::from(note.start) <= position);
+        for index in (0..begun).rev() {
+            let note = &self.notes[index];
+            let start = f64::from(note.start);
+            if position < start + f64::from(note.length) * self.gate {
+                return Some(index);
+            }
+            if start + self.longest <= position {
+                break;
+            }
+        }
+        None
+    }
+
     /// `extras` : les sorties que seul le Motif possède, vélocité puis X, Y
     /// et Z ; vide pour le piano roll.
     fn process(
@@ -591,10 +619,7 @@ impl PianoRoll {
             };
             position = beats.rem_euclid(self.length);
             let current = if transport.playing {
-                self.notes.iter().rposition(|note| {
-                    let start = f64::from(note.start);
-                    start <= position && position < start + f64::from(note.length) * self.gate
-                })
+                self.note_at(position)
             } else {
                 None
             };
@@ -1111,6 +1136,7 @@ impl Processor {
         if let Processor::Pattern(roll) = self {
             let fresh = PianoRoll::new(notes, voice, voices);
             roll.notes = fresh.notes;
+            roll.longest = fresh.longest;
             roll.length = length.max(f64::EPSILON);
         }
         if let Processor::Percussion(percussion) = self {

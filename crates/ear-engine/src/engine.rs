@@ -60,6 +60,7 @@ enum Message {
         tempo: f64,
     },
     Loop(Option<(f64, f64)>),
+    Seek(f64),
 }
 
 /// Erreur renvoyée par [`EngineHandle`].
@@ -102,6 +103,7 @@ pub fn engine(sample_rate: f32) -> (EngineHandle, Engine) {
         clock: 0,
         transport: Transport::default(),
         playback_loop: None,
+        start: 0.0,
         macros: [None; MACRO_COUNT],
         meters,
         held: [(0, None); MAX_HELD_NOTES],
@@ -216,6 +218,16 @@ impl EngineHandle {
             .map_err(|_| EngineError::QueueFull)
     }
 
+    /// Place la lecture de l'application autonome à `beats` temps du début :
+    /// tout de suite si elle est lancée, et c'est de là qu'elle repartira
+    /// ensuite, plutôt que du début. Une boucle garde la priorité : la
+    /// lecture part de son départ quand la position est en dehors.
+    pub fn seek(&mut self, beats: f64) -> Result<(), EngineError> {
+        self.messages
+            .push(Message::Seek(beats))
+            .map_err(|_| EngineError::QueueFull)
+    }
+
     /// Indique si la file de messages est pleine : le moteur ne les consomme
     /// plus, et le prochain envoi échouerait.
     pub fn is_full(&self) -> bool {
@@ -243,6 +255,8 @@ pub struct Engine {
     transport: Transport,
     /// Boucle de lecture (départ, fin), en temps ; jamais vide.
     playback_loop: Option<(f64, f64)>,
+    /// Position d'où part la lecture, en temps.
+    start: f64,
     /// Dernière position reçue pour chaque macro, de 0 à 1.
     macros: [Option<f32>; MACRO_COUNT],
     /// Mesures destinées à l'interface.
@@ -562,7 +576,11 @@ impl Engine {
                 Ok(Message::AllNotesOff) => self.all_notes_off(),
                 Ok(Message::Playback { playing, tempo }) => {
                     if playing && !self.transport.playing {
-                        self.transport.beats = self.playback_loop.map_or(0.0, |(start, _)| start);
+                        self.transport.beats = match self.playback_loop {
+                            // Hors de la boucle, la lecture part de son départ.
+                            Some((start, end)) if !(start..end).contains(&self.start) => start,
+                            _ => self.start,
+                        };
                     }
                     self.set_host_transport(playing, Some(tempo), None);
                 }
@@ -574,6 +592,12 @@ impl Engine {
                         && self.transport.beats >= end
                     {
                         self.transport.beats = start;
+                    }
+                }
+                Ok(Message::Seek(beats)) => {
+                    if beats.is_finite() {
+                        self.start = beats.max(0.0);
+                        self.transport.beats = self.start;
                     }
                 }
                 Err(_) => return,
@@ -1498,6 +1522,41 @@ mod tests {
         handle.set_loop(Some((0.0, 4.0))).unwrap();
         engine.process(&mut [0.0; 1]);
         assert!(engine.transport.beats < 0.01);
+    }
+
+    #[test]
+    fn playback_starts_where_it_was_placed() {
+        let (mut handle, mut engine) = engine(48_000.0);
+        // Placée à l'arrêt : la lecture partira de là.
+        handle.seek(16.0).unwrap();
+        handle.set_playback(true, 120.0).unwrap();
+        engine.process(&mut [0.0; 24_000]);
+        assert!((engine.transport.beats - 17.0).abs() < 1e-3);
+        // Déplacée en cours de lecture : tout de suite.
+        handle.seek(4.0).unwrap();
+        engine.process(&mut [0.0; 24_000]);
+        assert!((engine.transport.beats - 5.0).abs() < 1e-3);
+        // Arrêtée puis relancée : de nouveau de la position donnée.
+        handle.set_playback(false, 120.0).unwrap();
+        engine.process(&mut [0.0; 64]);
+        handle.set_playback(true, 120.0).unwrap();
+        engine.process(&mut [0.0; 1]);
+        assert!((engine.transport.beats - 4.0).abs() < 1e-3);
+        // Une boucle ailleurs garde la priorité ; autour de la position,
+        // la lecture part de la position.
+        for (region, start) in [((8.0, 12.0), 8.0), ((0.0, 8.0), 4.0)] {
+            handle.set_playback(false, 120.0).unwrap();
+            handle.set_loop(Some(region)).unwrap();
+            engine.process(&mut [0.0; 64]);
+            handle.set_playback(true, 120.0).unwrap();
+            engine.process(&mut [0.0; 1]);
+            assert!((engine.transport.beats - start).abs() < 1e-3, "{region:?}");
+        }
+        // Une position négative ou absurde ne casse rien.
+        handle.seek(-3.0).unwrap();
+        handle.seek(f64::NAN).unwrap();
+        engine.process(&mut [0.0; 1]);
+        assert!(engine.transport.beats.abs() < 1e-3);
     }
 
     /// Patch dont le module « Tempo » suit `program`, en boucle ou non.

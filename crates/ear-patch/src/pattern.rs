@@ -36,6 +36,23 @@
 //!   même règle que `:v` ;
 //! - `//` : commentaire jusqu'à la fin de la ligne.
 //!
+//! Dans un morceau qui a une forme ([`crate::form`]), le motif dit ce qu'il
+//! joue dans chaque section : une ligne `nom:` ouvre le texte d'une section,
+//! jusqu'à la suivante.
+//!
+//! ```text
+//! c2 ~ c2 ~            // avant la première section : pour les autres
+//! A: c3 e3 g3 e3
+//! B, pont:             // un même texte pour deux sections
+//!   <[f3 a3] [g3 b3]>
+//! fin: ~               // rien dans cette section
+//! ```
+//!
+//! À chaque passage d'une section, son texte repart du début et tourne
+//! jusqu'à la fin du passage. Une section sans texte joue ce qui précède la
+//! première ligne `nom:`, ou rien. Un motif sans section ne suit pas la
+//! forme : il tourne en boucle d'un bout à l'autre du morceau.
+//!
 //! Le motif boucle sur le plus petit nombre de cycles au bout duquel il se
 //! répète. Avec du hasard, il se déroule sur au moins [`RANDOM_CYCLES`]
 //! cycles, puis le même tirage recommence ; la graine en donne un autre.
@@ -43,12 +60,16 @@
 use std::ops::Range;
 
 use crate::ClipNote;
+use crate::form::{Form, is_name_char};
 use crate::program::{BEATS_PER_BAR, ProgramError};
 
 /// Nombre maximal de cycles avant que le motif ne se répète.
 pub const MAX_CYCLES: u64 = 256;
 /// Nombre maximal de notes dans la boucle.
 pub const MAX_NOTES: usize = 4096;
+/// Nombre maximal de notes d'un motif déroulé sur tout un morceau : au-delà,
+/// la fin du morceau reste muette.
+pub const MAX_SONG_NOTES: usize = 100_000;
 /// Octave d'une note écrite sans octave, comme dans Strudel.
 pub const DEFAULT_OCTAVE: i32 = 3;
 /// Plus grande durée `:d`, en pas.
@@ -189,7 +210,169 @@ pub const RANDOM_CYCLES: u64 = 16;
 /// donne un motif muet d'un cycle. `seed` fixe le tirage du hasard (`?`,
 /// `|`) : une autre graine donne un autre tirage.
 pub fn parse_pattern(text: &str, seed: u64) -> Result<Pattern, ProgramError> {
-    parse(text, seed, false)
+    arrange(text, seed, false, None)
+}
+
+/// Comme [`parse_pattern`], dans un morceau : un motif écrit par sections se
+/// déroule sur toute la `form`, chaque section à ses passages.
+pub fn parse_pattern_in(text: &str, seed: u64, form: &Form) -> Result<Pattern, ProgramError> {
+    arrange(text, seed, false, Some(form))
+}
+
+/// Comme [`parse_pattern_in`], pour des percussions.
+pub fn parse_percussion_in(text: &str, seed: u64, form: &Form) -> Result<Pattern, ProgramError> {
+    arrange(text, seed, true, Some(form))
+}
+
+/// Texte d'une section dans un motif.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SectionBlock {
+    /// Sections qui jouent ce texte.
+    pub names: Vec<String>,
+    /// Place de l'en-tête `nom:` dans le texte, en octets.
+    pub header: Range<usize>,
+    /// Place du texte de la section.
+    pub body: Range<usize>,
+}
+
+/// Découpe d'un motif en sections.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Sections {
+    /// Place du texte qui précède la première section : tout le texte
+    /// quand il n'y en a pas.
+    pub common: Range<usize>,
+    pub blocks: Vec<SectionBlock>,
+}
+
+/// Noms d'un en-tête de section en début de ligne (`A:`, `B, pont:`), et sa
+/// longueur en octets. L'en-tête finit la ligne ou est suivi d'un blanc :
+/// `c3:v0.5` n'en est pas un.
+fn section_header(line: &str) -> Option<(Vec<String>, usize)> {
+    let colon = line.find(':')?;
+    let after = line[colon + 1..].chars().next();
+    if after.is_some_and(|c| !c.is_whitespace()) {
+        return None;
+    }
+    let names: Vec<String> = line[..colon]
+        .split(',')
+        .map(|name| name.trim().to_owned())
+        .collect();
+    let named = |name: &String| !name.is_empty() && name.chars().all(is_name_char);
+    names.iter().all(named).then_some((names, colon + 1))
+}
+
+/// Découpe `text` en sections : chaque ligne qui commence par `nom:` en
+/// ouvre une.
+pub fn pattern_sections(text: &str) -> Sections {
+    let mut sections = Sections {
+        common: 0..text.len(),
+        blocks: Vec::new(),
+    };
+    let mut offset = 0;
+    for line in text.split_inclusive('\n') {
+        if let Some((names, length)) = section_header(line) {
+            // L'en-tête commence après les blancs du début de la ligne.
+            let indent = line.len() - line.trim_start().len();
+            match sections.blocks.last_mut() {
+                Some(previous) => previous.body.end = offset,
+                None => sections.common.end = offset,
+            }
+            sections.blocks.push(SectionBlock {
+                names,
+                header: offset + indent..offset + length,
+                body: offset + length..text.len(),
+            });
+        }
+        offset += line.len();
+    }
+    sections
+}
+
+/// Lit le morceau de texte `span` comme un motif entier ; les places des
+/// notes et des erreurs sont celles du texte complet.
+fn parse_span(
+    text: &str,
+    span: Range<usize>,
+    seed: u64,
+    drums: bool,
+) -> Result<Pattern, ProgramError> {
+    let shift = |range: Range<usize>| range.start + span.start..range.end + span.start;
+    let mut pattern = parse(&text[span.clone()], seed, drums).map_err(|error| ProgramError {
+        span: shift(error.span),
+        message: error.message,
+    })?;
+    for note in &mut pattern.notes {
+        note.span = shift(note.span.clone());
+    }
+    Ok(pattern)
+}
+
+/// Lit un motif, par sections s'il en a. Sans forme, un motif à sections
+/// joue en boucle ce qui précède la première, ou à défaut la première. Avec
+/// une forme, il se déroule sur tout le morceau.
+fn arrange(
+    text: &str,
+    seed: u64,
+    drums: bool,
+    form: Option<&Form>,
+) -> Result<Pattern, ProgramError> {
+    let sections = pattern_sections(text);
+    if sections.blocks.is_empty() {
+        return parse(text, seed, drums);
+    }
+    let common = parse_span(text, sections.common.clone(), seed, drums)?;
+    let mut blocks = Vec::with_capacity(sections.blocks.len());
+    for (rank, block) in sections.blocks.iter().enumerate() {
+        let earlier = &sections.blocks[..rank];
+        let twice = |name: &String| earlier.iter().any(|other| other.names.contains(name));
+        if let Some(name) = block.names.iter().find(|name| twice(name)) {
+            return Err(ProgramError {
+                span: block.header.clone(),
+                message: format!("la section « {name} » est écrite deux fois"),
+            });
+        }
+        blocks.push(parse_span(text, block.body.clone(), seed, drums)?);
+    }
+    let Some(form) = form.filter(|form| !form.is_empty()) else {
+        return Ok(if common.notes.is_empty() {
+            blocks.swap_remove(0)
+        } else {
+            common
+        });
+    };
+    let mut notes = Vec::new();
+    'song: for part in &form.parts {
+        let written = sections
+            .blocks
+            .iter()
+            .position(|block| block.names.contains(&part.name));
+        let block = written.map_or(&common, |rank| &blocks[rank]);
+        let (start, end) = part.beats();
+        // Le texte de la section tourne jusqu'à la fin du passage.
+        let mut turn = start;
+        while turn < end - EPSILON && !block.notes.is_empty() {
+            for note in &block.notes {
+                let at = turn + note.start;
+                if at >= end - EPSILON {
+                    break;
+                }
+                if notes.len() == MAX_SONG_NOTES {
+                    break 'song;
+                }
+                notes.push(PatternNote {
+                    start: at,
+                    // Une note ne déborde pas sur la section suivante.
+                    length: note.length.min(end - at),
+                    ..note.clone()
+                });
+            }
+            turn += block.length();
+        }
+    }
+    Ok(Pattern {
+        notes,
+        cycles: form.bars(),
+    })
 }
 
 /// Comme [`parse_pattern`], avec des percussions ([`crate::DRUMS`]) à la
@@ -197,7 +380,7 @@ pub fn parse_pattern(text: &str, seed: u64) -> Result<Pattern, ProgramError> {
 /// du coup ; ils se lisent dans `controls`, dans cet ordre, car un coup n'a
 /// pas de réglage libre.
 pub fn parse_percussion(text: &str, seed: u64) -> Result<Pattern, ProgramError> {
-    parse(text, seed, true)
+    arrange(text, seed, true, None)
 }
 
 fn parse(text: &str, seed: u64, drums: bool) -> Result<Pattern, ProgramError> {
@@ -1712,5 +1895,155 @@ mod tests {
         assert!(error("{c3 | e3}").message.contains("{ }"));
         assert_eq!(error("c3?2").message, "une probabilité va de 0 à 1");
         assert_eq!(error("{c3 e3").message, "« } » manquant");
+    }
+}
+
+#[cfg(test)]
+mod section_tests {
+    use super::*;
+    use crate::parse_form;
+
+    /// Notes d'un motif : début en temps, longueur, nom.
+    fn notes(pattern: &Pattern) -> Vec<(f64, f64, String)> {
+        pattern
+            .notes
+            .iter()
+            .map(|n| (n.start, n.length, note_name(n.note)))
+            .collect()
+    }
+
+    const SONG: &str = "c2 // partout ailleurs\nA: c3 e3\nB, pont:\n  <g3 a3>\nfin: ~\n";
+
+    #[test]
+    fn a_text_is_cut_at_each_section_line() {
+        let sections = pattern_sections(SONG);
+        assert_eq!(&SONG[sections.common.clone()], "c2 // partout ailleurs\n");
+        let read: Vec<(Vec<&str>, &str, &str)> = sections
+            .blocks
+            .iter()
+            .map(|block| {
+                let names = block.names.iter().map(String::as_str).collect();
+                (
+                    names,
+                    &SONG[block.header.clone()],
+                    &SONG[block.body.clone()],
+                )
+            })
+            .collect();
+        assert_eq!(
+            read,
+            [
+                (vec!["A"], "A:", " c3 e3\n"),
+                (vec!["B", "pont"], "B, pont:", "\n  <g3 a3>\n"),
+                (vec!["fin"], "fin:", " ~\n"),
+            ]
+        );
+        // Une vélocité, une durée ou un commentaire ne sont pas des sections.
+        for plain in [
+            "c3:v0.5 e3",
+            "c3:d2\ne3:v1",
+            "// A: plus tard\nc3",
+            "[c3 e3]:v0.5",
+        ] {
+            let sections = pattern_sections(plain);
+            assert!(sections.blocks.is_empty(), "{plain}");
+            assert_eq!(sections.common, 0..plain.len());
+        }
+    }
+
+    #[test]
+    fn without_a_form_a_sectioned_pattern_loops_on_its_common_text() {
+        let pattern = parse_pattern(SONG, 0).unwrap();
+        assert_eq!(notes(&pattern), [(0.0, 4.0, "c2".to_owned())]);
+        // Sans texte commun : la première section.
+        let pattern = parse_pattern("A: c3 e3\nB: g3", 0).unwrap();
+        assert_eq!(pattern.cycles, 1);
+        assert_eq!(notes(&pattern).len(), 2);
+        // Un motif sans section ne change pas avec la forme.
+        let form = parse_form("A@8 B@2").unwrap();
+        assert_eq!(
+            parse_pattern_in("c3 <e3 g3>", 0, &form),
+            parse_pattern("c3 <e3 g3>", 0)
+        );
+    }
+
+    #[test]
+    fn each_section_plays_its_text_at_each_of_its_passages() {
+        let form = parse_form("A@2 B@3 solo@1 A@1 fin@1").unwrap();
+        let pattern = parse_pattern_in(SONG, 0, &form).unwrap();
+        assert_eq!(pattern.cycles, 8);
+        let note = |start: f64, length: f64, name: &str| (start, length, name.to_owned());
+        assert_eq!(
+            notes(&pattern),
+            [
+                // A, deux mesures : son texte d'une mesure tourne deux fois.
+                note(0.0, 2.0, "c3"),
+                note(2.0, 2.0, "e3"),
+                note(4.0, 2.0, "c3"),
+                note(6.0, 2.0, "e3"),
+                // B, trois mesures : l'alternance repart du début.
+                note(8.0, 4.0, "g3"),
+                note(12.0, 4.0, "a3"),
+                note(16.0, 4.0, "g3"),
+                // « solo » n'a pas de texte : celui d'avant les sections.
+                note(20.0, 4.0, "c2"),
+                // A revient, une seule mesure ; « fin » est muette.
+                note(24.0, 2.0, "c3"),
+                note(26.0, 2.0, "e3"),
+            ]
+        );
+        // Chaque note garde sa place dans le texte, pour s'allumer.
+        assert_eq!(&SONG[pattern.notes[4].span.clone()], "g3");
+        let a3 = SONG.find("a3").unwrap();
+        let lit = a3..a3 + 2;
+        assert_eq!(pattern.playing(13.0), [lit]);
+        // Le morceau reboucle.
+        assert_eq!(pattern.playing(32.0 + 1.0).len(), 1);
+    }
+
+    #[test]
+    fn a_note_stops_where_its_section_ends() {
+        // Deux mesures de texte dans une section d'une mesure et demie… de
+        // trois mesures : le second tour est coupé.
+        let form = parse_form("A@3 B@1").unwrap();
+        let pattern = parse_pattern_in("A: <c3 e3:d2>\nB: g3", 0, &form).unwrap();
+        let note = |start: f64, length: f64, name: &str| (start, length, name.to_owned());
+        assert_eq!(
+            notes(&pattern),
+            [
+                note(0.0, 4.0, "c3"),
+                note(4.0, 4.0, "e3"),
+                note(8.0, 4.0, "c3"),
+                note(12.0, 4.0, "g3"),
+            ]
+        );
+        // Sans texte commun, une section inconnue du motif est muette.
+        let form = parse_form("intro@1 A@1").unwrap();
+        let pattern = parse_pattern_in("A: c3", 0, &form).unwrap();
+        assert_eq!(notes(&pattern), [note(4.0, 4.0, "c3")]);
+    }
+
+    #[test]
+    fn mistakes_in_a_section_are_pointed_at_in_the_whole_text() {
+        let text = "A: c3 e3\nB: c3 zz";
+        let error = parse_pattern(text, 0).unwrap_err();
+        assert_eq!(&text[error.span], "zz");
+        let text = "A: c3\nB: e3\nA: g3";
+        let error = parse_pattern(text, 0).unwrap_err();
+        assert_eq!(error.span, 12..14);
+        assert!(error.message.contains("deux fois"), "{}", error.message);
+        // Les percussions se découpent de la même façon.
+        let form = parse_form("A@1 B@1").unwrap();
+        let drums = parse_percussion_in("A: bd sd\nB: hh*4", 0, &form).unwrap();
+        assert_eq!(drums.notes.len(), 6);
+        assert_eq!(drums.cycles, 2);
+    }
+
+    #[test]
+    fn a_dense_pattern_stops_at_the_note_limit_instead_of_failing() {
+        let form = parse_form("A@1024").unwrap();
+        let pattern = parse_pattern_in("A: c3*64, e3*64", 0, &form).unwrap();
+        assert_eq!(pattern.notes.len(), MAX_SONG_NOTES);
+        assert_eq!(pattern.cycles, 1024);
     }
 }

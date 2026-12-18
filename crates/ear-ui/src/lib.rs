@@ -13,6 +13,7 @@ mod presets;
 mod roll;
 mod scope;
 mod theme;
+mod timeline;
 mod viewer;
 
 use std::collections::{HashMap, HashSet};
@@ -50,6 +51,9 @@ pub enum Change {
     NoteOff(u8),
     /// Toutes les notes doivent être relâchées, clavier MIDI compris.
     AllNotesOff,
+    /// La lecture se place à tant de temps du début du morceau, et c'est de
+    /// là qu'elle partira.
+    Seek(f64),
 }
 
 const UNDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Z);
@@ -89,6 +93,10 @@ pub struct PatchEditor {
     sounding_notes: u128,
     /// Position de lecture du patch, en temps ; `None` à l'arrêt.
     playhead: Option<f64>,
+    /// Position d'où part la lecture, en temps : celle choisie sur la frise.
+    playback_start: f64,
+    /// Motifs déjà déroulés sur la forme du morceau.
+    patterns: timeline::PatternCache,
     /// Prise en cours, et le niveau de son module (« Clavier » ou
     /// « Transcripteur »).
     take: Option<(Vec<NodeId>, capture::Take)>,
@@ -277,6 +285,8 @@ impl PatchEditor {
             pin_menu: None,
             held_notes: 0,
             sounding_notes: 0,
+            playback_start: 0.0,
+            patterns: timeline::PatternCache::default(),
             playhead: None,
             take: None,
             heard: HashMap::new(),
@@ -317,6 +327,12 @@ impl PatchEditor {
     /// des touches tenues.
     pub fn set_sounding_notes(&mut self, notes: u128) {
         self.sounding_notes = notes;
+    }
+
+    /// Donne la position d'où part la lecture, en temps, quand elle a été
+    /// choisie ailleurs que sur la frise : la frise la montre à l'arrêt.
+    pub fn set_playback_start(&mut self, beats: f64) {
+        self.playback_start = beats.max(0.0);
     }
 
     /// Donne la note qu'entend chaque transcripteur, désigné par son niveau
@@ -921,8 +937,8 @@ impl PatchEditor {
     }
 
     /// Remplace le patch par celui que décrit `source` ; l'opération est
-    /// annulable. Le tempo et la boucle de lecture, absents du script,
-    /// restent. En cas d'erreur, le patch est inchangé.
+    /// annulable. Le tempo, la boucle de lecture et la forme du morceau,
+    /// absents du script, restent. En cas d'erreur, le patch est inchangé.
     pub fn apply_script(
         &mut self,
         source: &str,
@@ -930,6 +946,7 @@ impl PatchEditor {
     ) -> Result<Vec<Change>, ear_patch::ScriptError> {
         let mut new = ear_patch::from_script(source)?;
         new.set_playback_loop(patch.playback_loop());
+        let _ = new.set_form(patch.form_text().to_owned());
         // Un module « Tempo » écrit dans le script garde le sien.
         if new.tempo_module().is_none() {
             new.set_tempo(patch.tempo());
@@ -1385,6 +1402,10 @@ impl PatchEditor {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(250));
         }
+        // La forme est celle du patch principal, quel que soit le niveau
+        // affiché.
+        let form_text = patch.form_text().to_owned();
+        let form = patch.form();
         if let Some(current) = patch.subpatch_mut(&self.path) {
             let mut removal = None;
             let view = self.view_id();
@@ -1396,6 +1417,8 @@ impl PatchEditor {
                 pressed: &mut self.pressed,
                 held_notes: self.held_notes,
                 sounding_notes: self.sounding_notes,
+                form: (&form_text, &form),
+                patterns: &mut self.patterns,
                 program_reading: self.program_reading,
                 pattern_positions: &self.pattern_positions,
                 curve_segments: &self.curve_segments,

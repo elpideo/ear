@@ -299,3 +299,21 @@ fn a_human_pattern_plays_its_hits_a_little_late_and_softer() {
         );
     }
 }
+
+#[test]
+fn a_sectioned_pattern_follows_the_form_of_the_song() {
+    // Trois mesures de deux secondes : des coups dans A, rien dans B.
+    let mut patch = drum_patch("A: 37*4\nB: ~", 0, &["pitch"]);
+    patch.set_form("A@1 B@1 A@1".to_owned()).unwrap();
+    let sound = play(&patch, 8.0);
+    let bar = |n: usize| peak(&sound[n * 2 * SR as usize + 4_800..][..2 * SR as usize - 4_800]);
+    assert!(bar(0) > 0.05, "A : {}", bar(0));
+    assert!(bar(1) < 0.002, "B : {}", bar(1));
+    assert!(bar(2) > 0.05, "A : {}", bar(2));
+    // Le morceau reboucle : A de nouveau.
+    assert!(bar(3) > 0.05, "{}", bar(3));
+    // Sans forme, le motif tourne sur sa première section.
+    patch.set_form(String::new()).unwrap();
+    let sound = play(&patch, 4.0);
+    assert!(peak(&sound[2 * SR as usize + 4_800..]) > 0.05);
+}

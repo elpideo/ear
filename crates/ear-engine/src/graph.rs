@@ -2,7 +2,7 @@
 
 use ear_patch::{
     KEYBOARD_VOICES, MACRO_COUNT, MAX_VOICES, ModuleKind, Node, NodeId, Param, Patch, PatchError,
-    SEQUENCER_CHORDS, SignalKind,
+    Pattern, SEQUENCER_CHORDS, SignalKind,
 };
 
 use crate::dsp::{Context, MAX_BLOCK, MAX_INPUTS, MAX_OUTPUTS, Played, Processor, Tempo, Voice};
@@ -431,7 +431,7 @@ fn choke_across_voices(processors: &mut [Processor]) {
 
 /// Nombre de voix qu'une source de notes joue à elle seule ; 1 pour les
 /// autres modules.
-fn own_voices(node: &Node) -> usize {
+fn own_voices(node: &Node, pattern: &Pattern) -> usize {
     let choice = |id: &str| node.param(id).unwrap_or(0.0) as usize;
     match node.kind {
         ModuleKind::Keyboard | ModuleKind::MidiInput | ModuleKind::PianoRoll => {
@@ -439,7 +439,7 @@ fn own_voices(node: &Node) -> usize {
         }
         ModuleKind::Sequencer => SEQUENCER_CHORDS.get(choice("chord")).map_or(1, |c| c.len()),
         // Autant de voix que de notes jouées ensemble.
-        ModuleKind::Pattern => node.pattern().voices().min(MAX_VOICES),
+        ModuleKind::Pattern => pattern.voices().min(MAX_VOICES),
         _ => 1,
     }
 }
@@ -457,22 +457,22 @@ struct VoiceSettings {
     channels: u16,
 }
 
-fn voice_settings(nodes: &[FlatNode]) -> VoiceSettings {
+fn voice_settings(nodes: &[FlatNode], patterns: &[Pattern]) -> VoiceSettings {
     let mut settings = VoiceSettings {
         total: 1,
         keyboard: 1,
         legato: false,
         channels: 0,
     };
-    for node in nodes.iter().map(|n| n.node) {
-        settings.total = settings.total.max(own_voices(node));
+    for (node, pattern) in nodes.iter().map(|n| n.node).zip(patterns) {
+        settings.total = settings.total.max(own_voices(node, pattern));
         if node.kind.is_note_input() {
             // Un module « Clavier » n'a pas de canal : il les écoute tous.
             settings.channels |= match node.param("channel").unwrap_or(0.0) as u32 {
                 0 => u16::MAX,
                 channel => 1 << (channel - 1),
             };
-            settings.keyboard = settings.keyboard.max(own_voices(node));
+            settings.keyboard = settings.keyboard.max(own_voices(node, pattern));
             settings.legato |= node.param("legato").unwrap_or(0.0) >= 0.5;
         }
     }
@@ -494,12 +494,20 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
     // Les sous-patchs disparaissent ici : il ne reste que des modules
     // ordinaires, dans l'ordre d'évaluation.
     let flat = flatten(patch)?;
+    // Un motif écrit par sections se déroule sur la forme du morceau, celle
+    // du patch principal, où que soit son module.
+    let form = patch.form();
+    let patterns: Vec<Pattern> = flat
+        .nodes
+        .iter()
+        .map(|flat_node| flat_node.node.pattern_in(&form))
+        .collect();
     let VoiceSettings {
         total: voices,
         keyboard: keyboard_voices,
         legato,
         channels,
-    } = voice_settings(&flat.nodes);
+    } = voice_settings(&flat.nodes, &patterns);
 
     // La polyphonie d'un nœud se déduit de celle de ses sources, déjà
     // connue puisqu'elles le précèdent.
@@ -568,7 +576,7 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
         let own = if node.kind.is_note_input() {
             keyboard_voices
         } else {
-            own_voices(node)
+            own_voices(node, &patterns[nodes.len()])
         };
         let polyphonic = voices > 1 && per_voice(node.kind) && (own > 1 || fed_by_voices);
         let node_voices = if polyphonic { voices } else { 1 };
@@ -623,8 +631,8 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
         let curve = (node.kind == ModuleKind::Curve).then_some(curve_total);
         curve_total += usize::from(curve.is_some());
         let segments = node.segments();
-        let pattern = node.pattern();
-        let pattern_notes = node.played_notes();
+        let pattern = &patterns[nodes.len()];
+        let pattern_notes = node.played_from(pattern);
         nodes.push(GraphNode {
             id: flat_node.id,
             processors: (0..node_voices)

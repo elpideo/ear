@@ -1103,3 +1103,69 @@ fn the_sound_goes_straight_through_a_bypassed_module() {
     let read = Patch::from_json(&patch.to_json()).unwrap();
     assert!(read.node(vca).unwrap().bypassed);
 }
+
+#[test]
+fn the_form_is_checked_saved_and_unfolds_the_patterns() {
+    let mut patch = Patch::new();
+    let pattern = patch.add_node(ModuleKind::Pattern, [0.0, 0.0]);
+    patch
+        .set_program(pattern, "A: c3 e3\nB: g3".to_owned())
+        .unwrap();
+    assert!(patch.form().is_empty());
+    assert_eq!(patch.node(pattern).unwrap().pattern().cycles, 1);
+    // Une forme illisible est refusée, et l'ancienne reste.
+    patch.set_form("A@2 B".to_owned()).unwrap();
+    let error = patch.set_form("A@2 [B]".to_owned()).unwrap_err();
+    assert_eq!(error.span, 4..5);
+    assert_eq!(patch.form_text(), "A@2 B");
+    let form = patch.form();
+    assert_eq!(form.bars(), 6);
+    let node = patch.node(pattern).unwrap();
+    assert_eq!(node.pattern_in(&form).cycles, 6);
+    assert_eq!(node.played_notes_in(&form).len(), 8);
+    // Elle s'écrit dans le fichier ; un patch sans forme n'en parle pas.
+    let json = patch.to_json();
+    assert!(json.contains("\"form\": \"A@2 B\""));
+    assert_eq!(Patch::from_json(&json).unwrap(), patch);
+    patch.set_form(String::new()).unwrap();
+    assert!(!patch.to_json().contains("form"));
+    // Une forme illisible dans un fichier ne fait pas perdre le patch.
+    let broken = json.replace("A@2 B", "A@@");
+    assert!(Patch::from_json(&broken).unwrap().form().is_empty());
+}
+
+#[test]
+fn the_song_preset_fills_every_section_of_its_form() {
+    let presets = factory_presets();
+    let (_, song) = presets.iter().find(|(name, _)| *name == "Morceau").unwrap();
+    let form = song.form();
+    assert_eq!(form.bars(), 22);
+    assert!(song.tempo_module().is_some());
+    let names = form.names();
+    let mut tracks = 0;
+    for node in song.nodes() {
+        let text = node.program();
+        if !matches!(node.kind, ModuleKind::Pattern | ModuleKind::Percussion) {
+            continue;
+        }
+        tracks += 1;
+        // Aucune section écrite n'est étrangère à la forme.
+        let sections = crate::pattern_sections(text);
+        assert!(!sections.blocks.is_empty(), "{:?}", node.label);
+        for block in &sections.blocks {
+            for name in &block.names {
+                assert!(names.contains(&name.as_str()), "{name}");
+            }
+        }
+        // Le module joue jusqu'à la dernière mesure du morceau.
+        let pattern = node.pattern_in(&form);
+        assert_eq!(pattern.cycles, 22, "{:?}", node.label);
+        let last = pattern
+            .notes
+            .iter()
+            .map(|note| note.start)
+            .fold(0.0, f64::max);
+        assert!(last >= 84.0, "{:?} {last}", node.label);
+    }
+    assert_eq!(tracks, 4);
+}

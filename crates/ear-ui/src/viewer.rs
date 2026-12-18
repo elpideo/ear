@@ -541,6 +541,10 @@ pub(crate) struct Viewer<'a> {
     pub held_notes: u128,
     /// Notes que les voix du moteur jouent, un bit par note MIDI.
     pub sounding_notes: u128,
+    /// Forme du morceau : son texte, et ses sections déroulées.
+    pub form: (&'a str, &'a ear_patch::Form),
+    /// Motifs déjà déroulés sur la forme.
+    pub patterns: &'a mut crate::timeline::PatternCache,
     /// Programme de tempo en cours : tempo joué et segment joué.
     pub program_reading: Option<(f64, usize)>,
     /// Position de lecture de chaque motif, en temps depuis le début de sa
@@ -1452,12 +1456,30 @@ impl Viewer<'_> {
             .data(|d| d.get_temp::<String>(memory))
             .unwrap_or_else(|| applied.clone());
         let error = read_program(node.kind, &draft).err();
+        // Sections du motif : leurs en-têtes, et celles que la forme ignore.
+        let sections = if node.kind.plays_pattern() {
+            ear_patch::pattern_sections(&draft).blocks
+        } else {
+            Vec::new()
+        };
+        let headers: Vec<std::ops::Range<usize>> =
+            sections.iter().map(|block| block.header.clone()).collect();
+        let known = self.form.1.names();
+        let unknown: Vec<&str> = sections
+            .iter()
+            .flat_map(|block| &block.names)
+            .map(String::as_str)
+            .filter(|name| !known.contains(name))
+            .collect();
         let lit: Vec<std::ops::Range<usize>> = if draft != applied {
             Vec::new()
         } else if node.kind.plays_pattern() {
             self.pattern_positions
                 .get(&id)
-                .map(|&position| node.pattern().playing(position))
+                .map(|&position| {
+                    let unfolded = self.patterns.get(node, self.form.0, self.form.1);
+                    unfolded.pattern.playing(position)
+                })
                 .unwrap_or_default()
         } else {
             reading
@@ -1496,7 +1518,7 @@ impl Viewer<'_> {
             && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter));
         let error_span = error.as_ref().map(|e| e.span.clone());
         let mut layouter = |ui: &Ui, text: &str, wrap_width: f32| {
-            let mut job = program_job(ui, text, &lit, error_span.clone(), scale);
+            let mut job = program_job(ui, text, &lit, &headers, error_span.clone(), scale);
             job.wrap.max_width = wrap_width;
             ui.fonts(|f| f.layout_job(job))
         };
@@ -1625,6 +1647,15 @@ impl Viewer<'_> {
             ui.colored_label(ui.visuals().error_fg_color, small(&error.message));
         } else if draft != applied {
             ui.label(small("Ctrl+Entrée : appliquer").weak());
+        } else if !unknown.is_empty() {
+            // Une section que la forme ne joue pas : sans doute une faute de
+            // frappe, ou une forme encore à écrire.
+            let text = match (known.is_empty(), unknown.len()) {
+                (true, _) => "Sections : écrivez la forme dans la frise".to_owned(),
+                (false, 1) => format!("« {} » n'est pas dans la forme", unknown[0]),
+                (false, _) => format!("Hors de la forme : {}", unknown.join(", ")),
+            };
+            ui.label(small(&text).color(ui.visuals().warn_fg_color));
         }
         if (commit_key || response.lost_focus())
             && draft != applied
@@ -2488,7 +2519,8 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
         let Some(wanted) = wanted else {
             return;
         };
-        // Les modules qui conviennent, rangés par famille sous un titre.
+        // Les modules qui conviennent, une famille par sous-menu, comme
+        // dans le menu du fond : la liste entière déborderait de la fenêtre.
         let mut chosen = None;
         for category in ModuleCategory::ALL {
             let kinds: Vec<ModuleKind> = category
@@ -2498,13 +2530,13 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
             if kinds.is_empty() {
                 continue;
             }
-            ui.add_space(4.0);
-            ui.weak(category.label());
-            for kind in kinds {
-                if ui.button(kind.label()).clicked() {
-                    chosen = Some(kind);
+            ui.menu_button(category.label(), |ui| {
+                for kind in kinds {
+                    if ui.button(kind.label()).clicked() {
+                        chosen = Some(kind);
+                    }
                 }
-            }
+            });
         }
         if let Some(kind) = chosen {
             let id = self.patch.add_node(kind, [pos.x, pos.y]);
@@ -2721,6 +2753,7 @@ pub(crate) fn program_job(
     ui: &Ui,
     text: &str,
     lit: &[std::ops::Range<usize>],
+    headers: &[std::ops::Range<usize>],
     error: Option<std::ops::Range<usize>>,
     scale: f32,
 ) -> egui::text::LayoutJob {
@@ -2738,7 +2771,7 @@ pub(crate) fn program_job(
         ranges
     };
     let mut cuts = vec![0, text.len()];
-    for range in comments.iter().chain(lit).chain(&error) {
+    for range in comments.iter().chain(lit).chain(headers).chain(&error) {
         cuts.push(range.start.min(text.len()));
         cuts.push(range.end.min(text.len()));
     }
@@ -2754,6 +2787,10 @@ pub(crate) fn program_job(
         let mut format = egui::TextFormat::simple(font.clone(), visuals.text_color());
         if inside(&comments, start) {
             format.color = visuals.weak_text_color();
+        }
+        // L'en-tête d'une section, comme un titre.
+        if inside(headers, start) {
+            format.color = crate::ACCENT;
         }
         if inside(lit, start) {
             format.background = visuals.selection.bg_fill;

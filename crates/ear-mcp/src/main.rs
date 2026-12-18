@@ -117,7 +117,7 @@ fn tools() -> Value {
     json!([
         {
             "name": "ear_status",
-            "description": "État d'Ear : projet, lecture en cours, tempo, position de lecture (en temps), boucle, sortie audio, claviers MIDI.",
+            "description": "État d'Ear : projet, lecture en cours, tempo, position de lecture (en temps), boucle, forme du morceau, sortie audio, claviers MIDI.",
             "inputSchema": { "type": "object", "properties": {} },
         },
         {
@@ -158,12 +158,14 @@ fn tools() -> Value {
         },
         {
             "name": "ear_transport",
-            "description": "Lance ou arrête la lecture, règle le tempo (bpm) et la boucle de lecture (en mesures, comptées à partir de 1, fin comprise). Seuls les champs donnés changent.",
+            "description": "Lance ou arrête la lecture, règle le tempo (bpm), la boucle de lecture (en mesures, comptées à partir de 1, fin comprise), la forme du morceau et la mesure d'où part la lecture. Seuls les champs donnés changent.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "playing": { "type": "boolean" },
                     "tempo": { "type": "number", "description": "Battements par minute." },
+                    "form": { "type": "string", "description": "Forme du morceau : ses sections dans l'ordre, avec leur longueur en mesures, par exemple « intro@4 A@8 A B@8 A!2 ». Dans un module « pattern » ou « percussion », une ligne « A: » ouvre ce que le module joue dans la section A. Vide : pas de forme." },
+                    "bar": { "type": "integer", "minimum": 1, "description": "Mesure où placer la lecture ; elle repartira de là." },
                     "loop": {
                         "type": "object",
                         "properties": {

@@ -144,7 +144,7 @@ mod tests {
         let e = error("bd c3");
         assert_eq!(e.span, 3..5);
         assert!(e.message.contains("« c3 »") && e.message.contains("bd"));
-        for bad in ["60", "bd2", "bdx", "bd:8", "bd:x1", "bd:", "bd [sd"] {
+        for bad in ["60", "bd2", "bdx", "bd:8", "bd:x1", "bd sd:", "bd [sd"] {
             assert!(parse_percussion(bad, 0).is_err(), "{bad}");
         }
         // Et l'inverse : le Motif n'a ni percussions ni variantes.

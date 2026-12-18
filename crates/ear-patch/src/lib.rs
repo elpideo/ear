@@ -6,6 +6,7 @@
 mod connector;
 mod error;
 mod factory;
+mod form;
 mod group;
 mod instrument;
 mod midi_file;
@@ -23,6 +24,7 @@ use serde::{Deserialize, Serialize};
 pub use connector::{Connector, PortInfo};
 pub use error::PatchError;
 pub use factory::factory_presets;
+pub use form::{DEFAULT_SECTION_BARS, Form, FormPart, MAX_SONG_BARS, parse_form};
 pub use instrument::{INSTRUMENT_FAMILIES, INSTRUMENTS, instrument_family};
 pub use midi_file::{MidiImport, MidiPart, MidiSong, patch_from_midi, read_midi};
 pub use module::{
@@ -34,8 +36,9 @@ pub use module::{
 };
 pub use node_preset::NodePreset;
 pub use pattern::{
-    MAX_CYCLES, Pattern, PatternNote, RANDOM_CYCLES, WRITE_STEPS_PER_BEAT, WriteOptions, note_name,
-    parse_pattern, parse_percussion, write_pattern, write_pattern_with,
+    MAX_CYCLES, MAX_SONG_NOTES, Pattern, PatternNote, RANDOM_CYCLES, SectionBlock, Sections,
+    WRITE_STEPS_PER_BEAT, WriteOptions, note_name, parse_pattern, parse_pattern_in,
+    parse_percussion, parse_percussion_in, pattern_sections, write_pattern, write_pattern_with,
 };
 pub use percussion::{
     DRUM_KITS, DRUM_VARIANTS, DRUMS, Drum, MIDI_DRUM_NOTES, MIDI_KITS, RHYTHMS, drum_by_id,
@@ -67,7 +70,8 @@ pub use script::{ScriptError, from_script, to_script};
 /// - 14 : modules coupés en entier, et non plus sortie par sortie ; modules
 ///   contournés.
 /// - 15 : prise qui coupe un module.
-pub const FORMAT_VERSION: u32 = 15;
+/// - 16 : forme du morceau, et motifs écrits par sections.
+pub const FORMAT_VERSION: u32 = 16;
 
 /// Identifiant stable d'un nœud : jamais réutilisé au sein d'un patch.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -258,21 +262,37 @@ impl Node {
     /// Motif déroulé d'un module « Motif » ou « Percussions » ; muet pour les autres. Le texte
     /// est vérifié quand il est donné : il se relit toujours.
     pub fn pattern(&self) -> Pattern {
+        self.pattern_in(&Form::default())
+    }
+
+    /// Comme [`Node::pattern`], dans un morceau de forme `form` : un motif
+    /// écrit par sections s'y déroule d'un bout à l'autre.
+    pub fn pattern_in(&self, form: &Form) -> Pattern {
         let parse = match self.kind {
-            ModuleKind::Pattern => parse_pattern,
-            ModuleKind::Percussion => parse_percussion,
+            ModuleKind::Pattern => parse_pattern_in,
+            ModuleKind::Percussion => parse_percussion_in,
             _ => return Pattern::default(),
         };
         let seed = self.param("seed").unwrap_or(0.0).max(0.0) as u64;
-        parse(&self.program, seed).unwrap_or_default()
+        parse(&self.program, seed, form).unwrap_or_default()
     }
 
     /// Notes du motif telles que le module les joue : avec les écarts de son
     /// réglage « Humain », tirés d'après sa graine.
     pub fn played_notes(&self) -> Vec<ClipNote> {
+        self.played_notes_in(&Form::default())
+    }
+
+    /// Comme [`Node::played_notes`], dans un morceau de forme `form`.
+    pub fn played_notes_in(&self, form: &Form) -> Vec<ClipNote> {
+        self.played_from(&self.pattern_in(form))
+    }
+
+    /// Notes que le module joue pour son motif `pattern`, déjà déroulé (voir
+    /// [`Node::pattern_in`]) : avec les écarts de son réglage « Humain ».
+    pub fn played_from(&self, pattern: &Pattern) -> Vec<ClipNote> {
         let seed = self.param("seed").unwrap_or(0.0).max(0.0) as u64;
-        self.pattern()
-            .humanized(self.param("human").unwrap_or(0.0), seed)
+        pattern.humanized(self.param("human").unwrap_or(0.0), seed)
     }
 
     /// Segments du programme ; aucun sans programme. Le texte est vérifié
@@ -337,6 +357,10 @@ pub struct Patch {
     /// Tempo de lecture de l'application autonome, en battements par minute.
     #[serde(default = "default_tempo", skip_serializing_if = "is_default_tempo")]
     tempo: f32,
+    /// Forme du morceau, en texte (voir [`parse_form`]) ; vide : pas de
+    /// forme. Seule celle du patch principal compte.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    form: String,
 }
 
 /// Tempo d'un patch neuf, en battements par minute.
@@ -430,6 +454,8 @@ struct RawPatch {
     playback_loop: PlaybackLoop,
     #[serde(default = "default_tempo")]
     tempo: f32,
+    #[serde(default)]
+    form: String,
 }
 
 impl RawPatch {
@@ -566,6 +592,10 @@ impl TryFrom<RawPatch> for Patch {
             connectors: raw.connectors,
             playback_loop: raw.playback_loop.clamped(),
             tempo: raw.tempo.clamp(TEMPO_RANGE.0, TEMPO_RANGE.1),
+            // Une forme illisible ne fait pas perdre le patch.
+            form: Some(raw.form)
+                .filter(|form| parse_form(form).is_ok())
+                .unwrap_or_default(),
         };
         if patch.macros.len() < MACRO_COUNT {
             patch.macros.resize(MACRO_COUNT, None);
@@ -597,7 +627,28 @@ impl Patch {
             connectors: Vec::new(),
             playback_loop: PlaybackLoop::default(),
             tempo: DEFAULT_TEMPO,
+            form: String::new(),
         }
+    }
+
+    /// Forme du morceau, telle qu'elle est écrite ; vide : pas de forme.
+    pub fn form_text(&self) -> &str {
+        &self.form
+    }
+
+    /// Forme du morceau, déroulée : ses sections dans l'ordre où elles se
+    /// jouent. Le texte est vérifié quand il est donné : il se relit
+    /// toujours.
+    pub fn form(&self) -> Form {
+        parse_form(&self.form).unwrap_or_default()
+    }
+
+    /// Remplace la forme du morceau (vide : plus de forme). Un texte
+    /// illisible est refusé, avec la raison.
+    pub fn set_form(&mut self, form: String) -> Result<(), ProgramError> {
+        parse_form(&form)?;
+        self.form = form;
+        Ok(())
     }
 
     /// Boucle de lecture.

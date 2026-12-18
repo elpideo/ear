@@ -442,6 +442,25 @@ const PERCUSSION_RULES: Rules = &[
             ("[bd | cp]", "L'un ou l'autre, tiré à chaque mesure."),
         ],
     ),
+    (
+        "Sections du morceau",
+        &[
+            (
+                "A: bd sd",
+                "Une ligne « nom: » ouvre ce que le module joue dans la section de ce nom, \
+                 jusqu'à la ligne « nom: » suivante. La forme du morceau s'écrit dans la frise.",
+            ),
+            ("B, pont:", "Le même texte pour deux sections."),
+            ("fin: ~", "Rien dans cette section."),
+            (
+                "",
+                "À chaque passage d'une section, son texte repart du début et tourne jusqu'à \
+                 la fin du passage. Ce qui précède la première ligne « nom: » se joue dans les \
+                 sections qui n'ont pas leur texte. Sans aucune ligne « nom: », le module \
+                 tourne en boucle d'un bout à l'autre du morceau.",
+            ),
+        ],
+    ),
 ];
 
 /// Règles d'écriture du module « Motif ».
@@ -573,6 +592,25 @@ const PATTERN_RULES: Rules = &[
             (
                 "",
                 "Le tirage se répète tous les 16 cycles ; le réglage « Hasard » en donne un autre.",
+            ),
+        ],
+    ),
+    (
+        "Sections du morceau",
+        &[
+            (
+                "A: c3 e3 g3",
+                "Une ligne « nom: » ouvre ce que le module joue dans la section de ce nom, \
+                 jusqu'à la ligne « nom: » suivante. La forme du morceau s'écrit dans la frise.",
+            ),
+            ("B, pont:", "Le même texte pour deux sections."),
+            ("fin: ~", "Rien dans cette section."),
+            (
+                "",
+                "À chaque passage d'une section, son texte repart du début et tourne jusqu'à \
+                 la fin du passage. Ce qui précède la première ligne « nom: » se joue dans les \
+                 sections qui n'ont pas leur texte. Sans aucune ligne « nom: », le module \
+                 tourne en boucle d'un bout à l'autre du morceau.",
             ),
         ],
     ),
@@ -1391,6 +1429,14 @@ pub(crate) fn show_general_help(ui: &mut Ui) {
          champ y défile, à la molette ou par l'ascenseur ; pendant la lecture, il suit la \
          note jouée.",
         "Tab : entrer dans le groupe sélectionné, ou en sortir.",
+        "« ▤ Frise », dans la barre de lecture : la frise du morceau, en bas. Sa première ligne \
+         est la forme, à écrire dans le champ « Forme » : les sections dans l'ordre où elles \
+         se jouent, avec leur longueur en mesures (« intro@4 A@8 A B@8 A!2 »). Dessous, une \
+         ligne par Motif, Percussions ou Piano roll montre où il joue. Un clic dans la frise \
+         place la lecture ; un clic sur une section la joue en boucle, un second la libère. \
+         « M » coupe une piste, « S » la laisse seule.",
+        "Dans un Motif ou des Percussions, une ligne « A: » ouvre ce que le module joue dans \
+         la section A du morceau. Changer la forme suffit alors à réarranger le morceau.",
         "« Fichier › Importer un fichier MIDI… » : un nouveau projet tiré d'un fichier .mid, \
          avec un Motif par piste, son instrument (ou une Batterie MIDI pour le canal 10) et \
          un module Tempo si le tempo change. « Annuler » rend le projet d'avant.",
