@@ -210,6 +210,9 @@ impl EarApp {
             .and_then(|json| Patch::from_json(&json).ok())
             .unwrap_or_else(Patch::default_synth);
         let mut editor = PatchEditor::new(&patch, data_dir().join("Presets"));
+        // La barre d'outils va au-dessus de celle de lecture, qui prend les
+        // boutons d'édition.
+        editor.set_separate_toolbar(true);
         let noted_project = last_project().map(|(file, saved)| {
             editor.set_project(file.clone(), saved);
             file
@@ -615,20 +618,12 @@ impl EarApp {
         }
     }
 
-    /// Barre du haut : projet, lecture, tempo, état des périphériques.
-    fn transport(&mut self, ui: &mut egui::Ui) {
+    /// Barre de lecture : lecture, tempo, état des périphériques, puis
+    /// Annuler, Rétablir et Couper les notes. Le nom du projet est dans la
+    /// barre de titre de la fenêtre.
+    fn transport(&mut self, ui: &mut egui::Ui) -> Vec<ear_ui::Change> {
+        let mut changes = Vec::new();
         ui.horizontal(|ui| {
-            let name = self.editor.project_name();
-            let project = if self.editor.is_modified(&self.patch) {
-                ui.label(egui::RichText::new(format!("{name} •")).strong())
-                    .on_hover_text("Modifications non enregistrées (⌘S pour enregistrer).")
-            } else {
-                ui.label(egui::RichText::new(name).strong())
-            };
-            if let Some(file) = self.editor.project_file() {
-                project.on_hover_text(file.display().to_string());
-            }
-            ui.separator();
             let typing = ui.ctx().wants_keyboard_input();
             let space =
                 !typing && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Space));
@@ -760,7 +755,10 @@ impl EarApp {
                 self.midi_out.reset();
                 self.last_scan = None;
             }
+            ui.separator();
+            changes = self.editor.edit_buttons(ui, &mut self.patch);
         });
+        changes
     }
 }
 
@@ -769,12 +767,22 @@ impl eframe::App for EarApp {
         self.update_devices();
         self.follow_programs();
         self.serve_remote();
-        egui::TopBottomPanel::top("ear-transport").show(ctx, |ui| self.transport(ui));
+        // La barre d'outils de l'éditeur, puis celle de lecture.
+        let mut changes = egui::TopBottomPanel::top("ear-toolbar")
+            .show(ctx, |ui| self.editor.toolbar_row(ui, &mut self.patch))
+            .inner;
+        changes.extend(
+            egui::TopBottomPanel::top("ear-transport")
+                .show(ctx, |ui| self.transport(ui))
+                .inner,
+        );
         read_meters(&self.handle.lock(), &self.patch, &mut self.editor);
         self.editor.set_recorders(self.recorders.status());
-        let changes = egui::CentralPanel::default()
-            .show(ctx, |ui| self.editor.show(ui, &mut self.patch))
-            .inner;
+        changes.extend(
+            egui::CentralPanel::default()
+                .show(ctx, |ui| self.editor.show(ui, &mut self.patch))
+                .inner,
+        );
         forward_changes(
             &mut self.handle.lock(),
             &self.patch,

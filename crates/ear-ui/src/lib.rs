@@ -71,6 +71,8 @@ pub struct PatchEditor {
     selected: Vec<SnarlId>,
     /// Le patch tel que l'éditeur l'a laissé à la fin de la dernière image.
     mirror: Patch,
+    /// La barre d'outils est dessinée hors de [`PatchEditor::show`].
+    separate_toolbar: bool,
     history: History,
     presets: PresetStore,
     preset_name: String,
@@ -261,6 +263,7 @@ impl PatchEditor {
             snarl: build_snarl(patch, &[]),
             selected: Vec::new(),
             mirror: patch.clone(),
+            separate_toolbar: false,
             history: History::new(patch),
             presets: PresetStore::new(presets_dir),
             preset_name: String::new(),
@@ -1071,23 +1074,52 @@ impl PatchEditor {
         });
     }
 
+    /// Annuler, Rétablir et Couper les notes. L'application les place dans
+    /// sa propre barre (voir [`PatchEditor::set_separate_toolbar`]).
+    pub fn edit_buttons(&mut self, ui: &mut Ui, patch: &mut Patch) -> Vec<Change> {
+        let mut changes = Vec::new();
+        let undo = ui
+            .add_enabled(self.history.can_undo(), egui::Button::new("⮪"))
+            .on_hover_text("Annuler (⌘Z)");
+        if undo.clicked() {
+            changes.extend(self.undo(patch));
+        }
+        let redo = ui
+            .add_enabled(self.history.can_redo(), egui::Button::new("⮫"))
+            .on_hover_text("Rétablir (⇧⌘Z)");
+        if redo.clicked() {
+            changes.extend(self.redo(patch));
+        }
+        let panic = ui
+            .button("Couper les notes")
+            .on_hover_text("Relâche toutes les notes, y compris une note restée bloquée.");
+        if panic.clicked() {
+            changes.extend(self.all_notes_off());
+        }
+        changes
+    }
+
+    /// La barre d'outils (Fichier, Presets, Script, Aide…) et les boutons
+    /// d'édition sont dessinés par l'application, hors de
+    /// [`PatchEditor::show`] : avec [`PatchEditor::toolbar_row`] et
+    /// [`PatchEditor::edit_buttons`].
+    pub fn set_separate_toolbar(&mut self, separate: bool) {
+        self.separate_toolbar = separate;
+    }
+
+    /// La barre d'outils seule, pour une application qui la place elle-même.
+    pub fn toolbar_row(&mut self, ui: &mut Ui, patch: &mut Patch) -> Vec<Change> {
+        let mut changes = Vec::new();
+        self.toolbar(ui, patch, &mut changes);
+        changes
+    }
+
     fn toolbar(&mut self, ui: &mut Ui, patch: &mut Patch, changes: &mut Vec<Change>) {
         ui.horizontal(|ui| {
-            let undo = ui.add_enabled(self.history.can_undo(), egui::Button::new("Annuler"));
-            if undo.clicked() {
-                changes.extend(self.undo(patch));
+            if !self.separate_toolbar {
+                changes.extend(self.edit_buttons(ui, patch));
+                ui.separator();
             }
-            let redo = ui.add_enabled(self.history.can_redo(), egui::Button::new("Rétablir"));
-            if redo.clicked() {
-                changes.extend(self.redo(patch));
-            }
-            let panic = ui
-                .button("Couper les notes")
-                .on_hover_text("Relâche toutes les notes, y compris une note restée bloquée.");
-            if panic.clicked() {
-                changes.extend(self.all_notes_off());
-            }
-            ui.separator();
 
             ui.menu_button("Fichier", |ui| {
                 let item = |ui: &mut Ui, label: &str, shortcut: Option<&KeyboardShortcut>| {
@@ -1232,7 +1264,9 @@ impl PatchEditor {
         } else if !typing && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab)) {
             self.toggle_group(&selected, patch);
         }
-        self.toolbar(ui, patch, &mut changes);
+        if !self.separate_toolbar {
+            self.toolbar(ui, patch, &mut changes);
+        }
         self.navigation(ui, patch, &selected, &mut changes);
         self.script_window(ui, patch, &mut changes);
         self.help_window(ui);

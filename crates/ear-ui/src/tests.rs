@@ -2091,3 +2091,49 @@ fn the_keyboard_names_the_notes_played_beside_its_keys() {
     assert!(texts.iter().any(|text| text == "+ 3"), "{texts:?}");
     assert_eq!(silent, many);
 }
+
+#[test]
+fn a_separate_toolbar_leaves_the_editor_and_its_buttons_still_undo() {
+    let mut patch = Patch::new();
+    let mut editor = editor(&patch);
+    editor.set_separate_toolbar(true);
+    let ctx = egui::Context::default();
+    let seen = frame_seen(&ctx, &mut editor, &mut patch, Modifiers::NONE, Vec::new());
+    let texts: Vec<&str> = seen.texts.iter().map(|(text, ..)| text.as_str()).collect();
+    assert!(
+        !texts.contains(&"Fichier") && !texts.contains(&"⮪"),
+        "{texts:?}"
+    );
+    assert!(texts.contains(&"Patch principal"));
+    // Un module ajouté, puis retiré par le bouton d'annulation.
+    patch.add_node(ModuleKind::Lfo, [0.0, 0.0]);
+    frame(&ctx, &mut editor, &mut patch);
+    frame(&ctx, &mut editor, &mut patch);
+    let mut drawn = Vec::new();
+    let mut undone = Vec::new();
+    for click in [None, Some(true), Some(false)] {
+        let mut input = egui::RawInput::default();
+        if let (Some(pressed), Some(&(_, at))) = (click, drawn.first()) {
+            let at: egui::Pos2 = at;
+            input.events.push(egui::Event::PointerMoved(at));
+            input.events.push(button(at, pressed, Modifiers::NONE));
+        }
+        let output = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.horizontal(|ui| undone.extend(editor.edit_buttons(ui, &mut patch)));
+            });
+        });
+        drawn = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == "⮪" => {
+                    Some(((), text.pos + text.galley.size() / 2.0))
+                }
+                _ => None,
+            })
+            .collect();
+    }
+    assert!(undone.contains(&Change::Structure), "{undone:?}");
+    assert!(patch.nodes().is_empty());
+}
