@@ -1395,8 +1395,10 @@ fn join_rests(measures: Vec<String>) -> Vec<String> {
     let mut joined = Vec::new();
     let mut measures = measures.into_iter().peekable();
     while let Some(measure) = measures.next() {
+        // Une durée ou une répétition s'écrit jusqu'à 64 : au-delà, un
+        // second groupe prend la suite.
         let mut count = 1;
-        while measures.next_if_eq(&measure).is_some() {
+        while count < 64 && measures.next_if_eq(&measure).is_some() {
             count += 1;
         }
         joined.push(match (measure.as_str(), count) {
@@ -2045,5 +2047,36 @@ mod section_tests {
         let pattern = parse_pattern_in("A: c3*64, e3*64", 0, &form).unwrap();
         assert_eq!(pattern.notes.len(), MAX_SONG_NOTES);
         assert_eq!(pattern.cycles, 1024);
+    }
+}
+
+#[cfg(test)]
+mod long_rest_tests {
+    use super::*;
+
+    #[test]
+    fn a_long_silence_is_written_in_groups_the_reader_accepts() {
+        // Une note, cent mesures de silence, puis la même mesure cent fois.
+        let note = |bar: u32| ClipNote {
+            start: (bar * 4) as f32,
+            length: 1.0,
+            note: 60,
+            velocity: 1.0,
+            controls: [0.0; 3],
+        };
+        let mut notes = vec![note(0)];
+        notes.extend((101..201).map(note));
+        let options = WriteOptions {
+            bars: Some(201),
+            lines: true,
+            ..WriteOptions::default()
+        };
+        let text = write_pattern_with(&notes, options);
+        assert!(text.contains("~@64") && text.contains("~@36"), "{text}");
+        assert!(text.contains("!64") && text.contains("!36"), "{text}");
+        let pattern = parse_pattern(&text, 0).unwrap();
+        assert_eq!(pattern.cycles, 201);
+        assert_eq!(pattern.notes.len(), 101);
+        assert!((pattern.notes[1].start - 404.0).abs() < 1e-6);
     }
 }
