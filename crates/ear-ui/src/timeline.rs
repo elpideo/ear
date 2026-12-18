@@ -8,8 +8,8 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use ear_patch::{
-    BEATS_PER_BAR, Form, MAX_SONG_BARS, ModuleKind, Node, NodeId, PIANO_ROLL_BARS, Patch, Pattern,
-    PatternNote, PlaybackLoop, parse_form,
+    Form, MAX_SONG_BARS, ModuleKind, Node, NodeId, PIANO_ROLL_BARS, Patch, Pattern, PatternNote,
+    PlaybackLoop, parse_form,
 };
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
 
@@ -92,6 +92,7 @@ impl PatternCache {
             .to_bits()
             .hash(&mut hasher);
         form_text.hash(&mut hasher);
+        form.signature.hash(&mut hasher);
         let key = hasher.finish();
         if self.unfolded.len() >= CACHED && !self.unfolded.contains_key(&key) {
             self.unfolded.clear();
@@ -114,7 +115,7 @@ struct Track {
 }
 
 /// Notes d'un piano roll, comme un motif qui boucle sur sa longueur.
-fn roll_pattern(node: &Node) -> Pattern {
+fn roll_pattern(node: &Node, bar: f64) -> Pattern {
     let bars = node.param("bars").unwrap_or(0.0) as usize;
     Pattern {
         notes: node
@@ -130,6 +131,7 @@ fn roll_pattern(node: &Node) -> Pattern {
             })
             .collect(),
         cycles: PIANO_ROLL_BARS.get(bars).copied().unwrap_or(1) as u64,
+        bar,
     }
 }
 
@@ -159,7 +161,7 @@ fn tracks(
         }
         let notes = match node.kind {
             kind if kind.plays_pattern() => cache.get(node, form.0, form.1),
-            ModuleKind::PianoRoll => Arc::new(Unfolded::new(roll_pattern(node))),
+            ModuleKind::PianoRoll => Arc::new(Unfolded::new(roll_pattern(node, form.1.bar()))),
             _ => continue,
         };
         out.push(Track {
@@ -210,6 +212,8 @@ struct Layout {
     pinned: Pos2,
     bar_width: f32,
     bars: u64,
+    /// Longueur d'une mesure, en temps.
+    bar: f64,
     tracks: usize,
     sections: bool,
 }
@@ -221,7 +225,7 @@ impl Layout {
     }
 
     fn x_of(&self, beats: f64) -> f32 {
-        self.lanes_left() + (beats / f64::from(BEATS_PER_BAR)) as f32 * self.bar_width
+        self.lanes_left() + (beats / self.bar) as f32 * self.bar_width
     }
 
     fn row_top(&self, row: usize) -> f32 {
@@ -312,8 +316,8 @@ impl PatchEditor {
         let bar_width = fit * self.timeline_zoom;
         let step = self.timeline_zoom_step.take();
         let playing = self.playhead.map(|beats| {
-            let song = bars as f64 * f64::from(BEATS_PER_BAR);
-            (beats.rem_euclid(song) / f64::from(BEATS_PER_BAR)) as f32 * bar_width
+            let song = bars as f64 * form.bar();
+            (beats.rem_euclid(song) / form.bar()) as f32 * bar_width
         });
         let mut scroll = None;
         let mut zoomed = None;
@@ -366,6 +370,7 @@ impl PatchEditor {
                 pinned: pos2(rect.left().max(clip.left()), rect.top().max(clip.top())),
                 bar_width,
                 bars,
+                bar: form.bar(),
                 tracks: shown.len(),
                 sections: !form.is_empty(),
             };
@@ -408,7 +413,7 @@ impl PatchEditor {
             self.timeline_scroll = scroll;
             ui.ctx().request_repaint();
         }
-        let beats = f64::from(BEATS_PER_BAR);
+        let beats = form.bar();
         let mute = |patch: &mut Patch, track: &Track, muted: bool| {
             if let Some(level) = patch.subpatch_mut(&track.path) {
                 let _ = level.set_muted(track.id, muted);
@@ -480,7 +485,7 @@ impl PatchEditor {
             let summary = if form.is_empty() {
                 "pas de forme : chaque motif tourne en boucle".to_owned()
             } else {
-                let seconds = form.bars() as f32 * BEATS_PER_BAR * 60.0 / patch.tempo();
+                let seconds = form.beats() as f32 * 60.0 / patch.tempo();
                 format!(
                     "{} mesures · {}:{:02}",
                     form.bars(),
@@ -541,7 +546,7 @@ impl PatchEditor {
         let visuals = ui.visuals();
         let painter = ui.painter_at(layout.rect.intersect(ui.clip_rect()));
         let clip = painter.clip_rect();
-        let beats_per_bar = f64::from(BEATS_PER_BAR);
+        let beats_per_bar = layout.bar;
         let lanes = Rect::from_min_max(
             pos2(layout.lanes_left(), layout.row_top(0)),
             layout.rect.max,
@@ -569,7 +574,7 @@ impl PatchEditor {
         }
         // Chaque section teinte ses mesures, sur toute la hauteur.
         for part in &form.parts {
-            let (start, end) = part.beats();
+            let (start, end) = form.span(part);
             let rect = Rect::from_min_max(
                 pos2(layout.x_of(start), lanes.top()),
                 pos2(layout.x_of(end), lanes.bottom()),
@@ -628,7 +633,7 @@ impl PatchEditor {
             }
         }
         // Boucle de lecture : ses mesures éclairées.
-        let looped = playback_loop.beats().map(|(start, end)| {
+        let looped = playback_loop.beats(layout.bar).map(|(start, end)| {
             Rect::from_min_max(
                 pos2(layout.x_of(start), layout.pinned.y),
                 pos2(layout.x_of(end.min(song)), lanes.bottom()),
@@ -646,7 +651,7 @@ impl PatchEditor {
         );
         painter.rect_filled(head, 0.0, visuals.panel_fill);
         for (rank, part) in form.parts.iter().enumerate() {
-            let (start, end) = part.beats();
+            let (start, end) = form.span(part);
             let rect = Rect::from_min_max(
                 pos2(layout.x_of(start) + 0.5, top + 1.0),
                 pos2(layout.x_of(end) - 0.5, top + HEADER - 1.0),
@@ -966,6 +971,40 @@ mod tests {
     }
 
     #[test]
+    fn the_timeline_counts_bars_in_the_time_signature_of_the_song() {
+        // En 3/4, la mesure 5 commence au treizième temps.
+        let (mut patch, [_, lead, _]) = song();
+        patch.set_time_signature("3/4".parse().unwrap());
+        let mut editor = editor(&patch);
+        let ctx = egui::Context::default();
+        draw(&ctx, &mut editor, &mut patch, Vec::new());
+        let drawn = draw(&ctx, &mut editor, &mut patch, Vec::new());
+        let lane = pos2(drawn.find("5").x + 2.0, drawn.find("Chant").y + 4.0);
+        assert_eq!(
+            click(&ctx, &mut editor, &mut patch, lane),
+            [Change::Seek(12.0)]
+        );
+        let b = drawn.find("B") + vec2(3.0, 3.0);
+        assert_eq!(
+            click(&ctx, &mut editor, &mut patch, b),
+            [Change::Seek(12.0)]
+        );
+        assert_eq!(patch.playback_loop().beats(patch.bar()), Some((12.0, 18.0)));
+        // Le motif déroulé change avec le chiffrage : il n'est pas repris
+        // de celui du 4/4.
+        let mut cache = PatternCache::default();
+        let mut unfolded = |patch: &Patch| {
+            let form = patch.form();
+            let notes = cache.get(patch.node(lead).unwrap(), patch.form_text(), &form);
+            notes.pattern.length()
+        };
+        // Dix mesures (A dure quatre mesures à chaque passage).
+        assert_eq!(unfolded(&patch), 30.0);
+        patch.set_time_signature("4/4".parse().unwrap());
+        assert_eq!(unfolded(&patch), 40.0);
+    }
+
+    #[test]
     fn rows_are_muted_and_soloed_from_the_timeline_and_undo_gives_them_back() {
         let (mut patch, [bass, lead, drums]) = song();
         // Une piste rangée dans un groupe se coupe aussi.
@@ -1143,7 +1182,7 @@ mod tests {
         let mut roll = Patch::new();
         let id = roll.add_node(ModuleKind::PianoRoll, [0.0, 0.0]);
         roll.set_param(id, "bars", 2.0).unwrap();
-        assert_eq!(roll_pattern(roll.node(id).unwrap()).cycles, 4);
+        assert_eq!(roll_pattern(roll.node(id).unwrap(), 4.0).cycles, 4);
         assert_eq!(ruler_step(40.0), 1);
         assert_eq!(ruler_step(10.0), 4);
     }

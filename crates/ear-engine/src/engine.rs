@@ -1042,6 +1042,71 @@ mod tests {
     }
 
     #[test]
+    fn a_curve_written_in_beats_follows_the_playback_position() {
+        // Coupure du filtre que pilote la courbe, un instant plus tard.
+        let cutoff = |engine: &mut Engine, handle: &EngineHandle, patch: &Patch| {
+            let layout = crate::meter_layout(patch).unwrap();
+            let filter = patch.nodes().iter().find(|n| n.kind == ModuleKind::Filter);
+            run(engine, 0.1);
+            let slot = layout.param_slot(filter.unwrap().id.0, 0).unwrap();
+            handle.meters().param_value(slot).unwrap()
+        };
+        // À 120 bpm : quatre temps à 100, quatre à 200, huit à 300.
+        let (patch, ..) = curve_patch("100@4t 200@1m 300@8t");
+        {
+            let (mut handle, mut engine) = engine(48_000.0);
+            engine.install(compile(&patch).unwrap());
+            handle.set_playback(true, 120.0).unwrap();
+            assert_eq!(cutoff(&mut engine, &handle, &patch), 100.0);
+            // La lecture placée au dixième temps : la courbe y est aussi.
+            handle.seek(10.0).unwrap();
+            assert_eq!(cutoff(&mut engine, &handle, &patch), 300.0);
+            handle.seek(5.0).unwrap();
+            assert_eq!(cutoff(&mut engine, &handle, &patch), 200.0);
+            // Une boucle sur la deuxième mesure : la courbe y reste, tour
+            // après tour.
+            handle.set_loop(Some((4.0, 8.0))).unwrap();
+            for _ in 0..30 {
+                assert_eq!(cutoff(&mut engine, &handle, &patch), 200.0);
+            }
+            handle.set_loop(None).unwrap();
+            // Passé sa fin, la courbe en boucle recommence avec le morceau.
+            handle.seek(17.0).unwrap();
+            assert_eq!(cutoff(&mut engine, &handle, &patch), 100.0);
+        }
+        // Écrite en secondes, elle compte le temps écoulé : la lecture
+        // déplacée ne la déplace pas.
+        let (patch, ..) = curve_patch("100@2s 200@2s 300@4s");
+        let (mut handle, mut engine) = engine(48_000.0);
+        engine.install(compile(&patch).unwrap());
+        handle.set_playback(true, 120.0).unwrap();
+        run(&mut engine, 0.1);
+        handle.seek(10.0).unwrap();
+        assert_eq!(cutoff(&mut engine, &handle, &patch), 100.0);
+    }
+
+    #[test]
+    fn a_tempo_written_in_beats_follows_the_playback_position() {
+        let (mut handle, mut engine) = engine(48_000.0);
+        engine.install(compile(&tempo_program("60@4t 120@2m 90@4t", false)).unwrap());
+        handle.set_playback(true, 90.0).unwrap();
+        engine.process(&mut [0.0; 4_800]);
+        assert_eq!(handle.meters().tempo(), 60.0);
+        // La lecture placée dans la deuxième mesure : son tempo.
+        handle.seek(6.0).unwrap();
+        engine.process(&mut [0.0; 4_800]);
+        assert_eq!(handle.meters().tempo(), 120.0);
+        assert_eq!(handle.meters().program_segment(), Some(1));
+        // Revenue au début : le premier tempo, et non le dernier joué.
+        handle.seek(1.0).unwrap();
+        engine.process(&mut [0.0; 4_800]);
+        assert_eq!(handle.meters().tempo(), 60.0);
+        handle.seek(13.0).unwrap();
+        engine.process(&mut [0.0; 4_800]);
+        assert_eq!(handle.meters().tempo(), 90.0);
+    }
+
+    #[test]
     fn a_curve_cut_by_its_jack_gives_the_knob_back_and_stays_in_time() {
         let (mut patch, curve, filter) = curve_patch("100@1s 200@1s 300@10s");
         patch.set_param(filter, "cutoff", 4_000.0).unwrap();

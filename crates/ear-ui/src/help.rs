@@ -33,17 +33,24 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
              durée, une mesure. « 90..140@2m » part de 90 et monte à 140 ; « [ … ]!4 » \
              joue un groupe quatre fois ; « // » commence un commentaire. Dès la \
              lecture, le tempo suit le programme, et le segment joué s'allume dans le \
-             texte. À la fin, il recommence ou garde son dernier tempo, selon « Boucle ».",
+             texte. À la fin, il recommence ou garde son dernier tempo, selon « Boucle ». \
+             Écrit tout entier en temps ou en mesures, le programme du tempo du patch \
+             suit la position de lecture : la placer dans la frise ou boucler un passage \
+             donne le tempo de l'endroit. Avec des durées en secondes, il compte le temps \
+             écoulé depuis le lancement.",
             "« Temps » vaut 1 pendant la première moitié de chaque temps, « Mesure » \
-             pendant celle du premier temps de chaque mesure de quatre temps, lecture \
+             pendant celle du premier temps de chaque mesure du morceau, lecture \
              lancée : branchez-les sur le gate d'une enveloppe ou d'un échantillonneur \
              pour jouer en rythme.",
         ),
         ModuleKind::Curve => (
             "Des valeurs dans le temps, écrites comme le programme du module « Tempo » : \
              « 0..1@2s 1@1m >0@4t » monte de 0 à 1 en 2 secondes, tient 1 pendant une \
-             mesure, puis redescend à 0 en 4 temps. Elle part du début à chaque lecture ; \
-             si son entrée « Déclencheur » est câblée, chaque front montant la relance, \
+             mesure, puis redescend à 0 en 4 temps. Écrite tout entière en temps ou en \
+             mesures, elle suit la position de lecture : placer la lecture dans la frise \
+             ou boucler un passage donne la valeur de l'endroit. Avec des durées en \
+             secondes, elle part du début à chaque lecture et compte le temps écoulé. Si \
+             son entrée « Déclencheur » est câblée, chaque front montant la relance, \
              lecture lancée ou non. À la fin, elle recommence ou garde sa dernière valeur, \
              selon « Boucle ». Pendant qu'elle joue, l'étape en cours s'allume dans le \
              texte.",
@@ -1035,7 +1042,7 @@ pub(crate) fn param_help(kind: ModuleKind, param: &str) -> Option<&'static str> 
              la noire) et un peu moins fort, par des écarts tirés au hasard. Ils sont les \
              mêmes à chaque tour de la boucle ; « Hasard » en donne d'autres."
         }
-        (ModuleKind::PianoRoll, "bars") => "Longueur de la boucle, en mesures de quatre temps.",
+        (ModuleKind::PianoRoll, "bars") => "Longueur de la boucle, en mesures du morceau.",
         (ModuleKind::Oscillator | ModuleKind::Lfo, "waveform") => "Forme de l'onde.",
         (ModuleKind::Oscillator, "fm") => "Profondeur de la modulation reçue sur l'entrée « FM ».",
         (ModuleKind::Harmonics, "level1") => "Niveau de la fondamentale, la note elle-même.",
@@ -1460,9 +1467,17 @@ pub(crate) fn show_general_help(ui: &mut Ui) {
          elle défile pour garder la position de lecture à l'écran.",
         "Dans un Motif ou des Percussions, une ligne « A: » ouvre ce que le module joue dans \
          la section A du morceau. Changer la forme suffit alors à réarranger le morceau.",
+        "Le bouton « 4/4 » de la barre de lecture règle le chiffrage de mesure : les \
+         chiffrages courants, ou un nombre de temps et la valeur de chacun. Motifs, piano \
+         rolls, boucle, frise et durées en mesures des programmes comptent avec lui ; le \
+         tempo reste donné à la noire. Un seul chiffrage par morceau.",
         "« Fichier › Importer un fichier MIDI… » : un nouveau projet tiré d'un fichier .mid, \
-         avec un Motif par piste, son instrument (ou une Batterie MIDI pour le canal 10) et \
-         un module Tempo si le tempo change. « Annuler » rend le projet d'avant.",
+         avec un Motif par piste et par instrument, son Instrument (ou une Batterie MIDI \
+         pour le canal 10), le chiffrage du fichier et un module Tempo si le tempo change. \
+         Volume, expression, panoramique, pitch bend et réverbération des canaux sont \
+         repris : en réglages, ou en modules Courbe quand ils bougent. Les marqueurs du \
+         fichier, ou la longueur d'un morceau trop long pour un seul motif, en font les \
+         sections de la forme. « Annuler » rend le projet d'avant.",
         "« ? » en haut d'un module : son aide. « − » / « + » : masquer ou afficher ses \
          réglages. « × » : le supprimer.",
     ] {

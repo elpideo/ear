@@ -1,5 +1,6 @@
 //! Langage des motifs du module « Motif » : une suite de notes écrite dans
-//! la mini-notation de Strudel. Un cycle dure une mesure de quatre temps.
+//! la mini-notation de Strudel. Un cycle dure une mesure du morceau (quatre
+//! temps en 4/4, voir [`crate::TimeSignature`]).
 //!
 //! ```text
 //! c3 e3 g3 ~           // quatre pas égaux dans le cycle, le dernier muet
@@ -111,6 +112,8 @@ pub struct Pattern {
     pub notes: Vec<PatternNote>,
     /// Longueur de la boucle, en cycles (mesures).
     pub cycles: u64,
+    /// Longueur d'un cycle, en temps : celle d'une mesure du morceau.
+    pub bar: f64,
 }
 
 impl Default for Pattern {
@@ -118,6 +121,7 @@ impl Default for Pattern {
         Self {
             notes: Vec::new(),
             cycles: 1,
+            bar: f64::from(BEATS_PER_BAR),
         }
     }
 }
@@ -125,7 +129,7 @@ impl Default for Pattern {
 impl Pattern {
     /// Longueur de la boucle, en temps.
     pub fn length(&self) -> f64 {
-        self.cycles as f64 * f64::from(BEATS_PER_BAR)
+        self.cycles as f64 * self.bar
     }
 
     /// Plus grand nombre de notes jouées en même temps (au moins 1).
@@ -295,12 +299,14 @@ fn parse_span(
     span: Range<usize>,
     seed: u64,
     drums: bool,
+    bar: f64,
 ) -> Result<Pattern, ProgramError> {
     let shift = |range: Range<usize>| range.start + span.start..range.end + span.start;
-    let mut pattern = parse(&text[span.clone()], seed, drums).map_err(|error| ProgramError {
-        span: shift(error.span),
-        message: error.message,
-    })?;
+    let mut pattern =
+        parse(&text[span.clone()], seed, drums, bar).map_err(|error| ProgramError {
+            span: shift(error.span),
+            message: error.message,
+        })?;
     for note in &mut pattern.notes {
         note.span = shift(note.span.clone());
     }
@@ -316,11 +322,13 @@ fn arrange(
     drums: bool,
     form: Option<&Form>,
 ) -> Result<Pattern, ProgramError> {
+    // Un cycle dure une mesure du morceau.
+    let bar = form.map_or(f64::from(BEATS_PER_BAR), Form::bar);
     let sections = pattern_sections(text);
     if sections.blocks.is_empty() {
-        return parse(text, seed, drums);
+        return parse(text, seed, drums, bar);
     }
-    let common = parse_span(text, sections.common.clone(), seed, drums)?;
+    let common = parse_span(text, sections.common.clone(), seed, drums, bar)?;
     let mut blocks = Vec::with_capacity(sections.blocks.len());
     for (rank, block) in sections.blocks.iter().enumerate() {
         let earlier = &sections.blocks[..rank];
@@ -331,7 +339,7 @@ fn arrange(
                 message: format!("la section « {name} » est écrite deux fois"),
             });
         }
-        blocks.push(parse_span(text, block.body.clone(), seed, drums)?);
+        blocks.push(parse_span(text, block.body.clone(), seed, drums, bar)?);
     }
     let Some(form) = form.filter(|form| !form.is_empty()) else {
         return Ok(if common.notes.is_empty() {
@@ -347,7 +355,7 @@ fn arrange(
             .iter()
             .position(|block| block.names.contains(&part.name));
         let block = written.map_or(&common, |rank| &blocks[rank]);
-        let (start, end) = part.beats();
+        let (start, end) = form.span(part);
         // Le texte de la section tourne jusqu'à la fin du passage.
         let mut turn = start;
         while turn < end - EPSILON && !block.notes.is_empty() {
@@ -372,6 +380,7 @@ fn arrange(
     Ok(Pattern {
         notes,
         cycles: form.bars(),
+        bar,
     })
 }
 
@@ -383,7 +392,7 @@ pub fn parse_percussion(text: &str, seed: u64) -> Result<Pattern, ProgramError> 
     arrange(text, seed, true, None)
 }
 
-fn parse(text: &str, seed: u64, drums: bool) -> Result<Pattern, ProgramError> {
+fn parse(text: &str, seed: u64, drums: bool, bar: f64) -> Result<Pattern, ProgramError> {
     let mut parser = Parser {
         text,
         position: 0,
@@ -419,7 +428,7 @@ fn parse(text: &str, seed: u64, drums: bool) -> Result<Pattern, ProgramError> {
             message: format!("motif trop dense : plus de {MAX_NOTES} notes par boucle"),
         });
     }
-    let beats = f64::from(BEATS_PER_BAR);
+    let beats = bar;
     // Une note longue (`:d` au-delà de 1) s'arrête à la fin de la boucle.
     let loop_end = cycles as f64;
     let mut notes: Vec<PatternNote> = query
@@ -445,7 +454,7 @@ fn parse(text: &str, seed: u64, drums: bool) -> Result<Pattern, ProgramError> {
         .filter(|n| n.length > EPSILON)
         .collect();
     notes.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.note.cmp(&b.note)));
-    Ok(Pattern { notes, cycles })
+    Ok(Pattern { notes, cycles, bar })
 }
 
 /// Suite de pas ; un pas seul est l'élément même, sans être coupé à la fin
@@ -1295,6 +1304,8 @@ pub struct WriteOptions {
     pub numbers: bool,
     /// Une mesure par ligne, et les mesures vides qui se suivent réunies.
     pub lines: bool,
+    /// Chiffrage : la longueur d'une mesure.
+    pub signature: crate::TimeSignature,
 }
 
 impl Default for WriteOptions {
@@ -1305,6 +1316,7 @@ impl Default for WriteOptions {
             loose_chords: false,
             numbers: false,
             lines: false,
+            signature: crate::TimeSignature::default(),
         }
     }
 }
@@ -1323,7 +1335,8 @@ pub fn write_pattern(notes: &[ClipNote]) -> String {
 /// Comme [`write_pattern`], écrit selon `options`.
 pub fn write_pattern_with(notes: &[ClipNote], options: WriteOptions) -> String {
     let grid = f64::from(options.steps_per_beat.max(1));
-    let bar = i64::from(options.steps_per_beat.max(1)) * f64::from(BEATS_PER_BAR) as i64;
+    // Pas par mesure : entier pour les chiffrages et les grilles d'Ear.
+    let bar = ((grid * options.signature.bar()).round() as i64).max(1);
     let limit = options.bars.map(|bars| bars.max(1) as i64 * bar);
     // Accords : notes de même début, même fin et même vélocité.
     let mut items: Vec<Item> = Vec::new();

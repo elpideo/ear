@@ -53,12 +53,61 @@ fn main() -> eframe::Result {
 
 /// Éclat du métronome à la position `beats` (en temps) : son intensité, de
 /// 1 au début du temps à 0 au quart du temps, et s'il s'agit du premier
-/// temps d'une mesure de quatre.
-fn beat_flash(beats: f64) -> (f32, bool) {
-    let phase = beats.rem_euclid(1.0);
+/// temps de la mesure. Les temps sont ceux du chiffrage : des croches en
+/// 6/8.
+fn beat_flash(beats: f64, signature: ear_patch::TimeSignature) -> (f32, bool) {
+    let step = 4.0 / f64::from(signature.unit);
+    let phase = (beats / step).rem_euclid(1.0);
     let strength = (1.0 - phase / 0.25).max(0.0) as f32;
-    let downbeat = beats.rem_euclid(4.0) < 1.0;
+    let downbeat = beats.rem_euclid(signature.bar()) < step;
     (strength, downbeat)
+}
+
+/// Chiffrage de mesure, dans la barre de lecture : un bouton qui le montre
+/// et ouvre les chiffrages courants, puis le nombre de temps et la valeur de
+/// note d'un chiffrage au choix. Renvoie le chiffrage choisi s'il change.
+fn signature_control(
+    ui: &mut egui::Ui,
+    signature: ear_patch::TimeSignature,
+) -> Option<ear_patch::TimeSignature> {
+    use ear_patch::TimeSignature;
+    let mut wanted = signature;
+    ui.menu_button(signature.to_string(), |ui| {
+        for (count, unit) in TimeSignature::COMMON {
+            let choice = TimeSignature { count, unit };
+            if ui
+                .selectable_label(choice == signature, choice.to_string())
+                .clicked()
+            {
+                wanted = choice;
+                ui.close_menu();
+            }
+        }
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::DragValue::new(&mut wanted.count)
+                    .range(1..=TimeSignature::MAX_COUNT)
+                    .speed(0.1),
+            )
+            .on_hover_text("Nombre de temps par mesure.");
+            ui.label("/");
+            for unit in TimeSignature::UNITS {
+                ui.selectable_value(&mut wanted.unit, unit, unit.to_string())
+                    .on_hover_text(
+                        "Valeur d'un temps : 2 la blanche, 4 la noire, 8 la croche, \
+                         16 la double croche.",
+                    );
+            }
+        });
+    })
+    .response
+    .on_hover_text(
+        "Chiffrage de mesure : le nombre de temps d'une mesure, et la valeur de chacun. \
+         Motifs, piano rolls, boucle et frise comptent leurs mesures avec lui ; le tempo \
+         reste donné à la noire.",
+    );
+    (wanted != signature).then_some(wanted)
 }
 
 /// Dossier des données d'Ear : presets, modules, session.
@@ -451,6 +500,7 @@ impl EarApp {
                     "playing": self.playing,
                     "tempo": self.patch.tempo(),
                     "playhead_beats": self.handle.lock().meters().beats(),
+                    "signature": self.patch.time_signature().to_string(),
                     "form": self.patch.form_text(),
                     "song_bars": self.patch.form().bars(),
                     "loop": {
@@ -532,6 +582,11 @@ impl EarApp {
                         changes.push(ear_ui::Change::Structure);
                     }
                 }
+                if let Some(signature) = args["signature"].as_str() {
+                    let signature = signature.parse().map_err(|e: String| e)?;
+                    self.patch.set_time_signature(signature);
+                    changes.push(ear_ui::Change::Structure);
+                }
                 if let Some(form) = args["form"].as_str() {
                     self.patch
                         .set_form(form.to_owned())
@@ -539,7 +594,7 @@ impl EarApp {
                     changes.push(ear_ui::Change::Structure);
                 }
                 if let Some(bar) = args["bar"].as_u64() {
-                    let beats = bar.saturating_sub(1) as f64 * f64::from(ear_patch::BEATS_PER_BAR);
+                    let beats = bar.saturating_sub(1) as f64 * self.patch.bar();
                     changes.push(ear_ui::Change::Seek(beats));
                 }
                 if let Some(playing) = args["playing"].as_bool() {
@@ -560,7 +615,7 @@ impl EarApp {
                 }
                 // La boucle d'abord : une lecture lancée en même temps part
                 // de son début.
-                let region = self.patch.playback_loop().beats();
+                let region = self.patch.playback_loop().beats(self.patch.bar());
                 if self.handle.lock().set_loop(region).is_ok() {
                     self.sent_loop = Some(region);
                 }
@@ -569,9 +624,10 @@ impl EarApp {
                 self.sent_tempo = sent.is_ok().then_some(tempo);
                 let playback_loop = self.patch.playback_loop();
                 format!(
-                    "{} à {} bpm ; boucle {} (mesures {} à {}).",
+                    "{} à {} bpm, en {} ; boucle {} (mesures {} à {}).",
                     if self.playing { "Lecture" } else { "Arrêt" },
                     self.patch.tempo(),
+                    self.patch.time_signature(),
                     if playback_loop.enabled {
                         "active"
                     } else {
@@ -645,7 +701,7 @@ impl EarApp {
             let bars = f64::from(region.end.saturating_sub(region.start) + 1);
             ui.weak(format!(
                 "{:.1} s",
-                bars * 4.0 * 60.0 / f64::from(self.patch.tempo())
+                bars * self.patch.bar() * 60.0 / f64::from(self.patch.tempo())
             ));
         });
         // La fin ne passe pas avant le départ : elle le suit.
@@ -675,7 +731,8 @@ impl EarApp {
             // premier temps de la mesure.
             let beats = self.handle.lock().meters().beats();
             let normal = ui.visuals().widgets.inactive.weak_bg_fill;
-            let fill = match beats.map(beat_flash) {
+            let signature = self.patch.time_signature();
+            let fill = match beats.map(|beats| beat_flash(beats, signature)) {
                 Some((strength, true)) => {
                     normal.lerp_to_gamma(ui.visuals().warn_fg_color, strength)
                 }
@@ -719,6 +776,11 @@ impl EarApp {
                     self.resync |= self.handle.lock().set_param(id, 0, tempo).is_err();
                 }
             }
+            if let Some(signature) = signature_control(ui, self.patch.time_signature()) {
+                self.patch.set_time_signature(signature);
+                // Motifs, piano rolls et programmes se recalent sur la mesure.
+                changes.push(ear_ui::Change::Structure);
+            }
             // Pendant un programme de tempo, le tempo joué à côté du réglage.
             let reading = {
                 let handle = self.handle.lock();
@@ -740,7 +802,7 @@ impl EarApp {
             self.loop_controls(ui);
             // La boucle, réglée ici ou venue d'un projet ouvert, suit le
             // patch.
-            let region = self.patch.playback_loop().beats();
+            let region = self.patch.playback_loop().beats(self.patch.bar());
             if self.sent_loop != Some(region) && self.handle.lock().set_loop(region).is_ok() {
                 self.sent_loop = Some(region);
             }
@@ -872,11 +934,83 @@ mod tests {
 
     #[test]
     fn the_metronome_flashes_at_each_beat_and_more_on_the_first() {
-        assert_eq!(beat_flash(0.0), (1.0, true));
-        assert_eq!(beat_flash(1.0), (1.0, false));
-        assert_eq!(beat_flash(4.0), (1.0, true));
-        assert_eq!(beat_flash(2.125), (0.5, false));
-        assert_eq!(beat_flash(2.5).0, 0.0);
+        let common = ear_patch::TimeSignature::default();
+        assert_eq!(beat_flash(0.0, common), (1.0, true));
+        assert_eq!(beat_flash(1.0, common), (1.0, false));
+        assert_eq!(beat_flash(4.0, common), (1.0, true));
+        assert_eq!(beat_flash(2.125, common), (0.5, false));
+        assert_eq!(beat_flash(2.5, common).0, 0.0);
+        // En 6/8, les temps sont des croches et la mesure dure trois noires.
+        let compound = "6/8".parse().unwrap();
+        assert_eq!(beat_flash(0.5, compound), (1.0, false));
+        assert_eq!(beat_flash(3.0, compound), (1.0, true));
+        assert_eq!(beat_flash(4.0, compound), (1.0, false));
+    }
+
+    #[test]
+    fn the_signature_button_offers_common_signatures_and_a_custom_one() {
+        use egui::{Event, PointerButton, Pos2, Rect, Shape, vec2};
+        let ctx = egui::Context::default();
+        let mut signature = ear_patch::TimeSignature::default();
+        let mut frames = 0;
+        // Dessine le bouton ; rend les textes à l'écran et leur place.
+        let mut draw = |events: Vec<Event>, signature: &mut ear_patch::TimeSignature| {
+            frames += 1;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))),
+                time: Some(f64::from(frames) * 0.4),
+                events,
+                ..Default::default()
+            };
+            let output = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    if let Some(chosen) = signature_control(ui, *signature) {
+                        *signature = chosen;
+                    }
+                });
+            });
+            let texts = output.shapes.iter().filter_map(|shape| match &shape.shape {
+                Shape::Text(text) => Some((text.galley.text().to_owned(), text.pos)),
+                _ => None,
+            });
+            texts.collect::<Vec<(String, Pos2)>>()
+        };
+        // Clic sur le texte `label` ; rend les textes de l'image d'après.
+        let mut click = |label: &str, signature: &mut ear_patch::TimeSignature| {
+            let seen = draw(Vec::new(), signature);
+            let found = seen.iter().find(|(text, _)| text == label);
+            let at = found
+                .unwrap_or_else(|| panic!("« {label} » absent : {seen:?}"))
+                .1
+                + vec2(3.0, 3.0);
+            let button = |pressed| Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            draw(vec![Event::PointerMoved(at)], signature);
+            draw(vec![button(true)], signature);
+            draw(vec![button(false)], signature);
+            draw(Vec::new(), signature)
+        };
+        // Le bouton montre le chiffrage ; ouvert, il propose les courants.
+        let open = click("4/4", &mut signature);
+        for common in ["3/4", "6/8", "7/8", "12/8"] {
+            assert!(
+                open.iter().any(|(text, _)| text == common),
+                "{common} {open:?}"
+            );
+        }
+        let chosen = click("6/8", &mut signature);
+        assert_eq!(signature.to_string(), "6/8");
+        // Le menu s'est refermé, et le bouton montre le nouveau chiffrage.
+        assert!(chosen.iter().any(|(text, _)| text == "6/8"), "{chosen:?}");
+        assert!(!chosen.iter().any(|(text, _)| text == "12/8"), "{chosen:?}");
+        // La valeur du temps se choisit à part : des doubles croches.
+        click("6/8", &mut signature);
+        click("16", &mut signature);
+        assert_eq!(signature.to_string(), "6/16");
     }
 
     #[test]

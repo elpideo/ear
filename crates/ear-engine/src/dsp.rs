@@ -515,6 +515,9 @@ pub(crate) struct PianoRoll {
     longest: f64,
     /// Longueur de la boucle, en noires.
     length: f64,
+    /// Longueur du piano roll en mesures, et d'une mesure en noires.
+    bars: f64,
+    bar: f64,
     /// Note en cours à l'échantillon précédent.
     playing: Option<usize>,
     /// Dernière hauteur jouée, tenue pendant les silences.
@@ -549,6 +552,8 @@ impl PianoRoll {
                 .fold(0.0, |longest, note| longest.max(f64::from(note.length))),
             notes,
             length: 4.0,
+            bars: 1.0,
+            bar: 4.0,
             playing: None,
             pitch: 0.0,
             velocity: 1.0,
@@ -698,10 +703,9 @@ pub(crate) struct Tempo {
     master: bool,
     /// Temps comptés depuis le début de la lecture, hors module maître.
     beats: f64,
+    /// Temps par mesure, pour la sortie « Mesure ».
+    bar: f64,
 }
-
-/// Temps par mesure, pour la sortie « Mesure ».
-const BEATS_PER_BAR: f64 = 4.0;
 
 impl Tempo {
     pub fn new() -> Self {
@@ -712,6 +716,7 @@ impl Tempo {
             was_playing: false,
             master: false,
             beats: 0.0,
+            bar: 4.0,
         }
     }
 
@@ -751,7 +756,14 @@ impl Tempo {
         };
         let seconds = beat.len() as f64 / f64::from(ctx.sample_rate);
         if playing {
-            self.timeline.advance(seconds, tempo / 60.0 * seconds);
+            if self.master && self.timeline.follows_beats() {
+                // Écrit en temps, le programme du maître suit la position
+                // de lecture : déplacée ou reprise en boucle, le tempo est
+                // celui de l'endroit.
+                self.timeline.locate(start + tempo / 60.0 * seconds);
+            } else {
+                self.timeline.advance(seconds, tempo / 60.0 * seconds);
+            }
             self.beats += tempo / 60.0 * seconds;
         }
         self.was_playing = playing;
@@ -765,7 +777,7 @@ impl Tempo {
             };
             // Ouvert pendant la première moitié du temps, lecture lancée.
             let on_beat = playing && at.rem_euclid(1.0) < 0.5;
-            let on_bar = playing && at.rem_euclid(BEATS_PER_BAR) < 0.5;
+            let on_bar = playing && at.rem_euclid(self.bar) < 0.5;
             *beat = f32::from(u8::from(on_beat));
             *bar = f32::from(u8::from(on_bar));
             *position = at.rem_euclid(f64::from(CLOCK_WRAP)) as f32;
@@ -774,7 +786,8 @@ impl Tempo {
 }
 
 /// Module « Courbe » : sort la valeur de son programme. Sans câble sur son
-/// déclencheur, il suit la lecture (et repart du début à chaque lecture) ;
+/// déclencheur, il suit la lecture (sa position si le programme est écrit en
+/// temps ou en mesures ; sinon le temps écoulé depuis son lancement) ;
 /// avec, chaque front montant le relance, lecture lancée ou non.
 #[derive(Clone, Debug)]
 pub(crate) struct Curve {
@@ -867,6 +880,12 @@ impl Curve {
                 self.timeline.restart();
             }
             self.running = transport.playing;
+            if transport.playing {
+                // Écrite en temps, la courbe suit la position de lecture,
+                // déplacée ou reprise en boucle ; en secondes, elle compte
+                // le temps écoulé.
+                self.timeline.locate(transport.beats);
+            }
         }
         self.was_playing = transport.playing;
         for (i, out) in out.iter_mut().enumerate() {
@@ -1132,6 +1151,19 @@ impl Processor {
         *current = timeline;
     }
 
+    /// Donne la longueur des mesures du morceau, en temps : celle des
+    /// mesures d'un piano roll, et de la sortie « Mesure » d'un tempo.
+    pub fn set_bar(&mut self, bar: f64) {
+        match self {
+            Processor::PianoRoll(roll) => {
+                roll.bar = bar.max(f64::EPSILON);
+                roll.length = roll.bar * roll.bars;
+            }
+            Processor::Tempo(tempo) => tempo.bar = bar.max(f64::EPSILON),
+            _ => {}
+        }
+    }
+
     /// Donne ses notes à un module « Motif » ou « Percussions » (`notes` trié par début, sur
     /// une boucle de `length` temps, réparties entre `voices` voix) ; sans
     /// effet ailleurs.
@@ -1182,7 +1214,8 @@ impl Processor {
             }
             (Processor::PianoRoll(roll), 0) => {
                 let bars = PIANO_ROLL_BARS.get(value.round() as usize).copied();
-                roll.length = 4.0 * bars.unwrap_or(1) as f64;
+                roll.bars = bars.unwrap_or(1) as f64;
+                roll.length = roll.bar * roll.bars;
             }
             (Processor::Pattern(roll), 0) => roll.gate = f64::from(value).clamp(0.0, 1.0),
             (Processor::Pattern(roll), 1) => roll.transpose = value.round(),

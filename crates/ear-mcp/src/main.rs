@@ -29,7 +29,7 @@ const INSTRUCTIONS: &str = "Ear est un environnement sonore modulaire : des modu
 pilotent l'application Ear ouverte. Commencez par ear_get_patch pour voir le patch (son script \
 et ses modules avec leurs identifiants), et ear_describe_modules pour les types de modules, \
 leurs ports, leurs réglages et la mini-notation du Motif. Les modifications s'annulent dans Ear \
-(Annuler). Une mesure a quatre temps ; un cycle de Motif dure une mesure.";
+(Annuler). Une mesure dure ce que dit le chiffrage du morceau (4/4 sans autre réglage, voir ear_transport) ; un cycle de Motif dure une mesure.";
 
 fn main() {
     let stdin = std::io::stdin();
@@ -117,7 +117,7 @@ fn tools() -> Value {
     json!([
         {
             "name": "ear_status",
-            "description": "État d'Ear : projet, lecture en cours, tempo, position de lecture (en temps), boucle, forme du morceau, sortie audio, claviers MIDI.",
+            "description": "État d'Ear : projet, lecture en cours, tempo, chiffrage de mesure, position de lecture (en temps), boucle, forme du morceau, sortie audio, claviers MIDI.",
             "inputSchema": { "type": "object", "properties": {} },
         },
         {
@@ -158,12 +158,13 @@ fn tools() -> Value {
         },
         {
             "name": "ear_transport",
-            "description": "Lance ou arrête la lecture, règle le tempo (bpm), la boucle de lecture (en mesures, comptées à partir de 1, fin comprise), la forme du morceau et la mesure d'où part la lecture. Seuls les champs donnés changent.",
+            "description": "Lance ou arrête la lecture, règle le tempo (bpm), le chiffrage de mesure, la boucle de lecture (en mesures, comptées à partir de 1, fin comprise), la forme du morceau et la mesure d'où part la lecture. Seuls les champs donnés changent.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "playing": { "type": "boolean" },
-                    "tempo": { "type": "number", "description": "Battements par minute." },
+                    "tempo": { "type": "number", "description": "Battements par minute, à la noire." },
+                    "signature": { "type": "string", "description": "Chiffrage de mesure, par exemple « 3/4 » ou « 6/8 » : de 1 à 32 temps, valant une ronde (1), une blanche (2), une noire (4), une croche (8) ou une double croche (16). Un cycle de motif dure une mesure." },
                     "form": { "type": "string", "description": "Forme du morceau : ses sections dans l'ordre, avec leur longueur en mesures, par exemple « intro@4 A@8 A B@8 A!2 ». Dans un module « pattern » ou « percussion », une ligne « A: » ouvre ce que le module joue dans la section A. Vide : pas de forme." },
                     "bar": { "type": "integer", "minimum": 1, "description": "Mesure où placer la lecture ; elle repartira de là." },
                     "loop": {

@@ -16,11 +16,24 @@ pub(crate) struct Timeline {
     position: f64,
     /// Le programme est fini (sans boucle) : la valeur reste la dernière.
     done: bool,
+    /// Fin de chaque segment, en temps depuis le début du programme, quand
+    /// toutes les durées sont écrites en temps ou en mesures : la place dans
+    /// le programme se déduit alors de la position de lecture. Vide sinon.
+    ends: Vec<f64>,
 }
 
 impl Timeline {
     pub fn new(segments: Vec<Segment>) -> Self {
+        let mut ends = Vec::new();
+        if segments.iter().all(|segment| segment.unit == Unit::Beats) {
+            let mut end = 0.0;
+            for segment in &segments {
+                end += f64::from(segment.length);
+                ends.push(end);
+            }
+        }
         Self {
+            ends,
             segments,
             start: 0.0,
             looping: true,
@@ -34,6 +47,42 @@ impl Timeline {
     pub fn restart(&mut self) {
         self.index = 0;
         self.position = 0.0;
+        self.done = false;
+    }
+
+    /// Le programme se place d'après la position de lecture : toutes ses
+    /// durées sont en temps ou en mesures.
+    pub fn follows_beats(&self) -> bool {
+        !self.ends.is_empty()
+    }
+
+    /// Place le programme là où il en est à `beats` temps du début du
+    /// morceau ; sans effet si [`Timeline::follows_beats`] ne tient pas. En
+    /// boucle, le programme se répète tout au long du morceau.
+    pub fn locate(&mut self, beats: f64) {
+        let Some(&total) = self.ends.last() else {
+            return;
+        };
+        // Une position à un cheveu de la fin d'un segment est déjà dans le
+        // suivant : les positions s'additionnent bloc après bloc.
+        let mut beats = beats.max(0.0) + 1e-9;
+        if beats >= total {
+            if !self.looping || total <= 0.0 {
+                self.index = self.segments.len() - 1;
+                self.position = f64::from(self.segments[self.index].length);
+                self.done = true;
+                return;
+            }
+            beats %= total;
+        }
+        let index = self.ends.partition_point(|&end| end <= beats);
+        let index = index.min(self.segments.len() - 1);
+        let start = match index {
+            0 => 0.0,
+            _ => self.ends[index - 1],
+        };
+        self.index = index;
+        self.position = (beats - start).max(0.0);
         self.done = false;
     }
 

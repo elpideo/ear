@@ -632,7 +632,7 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
         reading_total += readings.len();
         let curve = (node.kind == ModuleKind::Curve).then_some(curve_total);
         curve_total += usize::from(curve.is_some());
-        let segments = node.segments();
+        let segments = node.segments_in(form.bar());
         let pattern = &patterns[nodes.len()];
         let pattern_notes = node.played_from(pattern);
         nodes.push(GraphNode {
@@ -651,6 +651,7 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
                         processor.set_instrument(instrument.clone());
                     }
                     processor.set_identity(flat_node.id);
+                    processor.set_bar(form.bar());
                     processor.set_program(&segments);
                     processor.set_pattern(
                         &pattern_notes,

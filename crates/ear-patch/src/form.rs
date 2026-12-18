@@ -5,7 +5,7 @@
 //! ```
 //!
 //! - `A` : une section, nommée librement (lettres, chiffres, `_`, `'`) ;
-//! - `@8` : sa longueur, en mesures de quatre temps. Donnée une fois, elle
+//! - `@8` : sa longueur, en mesures du morceau. Donnée une fois, elle
 //!   vaut pour les autres passages de la section ; sans longueur nulle part,
 //!   [`DEFAULT_SECTION_BARS`] mesures ;
 //! - `!2` : la section jouée deux fois de suite ; `!` seul : une fois de
@@ -17,7 +17,7 @@
 
 use std::ops::Range;
 
-use crate::program::{BEATS_PER_BAR, ProgramError};
+use crate::program::ProgramError;
 
 /// Longueur d'une section qui n'en a reçu aucune, en mesures.
 pub const DEFAULT_SECTION_BARS: u64 = 4;
@@ -25,6 +25,73 @@ pub const DEFAULT_SECTION_BARS: u64 = 4;
 pub const MAX_SONG_BARS: u64 = 1024;
 /// Plus grand nombre de passages d'un morceau.
 const MAX_PARTS: usize = 512;
+
+/// Chiffrage de mesure : `count` temps par mesure, chacun valant une
+/// fraction `unit` de ronde. 3/4 : trois noires ; 6/8 : six croches.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct TimeSignature {
+    pub count: u8,
+    pub unit: u8,
+}
+
+impl Default for TimeSignature {
+    fn default() -> Self {
+        Self { count: 4, unit: 4 }
+    }
+}
+
+impl TimeSignature {
+    /// Valeurs de note admises au dénominateur.
+    pub const UNITS: [u8; 5] = [1, 2, 4, 8, 16];
+    /// Plus grand nombre de temps d'une mesure.
+    pub const MAX_COUNT: u8 = 32;
+    /// Chiffrages proposés d'emblée.
+    pub const COMMON: [(u8, u8); 9] = [
+        (2, 4),
+        (3, 4),
+        (4, 4),
+        (5, 4),
+        (6, 4),
+        (6, 8),
+        (7, 8),
+        (9, 8),
+        (12, 8),
+    ];
+
+    /// Chiffrage `count`/`unit`, s'il existe.
+    pub fn new(count: u8, unit: u8) -> Option<Self> {
+        let valid = (1..=Self::MAX_COUNT).contains(&count) && Self::UNITS.contains(&unit);
+        valid.then_some(Self { count, unit })
+    }
+
+    pub(crate) fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Longueur d'une mesure, en temps du tempo (noires) : 4 en 4/4, 3 en
+    /// 3/4 comme en 6/8, 3,5 en 7/8.
+    pub fn bar(&self) -> f64 {
+        f64::from(self.count) * 4.0 / f64::from(self.unit)
+    }
+}
+
+impl std::fmt::Display for TimeSignature {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}", self.count, self.unit)
+    }
+}
+
+impl std::str::FromStr for TimeSignature {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
+        let wrong = || format!("chiffrage « {text} » : attendu comme 3/4 ou 6/8");
+        let (count, unit) = text.trim().split_once('/').ok_or_else(wrong)?;
+        let count = count.trim().parse().map_err(|_| wrong())?;
+        let unit = unit.trim().parse().map_err(|_| wrong())?;
+        Self::new(count, unit).ok_or_else(wrong)
+    }
+}
 
 /// Passage d'une section dans le morceau.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -38,25 +105,35 @@ pub struct FormPart {
     pub span: Range<usize>,
 }
 
-impl FormPart {
-    /// Début et fin du passage, en temps depuis le début du morceau.
-    pub fn beats(&self) -> (f64, f64) {
-        let beats = f64::from(BEATS_PER_BAR);
-        (
-            self.start as f64 * beats,
-            (self.start + self.bars) as f64 * beats,
-        )
-    }
-}
-
 /// Forme déroulée : les passages, dans l'ordre. Vide : le morceau n'a pas de
 /// forme, et chaque motif tourne en boucle.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Form {
     pub parts: Vec<FormPart>,
+    /// Chiffrage du morceau : la longueur de ses mesures.
+    pub signature: TimeSignature,
 }
 
 impl Form {
+    /// Longueur d'une mesure, en temps.
+    pub fn bar(&self) -> f64 {
+        self.signature.bar()
+    }
+
+    /// Longueur du morceau, en temps.
+    pub fn beats(&self) -> f64 {
+        self.bars() as f64 * self.bar()
+    }
+
+    /// Début et fin du passage `part`, en temps depuis le début du morceau.
+    pub fn span(&self, part: &FormPart) -> (f64, f64) {
+        let bar = self.bar();
+        (
+            part.start as f64 * bar,
+            (part.start + part.bars) as f64 * bar,
+        )
+    }
+
     pub fn is_empty(&self) -> bool {
         self.parts.is_empty()
     }
@@ -238,7 +315,15 @@ mod tests {
         assert_eq!(form.part_at(11).unwrap().1.name, "B");
         assert_eq!(form.part_at(19).unwrap().0, 2);
         assert_eq!(form.part_at(20), None);
-        assert_eq!(form.parts[1].beats(), (32.0, 48.0));
+        assert_eq!(form.span(&form.parts[1]), (32.0, 48.0));
+        // En 6/8, une mesure dure trois temps.
+        let mut waltz = form.clone();
+        waltz.signature = "6/8".parse().unwrap();
+        assert_eq!(waltz.span(&waltz.parts[1]), (24.0, 36.0));
+        assert_eq!("7/8".parse::<TimeSignature>().unwrap().bar(), 3.5);
+        assert_eq!(TimeSignature::default().to_string(), "4/4");
+        assert!("4/3".parse::<TimeSignature>().is_err());
+        assert!("0/4".parse::<TimeSignature>().is_err());
         assert_eq!(&"A@8 B@4 A"[form.parts[1].span.clone()], "B@4");
 
         let empty = parse_form("  // rien\n").unwrap();

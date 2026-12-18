@@ -78,10 +78,13 @@ pub(crate) fn piano_roll(
     ui: &mut Ui,
     scale: f32,
     bars: usize,
+    bar: f64,
     notes: &[ClipNote],
     low: u8,
 ) -> Option<Vec<ClipNote>> {
-    let steps = bars * 4 * STEPS_PER_BEAT;
+    // Pas d'une mesure : entier pour tous les chiffrages (14 en 7/8).
+    let bar_steps = ((bar * STEPS_PER_BEAT as f64).round() as usize).max(1);
+    let steps = bars * bar_steps;
     let cell = vec2(CELL_WIDTH, CELL_HEIGHT) * scale;
     let grid = vec2(cell.x * steps as f32, cell.y * ROWS as f32);
     let label_width = LABEL_WIDTH * scale;
@@ -203,7 +206,7 @@ pub(crate) fn piano_roll(
         for step in 0..=steps {
             let x = rect.left() + step as f32 * cell.x;
             let gray = match step {
-                s if s % (4 * STEPS_PER_BEAT) == 0 => 110,
+                s if s % bar_steps == 0 => 110,
                 s if s % STEPS_PER_BEAT == 0 => 70,
                 _ => 48,
             };

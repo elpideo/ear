@@ -848,7 +848,7 @@ fn any_module_can_be_renamed_saved_and_scripted() {
 #[test]
 fn the_playback_loop_is_saved_with_the_patch() {
     let mut patch = Patch::new();
-    assert_eq!(patch.playback_loop().beats(), None);
+    assert_eq!(patch.playback_loop().beats(patch.bar()), None);
     assert!(
         !patch.to_json().contains("playback_loop"),
         "rien d'écrit par défaut"
@@ -859,7 +859,7 @@ fn the_playback_loop_is_saved_with_the_patch() {
         end: 8,
     });
     // De la mesure 5 à la fin de la mesure 8 : quatre mesures.
-    assert_eq!(patch.playback_loop().beats(), Some((16.0, 32.0)));
+    assert_eq!(patch.playback_loop().beats(patch.bar()), Some((16.0, 32.0)));
     let restored = Patch::from_json(&patch.to_json()).unwrap();
     assert_eq!(restored.playback_loop(), patch.playback_loop());
     // Des mesures à l'envers ou nulles sont remises dans l'ordre.
@@ -868,7 +868,7 @@ fn the_playback_loop_is_saved_with_the_patch() {
         start: 0,
         end: 0,
     });
-    assert_eq!(patch.playback_loop().beats(), Some((0.0, 4.0)));
+    assert_eq!(patch.playback_loop().beats(patch.bar()), Some((0.0, 4.0)));
 }
 
 #[test]
@@ -1168,4 +1168,62 @@ fn the_song_preset_fills_every_section_of_its_form() {
         assert!(last >= 84.0, "{:?} {last}", node.label);
     }
     assert_eq!(tracks, 4);
+}
+
+#[test]
+fn the_time_signature_sets_the_length_of_bars_everywhere() {
+    let mut patch = Patch::new();
+    assert_eq!(patch.time_signature().to_string(), "4/4");
+    // Sans chiffrage écrit, le fichier ne le mentionne pas.
+    assert!(!patch.to_json().contains("signature"));
+    let pattern = patch.add_node(ModuleKind::Pattern, [0.0, 0.0]);
+    patch.set_program(pattern, "c4 e4 g4".to_owned()).unwrap();
+    let curve = patch.add_node(ModuleKind::Curve, [0.0, 0.0]);
+    patch.set_program(curve, "0 1@2m >0@3t".to_owned()).unwrap();
+    patch.set_time_signature("3/4".parse().unwrap());
+    assert_eq!(patch.bar(), 3.0);
+    // Un cycle de motif dure une mesure : trois temps, une note par temps.
+    let form = patch.form();
+    let played = patch.node(pattern).unwrap().pattern_in(&form);
+    assert_eq!(played.length(), 3.0);
+    let starts: Vec<f64> = played.notes.iter().map(|note| note.start).collect();
+    assert_eq!(starts, [0.0, 1.0, 2.0]);
+    // Les durées en mesures d'un programme suivent.
+    let lengths: Vec<f32> = patch
+        .node(curve)
+        .unwrap()
+        .segments_in(patch.bar())
+        .iter()
+        .map(|segment| segment.length)
+        .collect();
+    assert_eq!(lengths, [3.0, 6.0, 3.0]);
+    // La boucle et la forme comptent en mesures du chiffrage.
+    patch.set_playback_loop(PlaybackLoop {
+        enabled: true,
+        start: 2,
+        end: 3,
+    });
+    assert_eq!(patch.playback_loop().beats(patch.bar()), Some((3.0, 9.0)));
+    patch.set_form("A@2 B@4".to_owned()).unwrap();
+    let form = patch.form();
+    assert_eq!((form.bar(), form.beats()), (3.0, 18.0));
+    assert_eq!(form.span(&form.parts[1]), (6.0, 18.0));
+    // Le chiffrage est gardé avec le patch.
+    let read = Patch::from_json(&patch.to_json()).unwrap();
+    assert_eq!(read.time_signature().to_string(), "3/4");
+    assert_eq!(read, patch);
+    // Un chiffrage qui n'existe pas est laissé de côté, à l'écriture comme
+    // à la lecture.
+    patch.set_time_signature(TimeSignature { count: 0, unit: 3 });
+    assert_eq!(patch.time_signature().to_string(), "3/4");
+    let odd = patch.to_json().replace("\"unit\": 4", "\"unit\": 5");
+    assert_ne!(odd, patch.to_json());
+    assert_eq!(
+        Patch::from_json(&odd).unwrap().time_signature().to_string(),
+        "4/4"
+    );
+    // Le 7/8 : trois temps et demi.
+    patch.set_time_signature("7/8".parse().unwrap());
+    let played = patch.node(pattern).unwrap().pattern_in(&patch.form());
+    assert_eq!(played.bar, 3.5);
 }

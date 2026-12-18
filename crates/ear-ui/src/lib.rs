@@ -111,6 +111,8 @@ pub struct PatchEditor {
     timeline_offset: f32,
     /// Motifs déjà déroulés sur la forme du morceau.
     patterns: timeline::PatternCache,
+    /// Chiffrage du morceau à la dernière image.
+    signature: ear_patch::TimeSignature,
     /// Prise en cours, et le niveau de son module (« Clavier » ou
     /// « Transcripteur »).
     take: Option<(Vec<NodeId>, capture::Take)>,
@@ -306,6 +308,7 @@ impl PatchEditor {
             timeline_scroll: None,
             timeline_offset: 0.0,
             patterns: timeline::PatternCache::default(),
+            signature: ear_patch::TimeSignature::default(),
             playhead: None,
             take: None,
             heard: HashMap::new(),
@@ -369,7 +372,7 @@ impl PatchEditor {
     /// Lance une prise depuis le module « Clavier » ou « Transcripteur »
     /// `node` du niveau affiché ; elle commence avec la lecture.
     pub fn start_take(&mut self, node: NodeId) {
-        self.take = Some((self.path.clone(), capture::Take::new(node)));
+        self.take = Some((self.path.clone(), capture::Take::new(node, self.signature)));
     }
 
     /// Arrête la prise en cours ; son texte est gardé pour son module.
@@ -672,16 +675,28 @@ impl PatchEditor {
                     parts => format!("{parts} pistes"),
                 };
                 let mut status = format!(
-                    "« {name} » importé : {parts}, {} mesures{}.",
+                    "« {name} » importé : {parts}, {} mesures en {}{}.",
                     import.bars,
+                    import.patch.time_signature(),
                     if import.tempo_changes {
                         ", tempo suivi par le module « Tempo »"
                     } else {
                         ""
                     }
                 );
+                if import.sections > 0 {
+                    status.push_str(&format!(
+                        " Le morceau est découpé en {} sections : voir la frise.",
+                        import.sections
+                    ));
+                }
+                if import.signature_changes {
+                    status.push_str(
+                        " Le chiffrage change en cours de morceau : seul le premier est repris.",
+                    );
+                }
                 if import.truncated {
-                    status.push_str(" Le morceau est plus long : la fin n'est pas importée.");
+                    status.push_str(" Le morceau est trop long : tout n'est pas importé.");
                 }
                 self.status = Some(status);
                 self.project = None;
@@ -956,8 +971,8 @@ impl PatchEditor {
     }
 
     /// Remplace le patch par celui que décrit `source` ; l'opération est
-    /// annulable. Le tempo, la boucle de lecture et la forme du morceau,
-    /// absents du script, restent. En cas d'erreur, le patch est inchangé.
+    /// annulable. Le tempo, le chiffrage, la boucle de lecture et la forme
+    /// du morceau, absents du script, restent. En cas d'erreur, le patch est inchangé.
     pub fn apply_script(
         &mut self,
         source: &str,
@@ -966,6 +981,7 @@ impl PatchEditor {
         let mut new = ear_patch::from_script(source)?;
         new.set_playback_loop(patch.playback_loop());
         let _ = new.set_form(patch.form_text().to_owned());
+        new.set_time_signature(patch.time_signature());
         // Un module « Tempo » écrit dans le script garde le sien.
         if new.tempo_module().is_none() {
             new.set_tempo(patch.tempo());
@@ -1338,6 +1354,7 @@ impl PatchEditor {
         if *patch != self.mirror {
             self.rebuild(patch);
         }
+        self.signature = patch.time_signature();
 
         let typing = ui.ctx().wants_keyboard_input();
         if !typing && ui.input_mut(|i| i.consume_shortcut(&REDO)) {
@@ -1382,7 +1399,7 @@ impl PatchEditor {
         let mut pick_folder = None;
         let mut key_action = None;
         if let Some((path, take)) = &mut self.take {
-            let playback_loop = patch.playback_loop().beats();
+            let playback_loop = patch.playback_loop().beats(patch.bar());
             // Un transcripteur joue la note qu'il entend ; un clavier, les
             // touches tenues.
             let listens = patch

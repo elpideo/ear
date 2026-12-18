@@ -203,6 +203,10 @@ autonome »).
   vélocité, reproductibles)
 - [x] Import d'un fichier MIDI en Motifs (une piste par motif), et de ses
   changements de tempo en programme du module Tempo
+- [x] Import MIDI : chiffrage, changements d'instrument en cours de piste,
+  volume, expression et panoramique des canaux, pitch bend, pédale de
+  maintien, envoi de réverbération, marqueurs en sections ; un morceau trop
+  long pour un motif est découpé en sections au lieu d'être coupé
 - [ ] Segment joué allumé dans le texte des courbes et des horloges autres
   que le tempo du patch
 - [x] Module « Sortie » : choix de la sortie audio, ouverte à sa fréquence
@@ -262,10 +266,14 @@ autonome »).
 - [x] Pistes coupées ou seules (« M », « S ») depuis la frise
 - [ ] Tonalité et grille d'accords partagées : notes en degrés, accords
   nommés, transposition du morceau
-- [ ] Mesures autres que 4/4
+- [x] Chiffrage de mesure du morceau (3/4, 6/8, 7/8…), réglé dans la barre
+  de lecture et gardé avec le projet
+- [ ] Changements de chiffrage en cours de morceau
 - [ ] Export MIDI et rendu audio du morceau hors temps réel
-- [ ] Courbes et tempo qui suivent la position de lecture, et non le temps
-  écoulé
+- [x] Courbes et tempo du patch écrits en temps ou en mesures : ils suivent
+  la position de lecture, et non le temps écoulé
+- [ ] Courbes et tempo écrits en secondes, et horloges à part : ils
+  comptent encore le temps écoulé depuis le lancement
 
 ### Charge du moteur
 
@@ -288,6 +296,36 @@ Limites connues :
   qui jouent seuls ;
 - tous les modules « Clavier » reçoivent les notes de tous les claviers MIDI
   écoutés.
+
+Manques de l'import MIDI :
+
+- un seul chiffrage par morceau : si le fichier en change, le premier est
+  repris et les mesures suivantes ne tombent plus sur celles du fichier
+  (la musique, elle, est intacte) ;
+- la molette de modulation (contrôleur 1), la pression du canal et celle
+  des touches ne sont pas reprises : l'« Instrument » n'a pas de vibrato à
+  piloter ;
+- l'envoi de chorus (contrôleur 93), le portamento, les pédales douce et
+  de soutien (66 et 67), les contrôleurs de timbre (71 à 74) et les
+  paramètres non enregistrés (NRPN) sont ignorés ;
+- l'envoi de réverbération est celui de la première note du canal : ses
+  changements en cours de morceau ne sont pas suivis ;
+- le choix de banque (contrôleurs 0 et 32) et les messages exclusifs (GS,
+  XG) sont ignorés : seuls les 128 instruments de General MIDI et le canal
+  10 pour les percussions sont reconnus ;
+- les paroles, la tonalité, les textes et les repères de montage ne sont
+  pas repris ; au-delà de 64 marqueurs, ceux-ci ne font plus de sections ;
+- un fichier dont la base de temps est en images par seconde (SMPTE) est
+  refusé ; les suites d'un fichier de format 2 sont superposées comme les
+  pistes d'un format 1 ;
+- dans un morceau découpé en sections, une note tenue par-dessus une
+  coupe s'arrête à la coupe (les coupes sont placées là où le moins de
+  notes sont tenues) ;
+- un morceau de plus de 1 024 mesures, ou qui demande plus de 256
+  sections, perd sa fin ;
+- une courbe tirée d'un contrôleur garde au plus 400 points : au-delà, les
+  points les plus serrés sont réunis ;
+- pas encore d'export MIDI.
 
 ## Points à trancher
 

@@ -1,15 +1,14 @@
 //! Prise au clavier : les notes jouées pendant la lecture sont notées, puis
 //! écrites en texte de Motif.
 
-use ear_patch::{ClipNote, NodeId, write_pattern};
-
-/// Temps d'une mesure.
-const BEATS_PER_BAR: f64 = 4.0;
+use ear_patch::{ClipNote, NodeId, TimeSignature, WriteOptions, write_pattern_with};
 
 /// Prise en cours, lancée depuis le module « Clavier » `node`.
 #[derive(Clone, Debug)]
 pub(crate) struct Take {
     pub node: NodeId,
+    /// Chiffrage du morceau quand la prise est lancée : ses mesures.
+    signature: TimeSignature,
     /// Horloge de la prise, une fois la lecture lancée : position en temps
     /// depuis le début de la mesure où elle a commencé, et dernière position
     /// de lecture vue.
@@ -22,9 +21,10 @@ pub(crate) struct Take {
 }
 
 impl Take {
-    pub fn new(node: NodeId) -> Self {
+    pub fn new(node: NodeId, signature: TimeSignature) -> Self {
         Self {
             node,
+            signature,
             clock: None,
             held: 0,
             open: Vec::new(),
@@ -47,7 +47,8 @@ impl Take {
         };
         let position = match self.clock {
             None => {
-                let origin = (beats / BEATS_PER_BAR).floor() * BEATS_PER_BAR;
+                let bar = self.signature.bar();
+                let origin = (beats / bar).floor() * bar;
                 beats - origin
             }
             Some((position, last)) => {
@@ -98,7 +99,11 @@ impl Take {
         while let Some(&(note, _)) = self.open.first() {
             self.close(note, position);
         }
-        (!self.notes.is_empty()).then(|| write_pattern(&self.notes))
+        let options = WriteOptions {
+            signature: self.signature,
+            ..WriteOptions::default()
+        };
+        (!self.notes.is_empty()).then(|| write_pattern_with(&self.notes, options))
     }
 }
 
@@ -111,7 +116,7 @@ mod tests {
 
     #[test]
     fn a_take_starts_with_playback_and_counts_from_its_bar() {
-        let mut take = Take::new(NodeId(1));
+        let mut take = Take::new(NodeId(1), TimeSignature::default());
         // À l'arrêt, elle attend.
         take.update(C4, None, None);
         assert!(take.is_waiting());
@@ -130,7 +135,7 @@ mod tests {
 
     #[test]
     fn a_take_goes_on_across_the_playback_loop() {
-        let mut take = Take::new(NodeId(1));
+        let mut take = Take::new(NodeId(1), TimeSignature::default());
         let looping = Some((0.0, 4.0));
         take.update(0, Some(0.0), looping);
         take.update(C4, Some(3.0), looping);
@@ -143,7 +148,7 @@ mod tests {
 
     #[test]
     fn an_empty_take_gives_nothing_and_held_notes_end_with_it() {
-        let mut take = Take::new(NodeId(1));
+        let mut take = Take::new(NodeId(1), TimeSignature::default());
         take.update(0, Some(0.0), None);
         take.update(0, Some(2.0), None);
         assert_eq!(take.clone().finish(), None);

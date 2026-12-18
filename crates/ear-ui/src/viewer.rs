@@ -1427,7 +1427,7 @@ impl Viewer<'_> {
         let Some(node) = self.patch.node(id) else {
             return;
         };
-        if let Some(notes) = piano_roll(ui, scale, bars, node.notes(), low)
+        if let Some(notes) = piano_roll(ui, scale, bars, self.form.1.bar(), node.notes(), low)
             && self.patch.set_notes(id, notes).is_ok()
         {
             self.changes.push(Change::Structure);

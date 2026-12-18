@@ -2374,6 +2374,94 @@ fn the_modules_of_the_song_preset_do_not_cover_each_other() {
     }
 }
 
+/// Fichier MIDI d'une seule piste, à 480 tics par temps, fait d'événements
+/// (temps, octets).
+fn midi_track(mut events: Vec<(f64, Vec<u8>)>) -> Vec<u8> {
+    events.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut data = Vec::new();
+    let mut at = 0u32;
+    for (beats, bytes) in events {
+        let tick = (beats * 480.0).round() as u32;
+        // Écart en longueur variable : sept bits par octet.
+        let delta = tick - at;
+        let mut groups = vec![(delta & 0x7F) as u8];
+        let mut rest = delta >> 7;
+        while rest > 0 {
+            groups.insert(0, (rest & 0x7F) as u8 | 0x80);
+            rest >>= 7;
+        }
+        data.extend(groups);
+        data.extend(bytes);
+        at = tick;
+    }
+    data.extend([0, 0xFF, 0x2F, 0]);
+    let mut file = b"MThd".to_vec();
+    file.extend(6u32.to_be_bytes());
+    file.extend([0, 0, 0, 1, 1, 0xE0]);
+    file.extend(b"MTrk");
+    file.extend((data.len() as u32).to_be_bytes());
+    file.extend(data);
+    file
+}
+
+#[test]
+fn the_modules_of_an_imported_midi_file_do_not_cover_each_other() {
+    // Trois canaux qui demandent tout ce que l'import sait poser : courbes
+    // de volume, de pitch bend et de panoramique, panoramiques, envois et
+    // réverbération, programme de tempo.
+    let mut events = vec![
+        (0.0, vec![0xFF, 0x51, 3, 0x07, 0xA1, 0x20]),
+        (4.0, vec![0xFF, 0x51, 3, 0x06, 0x1A, 0x80]),
+    ];
+    for channel in 0..3u8 {
+        events.push((0.0, vec![0xB0 | channel, 10, 20 + 40 * channel]));
+        events.push((0.0, vec![0xB0 | channel, 91, 127 - 50 * channel]));
+        events.push((0.0, vec![0x90 | channel, 60 + channel, 100]));
+        events.push((8.0, vec![0x80 | channel, 60 + channel, 0]));
+        for step in 0..8u8 {
+            let at = 1.0 + f64::from(step) * 0.5;
+            events.push((at, vec![0xB0 | channel, 11, 127 - step * 10]));
+            events.push((at, vec![0xB0 | channel, 10, 20 + step * 10]));
+            events.push((at, vec![0xE0 | channel, 0, 64 + step * 4]));
+        }
+    }
+    let import = ear_patch::patch_from_midi(&midi_track(events)).unwrap();
+    let mut patch = Patch::new();
+    let mut editor = editor(&patch);
+    editor.load_patch(import.patch, &mut patch);
+    let kinds = |kind: ModuleKind| patch.nodes().iter().filter(|n| n.kind == kind).count();
+    assert_eq!(
+        (
+            kinds(ModuleKind::Curve),
+            kinds(ModuleKind::Pan),
+            kinds(ModuleKind::Vca)
+        ),
+        (9, 3, 3)
+    );
+    assert_eq!(
+        (kinds(ModuleKind::Reverb), kinds(ModuleKind::Tempo)),
+        (1, 1)
+    );
+    let ctx = egui::Context::default();
+    let mut seen = frame_seen(&ctx, &mut editor, &mut patch, Modifiers::NONE, Vec::new());
+    for _ in 0..4 {
+        seen = frame_seen(&ctx, &mut editor, &mut patch, Modifiers::NONE, Vec::new());
+    }
+    let frames: Vec<(&NodeId, &egui::Rect)> = seen.frames.iter().collect();
+    assert_eq!(frames.len(), patch.nodes().len());
+    let kind = |id: &NodeId| patch.node(*id).unwrap().kind;
+    for (index, (a, rect)) in frames.iter().enumerate() {
+        for (b, other) in &frames[..index] {
+            assert!(
+                !rect.intersects(**other),
+                "{:?} {rect:?} couvre {:?} {other:?}",
+                kind(a),
+                kind(b)
+            );
+        }
+    }
+}
+
 #[test]
 fn a_loaded_project_is_brought_into_view() {
     // La vue est restée sur des modules posés très loin.

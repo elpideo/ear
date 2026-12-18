@@ -125,7 +125,7 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
 - Le module « Tempo » règle le tempo du patch : il remplace celui de la barre
   du haut, qui le reprend et le modifie, et sa prise permet de le faire
   varier. Ses sorties « Temps » et « Mesure » battent chaque temps et le
-  premier temps de chaque mesure de quatre, pendant la lecture. Seul le
+  premier temps de chaque mesure, pendant la lecture. Seul le
   premier module « Tempo » du patch principal règle le tempo ; dans un hôte,
   la position de lecture reste celle de l'hôte.
 - Les autres modules « Tempo » sont des horloges à part : chacun bat son
@@ -135,8 +135,11 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   par exemple.
 - Le module « Courbe » écrit des valeurs dans le temps avec le même langage :
   `0..1@2s 1@1m >0@4t` monte de 0 à 1 en 2 s, tient une mesure, redescend
-  en 4 temps. Il part à chaque lecture, ou à chaque front de son entrée
-  « Déclencheur ». Branché sur la prise d'un réglage, il en donne la valeur
+  en 4 temps. Écrit tout entier en temps ou en mesures, il suit la position
+  de lecture (la placer dans la frise ou boucler un passage donne la valeur
+  de l'endroit), comme le programme du tempo du patch ; avec des durées en
+  secondes, il part à chaque lecture et compte le temps écoulé. Câblée, son
+  entrée « Déclencheur » le relance à chaque front. Branché sur la prise d'un réglage, il en donne la valeur
   même, dans son unité : `880` sur la coupure d'un filtre la met à 880 Hz,
   `60@20s 120@10s` sur le tempo le pilote. L'étape jouée s'allume dans le
   texte.
@@ -226,9 +229,31 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   tous vers une même sortie. Les notes sont calées sur la double croche (ou
   sur une grille plus fine quand la piste a des triolets), les mesures
   pareilles réunies (`[…]!4`), et les changements de tempo écrits dans le
-  programme d'un module « Tempo ». Un motif tient au plus 256 mesures et
-  4 096 notes : un morceau plus long est coupé, et la barre d'outils le dit.
-  Les molettes, la pédale et les contrôleurs du fichier ne sont pas repris.
+  programme d'un module « Tempo ». L'import reprend aussi :
+  - le chiffrage de mesure du fichier, qui devient celui du morceau ;
+  - les changements d'instrument en cours de piste : un « Motif » et un
+    « Instrument » par instrument joué ;
+  - le volume et l'expression de chaque canal (contrôleurs 7 et 11), dans
+    le « Niveau » de son instrument, et son panoramique (contrôleur 10),
+    dans un module « Panoramique ». Un réglage qui bouge en cours de
+    morceau devient un module « Courbe » branché sur la prise du réglage ;
+  - le pitch bend, avec son étendue, en « Courbe » sur l'« Accord » de
+    l'instrument ;
+  - la pédale de maintien (contrôleur 64) : les notes relâchées sous elle
+    durent jusqu'à ce qu'elle remonte ;
+  - l'envoi vers la réverbération (contrôleur 91), tel qu'il est à la
+    première note du canal : les canaux qui en ont un alimentent une
+    « Réverbération » commune ;
+  - les marqueurs, qui deviennent les sections de la forme.
+  Un motif tient au plus 256 mesures et 4 096 notes d'un trait : c'est un
+  garde-fou contre un motif qui se déroulerait sans fin, pas une limite du
+  morceau. Un morceau plus long ou plus dense est donc découpé en sections
+  (`partie1`, `partie2`…), coupées là où le moins de notes sont tenues, et
+  sa forme les enchaîne : il s'importe en entier, jusqu'à 1 024 mesures.
+  Ne sont pas repris : les changements de chiffrage en cours de morceau, la
+  molette de modulation, la pression des touches, le chorus et les autres
+  contrôleurs, le choix de banque et les messages exclusifs, les paroles et
+  la tonalité.
 - Le menu « Fichier » gère le projet, c'est-à-dire le patch écrit dans un
   fichier : « Nouveau projet », « Ouvrir… » (⌘O), « Enregistrer » (⌘S, qui
   réécrit le fichier du projet) et « Enregistrer sous… » (⇧⌘S). Le nom du
@@ -239,6 +264,14 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   donne le niveau en décibels, avec la crête la plus forte : branchez-y la
   sortie à mesurer, ou intercalez-le dans une chaîne, il ne change rien au
   son.
+- Le bouton « 4/4 » de la barre de lecture règle le **chiffrage de
+  mesure** : les chiffrages courants (2/4, 3/4, 6/8, 7/8…), ou un nombre de
+  temps (1 à 32) et la valeur de chacun (ronde, blanche, noire, croche,
+  double croche). Un cycle de motif, une mesure de piano roll, de boucle,
+  de frise ou de programme (`@2m`) durent alors une mesure de ce
+  chiffrage ; le tempo reste donné à la noire, et le métronome du bouton
+  de lecture bat les temps du chiffrage. Le chiffrage est gardé avec le
+  projet, et vaut pour tout le morceau.
 - Un morceau a une **forme** : ses sections, dans l'ordre où elles se
   jouent, avec leur longueur en mesures. Elle s'écrit dans la frise
   (« ▤ Frise », dans la barre de lecture) : `intro@4 A@8 A B@8 A!2 fin@2`.

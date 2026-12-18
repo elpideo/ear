@@ -11,7 +11,7 @@
 //!
 //! - `60` : une valeur tenue, une mesure par défaut ;
 //! - `@20s`, `@8t` (ou `@8b`), `@2m` : durée en secondes, en temps ou en
-//!   mesures de quatre temps ; sans unité, en mesures ;
+//!   mesures du morceau ; sans unité, en mesures ;
 //! - `>40` : rampe depuis la valeur précédente jusqu'à 40 ;
 //! - `90..140` : saute à 90 puis monte à 140 pendant la durée ;
 //! - `[ … ]` : groupe ; `!3` répète trois fois ce qui précède, `!` seul une
@@ -70,10 +70,21 @@ impl std::error::Error for ProgramError {}
 /// Lit un programme. Chaque valeur doit tenir dans `range`. Un texte vide
 /// (ou fait de commentaires) donne un programme vide.
 pub fn parse_program(text: &str, range: Range<f32>) -> Result<Vec<Segment>, ProgramError> {
+    parse_program_in(text, range, f64::from(BEATS_PER_BAR))
+}
+
+/// Comme [`parse_program`], dans un morceau dont les mesures durent `bar`
+/// temps : c'est la longueur de `@2m`, et d'une valeur sans durée.
+pub fn parse_program_in(
+    text: &str,
+    range: Range<f32>,
+    bar: f64,
+) -> Result<Vec<Segment>, ProgramError> {
     let mut parser = Parser {
         text,
         position: 0,
         range,
+        bar: bar as f32,
     };
     let segments = parser.items(None)?;
     Ok(segments)
@@ -127,6 +138,8 @@ struct Parser<'a> {
     text: &'a str,
     position: usize,
     range: Range<f32>,
+    /// Longueur d'une mesure, en temps.
+    bar: f32,
 }
 
 impl Parser<'_> {
@@ -343,20 +356,20 @@ impl Parser<'_> {
     /// `@durée` et son unité ; une mesure sans `@`.
     fn duration(&mut self) -> Result<(f32, Unit), ProgramError> {
         if !self.accept('@') {
-            return Ok((BEATS_PER_BAR, Unit::Beats));
+            return Ok((self.bar, Unit::Beats));
         }
         let start = self.position;
         let amount = self.number("une durée")?;
         let (length, unit) = match self.peek() {
             Some('s') => (amount, Unit::Seconds),
             Some('t' | 'b') => (amount, Unit::Beats),
-            Some('m') => (amount * BEATS_PER_BAR, Unit::Beats),
+            Some('m') => (amount * self.bar, Unit::Beats),
             _ => {
                 // Sans unité : en mesures.
-                if !(amount > 0.0 && amount * BEATS_PER_BAR <= MAX_LENGTH) {
+                if !(amount > 0.0 && amount * self.bar <= MAX_LENGTH) {
                     return self.error(start..self.position, "une durée positive attendue");
                 }
-                return Ok((amount * BEATS_PER_BAR, Unit::Beats));
+                return Ok((amount * self.bar, Unit::Beats));
             }
         };
         self.position += 1;

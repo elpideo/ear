@@ -714,7 +714,7 @@ pub const SEQUENCER_CHORDS: &[&[f32]] = &[
     &[0.0, 4.0, 7.0, 10.0],
 ];
 
-/// Longueurs de boucle du piano roll, en mesures de quatre temps, dans
+/// Longueurs de boucle du piano roll, en mesures du morceau, dans
 /// l'ordre des valeurs du paramètre `bars`.
 pub const PIANO_ROLL_BARS: &[usize] = &[1, 2, 4];
 /// `voices` : nombre de notes que le piano roll peut tenir à la fois, pris
@@ -753,7 +753,7 @@ const SCOPE_PARAMS: &[Param] = &[Param::choice(
 )];
 
 /// Sorties du module « Tempo » : une impulsion à chaque temps, et une au
-/// premier temps de chaque mesure de quatre temps.
+/// premier temps de chaque mesure du morceau.
 const TEMPO_OUTPUTS: &[Port] = &[
     pulse("beat", "Temps"),
     pulse("bar", "Mesure"),

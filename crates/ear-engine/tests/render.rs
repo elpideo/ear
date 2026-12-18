@@ -1194,3 +1194,53 @@ fn a_mono_part_mixed_with_chords_keeps_its_level() {
         assert!(db.abs() < 1.0, "{port} : {db} dB");
     }
 }
+
+#[test]
+fn a_pattern_follows_the_time_signature_of_the_song() {
+    let playing = Transport {
+        playing: true,
+        tempo: 120.0,
+        beats: 0.0,
+    };
+    // En 3/4 à 120 bpm, un cycle dure trois temps : une seconde et demie,
+    // trois pas d'une demi-seconde. En 4/4, les mêmes pas durent deux
+    // tiers de seconde.
+    let (mut patch, _) = pattern_patch("c4 e4 g4", "pitch");
+    patch.set_time_signature("3/4".parse().unwrap());
+    let pitch = render_with(&patch, SR, 3.0, &[], playing).unwrap();
+    let at = |t: f64| pitch[(t * f64::from(SR)) as usize];
+    assert!(at(0.25).abs() < 1e-6);
+    assert!((at(0.75) - 4.0 / 12.0).abs() < 1e-6);
+    assert!((at(1.25) - 7.0 / 12.0).abs() < 1e-6);
+    assert!(at(1.75).abs() < 1e-6, "second cycle au quatrième temps");
+    // Un piano roll d'une mesure boucle de même tous les trois temps.
+    let mut patch = Patch::new();
+    let roll = patch.add_node(ModuleKind::PianoRoll, [0.0, 0.0]);
+    let note = |start: f32, note: u8| ear_patch::ClipNote {
+        start,
+        length: 1.0,
+        note,
+        velocity: 1.0,
+        controls: [0.0; 3],
+    };
+    patch
+        .set_notes(roll, vec![note(0.0, 60), note(2.0, 72)])
+        .unwrap();
+    let math = patch.add_node(ModuleKind::Math, [0.0, 0.0]);
+    let out = patch.add_node(ModuleKind::Output, [0.0, 0.0]);
+    patch.set_param(out, "volume", 1.0).unwrap();
+    patch
+        .connect(PortRef::new(roll, "pitch"), PortRef::new(math, "a"))
+        .unwrap();
+    patch
+        .connect(PortRef::new(math, "out"), PortRef::new(out, "in"))
+        .unwrap();
+    patch.set_time_signature("3/4".parse().unwrap());
+    let pitch = render_with(&patch, SR, 3.0, &[], playing).unwrap();
+    let at = |t: f64| pitch[(t * f64::from(SR)) as usize];
+    assert!((at(1.25) - 1.0).abs() < 1e-6, "troisième temps : do aigu");
+    assert!(
+        at(1.75).abs() < 1e-6,
+        "la boucle reprend au quatrième temps"
+    );
+}

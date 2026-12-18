@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 pub use connector::{Connector, PortInfo};
 pub use error::PatchError;
 pub use factory::factory_presets;
-pub use form::{DEFAULT_SECTION_BARS, Form, FormPart, MAX_SONG_BARS, parse_form};
+pub use form::{DEFAULT_SECTION_BARS, Form, FormPart, MAX_SONG_BARS, TimeSignature, parse_form};
 pub use instrument::{INSTRUMENT_FAMILIES, INSTRUMENTS, instrument_family};
 pub use midi_file::{MidiImport, MidiPart, MidiSong, patch_from_midi, read_midi};
 pub use module::{
@@ -44,7 +44,9 @@ pub use percussion::{
     DRUM_KITS, DRUM_VARIANTS, DRUMS, Drum, MIDI_DRUM_NOTES, MIDI_KITS, RHYTHMS, drum_by_id,
 };
 
-pub use program::{BEATS_PER_BAR, ProgramError, Segment, Unit, parse_program, write_program};
+pub use program::{
+    BEATS_PER_BAR, ProgramError, Segment, Unit, parse_program, parse_program_in, write_program,
+};
 pub use script::{ScriptError, from_script, to_script};
 
 /// Version courante du format de patch sérialisé.
@@ -72,7 +74,8 @@ pub use script::{ScriptError, from_script, to_script};
 /// - 15 : prise qui coupe un module.
 /// - 16 : forme du morceau, et motifs écrits par sections.
 /// - 17 : vu-mètre ; niveau général du mixeur.
-pub const FORMAT_VERSION: u32 = 17;
+/// - 18 : chiffrage de mesure.
+pub const FORMAT_VERSION: u32 = 18;
 
 /// Identifiant stable d'un nœud : jamais réutilisé au sein d'un patch.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -299,8 +302,14 @@ impl Node {
     /// Segments du programme ; aucun sans programme. Le texte est vérifié
     /// quand il est donné : il se relit toujours.
     pub fn segments(&self) -> Vec<Segment> {
+        self.segments_in(f64::from(BEATS_PER_BAR))
+    }
+
+    /// Comme [`Node::segments`], dans un morceau dont les mesures durent
+    /// `bar` temps.
+    pub fn segments_in(&self, bar: f64) -> Vec<Segment> {
         match self.kind.program_range() {
-            Some(range) => parse_program(&self.program, range).unwrap_or_default(),
+            Some(range) => parse_program_in(&self.program, range, bar).unwrap_or_default(),
             None => Vec::new(),
         }
     }
@@ -362,6 +371,9 @@ pub struct Patch {
     /// forme. Seule celle du patch principal compte.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     form: String,
+    /// Chiffrage de mesure du morceau. Seul celui du patch principal compte.
+    #[serde(default, skip_serializing_if = "TimeSignature::is_default")]
+    signature: TimeSignature,
 }
 
 /// Tempo d'un patch neuf, en battements par minute.
@@ -376,8 +388,7 @@ fn is_default_tempo(tempo: &f32) -> bool {
 }
 
 /// Boucle de lecture : de la mesure `start` à la mesure `end` comprise
-/// (comptées à partir de 1), quand elle est active. Les mesures ont quatre
-/// temps.
+/// (comptées à partir de 1), quand elle est active.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlaybackLoop {
     pub enabled: bool,
@@ -404,9 +415,10 @@ impl PlaybackLoop {
     }
 
     /// Bornes en temps depuis le début, quand la boucle est active : du
-    /// début de la mesure `start` à la fin de la mesure `end`.
-    pub fn beats(&self) -> Option<(f64, f64)> {
-        let beats = f64::from(program::BEATS_PER_BAR);
+    /// début de la mesure `start` à la fin de la mesure `end`, pour des
+    /// mesures de `bar` temps.
+    pub fn beats(&self, bar: f64) -> Option<(f64, f64)> {
+        let beats = bar;
         self.enabled.then(|| {
             (
                 f64::from(self.start - 1) * beats,
@@ -457,6 +469,8 @@ struct RawPatch {
     tempo: f32,
     #[serde(default)]
     form: String,
+    #[serde(default)]
+    signature: TimeSignature,
 }
 
 impl RawPatch {
@@ -597,6 +611,8 @@ impl TryFrom<RawPatch> for Patch {
             form: Some(raw.form)
                 .filter(|form| parse_form(form).is_ok())
                 .unwrap_or_default(),
+            signature: TimeSignature::new(raw.signature.count, raw.signature.unit)
+                .unwrap_or_default(),
         };
         if patch.macros.len() < MACRO_COUNT {
             patch.macros.resize(MACRO_COUNT, None);
@@ -629,7 +645,26 @@ impl Patch {
             playback_loop: PlaybackLoop::default(),
             tempo: DEFAULT_TEMPO,
             form: String::new(),
+            signature: TimeSignature::default(),
         }
+    }
+
+    /// Chiffrage de mesure du morceau.
+    pub fn time_signature(&self) -> TimeSignature {
+        self.signature
+    }
+
+    /// Change le chiffrage de mesure ; un chiffrage qui n'existe pas est
+    /// laissé de côté.
+    pub fn set_time_signature(&mut self, signature: TimeSignature) {
+        if let Some(signature) = TimeSignature::new(signature.count, signature.unit) {
+            self.signature = signature;
+        }
+    }
+
+    /// Longueur d'une mesure du morceau, en temps du tempo.
+    pub fn bar(&self) -> f64 {
+        self.signature.bar()
     }
 
     /// Forme du morceau, telle qu'elle est écrite ; vide : pas de forme.
@@ -641,7 +676,10 @@ impl Patch {
     /// jouent. Le texte est vérifié quand il est donné : il se relit
     /// toujours.
     pub fn form(&self) -> Form {
-        parse_form(&self.form).unwrap_or_default()
+        Form {
+            signature: self.signature,
+            ..parse_form(&self.form).unwrap_or_default()
+        }
     }
 
     /// Remplace la forme du morceau (vide : plus de forme). Un texte
