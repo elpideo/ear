@@ -226,7 +226,14 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
 - « Fichier › Importer un fichier MIDI… » fait d'un fichier `.mid` un
   nouveau projet : un module « Motif » par piste, qui joue un « Instrument »
   réglé sur le son de la piste, ou une « Batterie MIDI » pour le canal 10,
-  tous vers une même sortie. Les notes sont calées sur la double croche (ou
+  tous vers une même sortie. Chaque partie passe par un « VCA » à son nom,
+  juste après son instrument : c'est là qu'on la dose à la main, car le
+  « Niveau » de l'instrument est tenu par la courbe de volume quand le
+  fichier en a une. Le panoramique et l'envoi vers la réverbération
+  viennent après ce VCA : le baisser baisse la partie entière. Un
+  « Vu-mètre » précède chaque entrée câblée de la sortie (« Gauche » et
+  « Droite » dès qu'une partie est placée ou réverbérée) et montre le
+  niveau de la somme. Les notes sont calées sur la double croche (ou
   sur une grille plus fine quand la piste a des triolets), les mesures
   pareilles réunies (`[…]!4`), et les changements de tempo écrits dans le
   programme d'un module « Tempo ». L'import reprend aussi :

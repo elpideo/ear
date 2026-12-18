@@ -46,6 +46,12 @@ const REVERB_FLOOR: f32 = 0.02;
 const MAX_MARKERS: usize = 64;
 /// Plus grand nombre de sections de la forme d'un morceau importé.
 const MAX_SECTIONS: usize = 256;
+/// Lettres du nom d'une partie reprises sur son VCA, et largeur de la
+/// colonne qui les loge.
+const FADER_NAME: usize = 20;
+const FADER_COLUMN: f32 = 480.0;
+/// Largeur de la colonne des vu-mètres, devant la sortie.
+const METER_COLUMN: f32 = 330.0;
 
 /// Partie d'un fichier MIDI : les notes qu'un instrument joue sur un canal
 /// d'une piste.
@@ -1000,8 +1006,9 @@ struct Strip {
 }
 
 /// Traduit un fichier MIDI en patch : pour chaque partie, un « Motif » qui
-/// joue un « Instrument » (ou une « Batterie MIDI » pour le canal 10), tous
-/// vers une même « Sortie ». Les motifs ont tous la longueur du morceau, pour
+/// joue un « Instrument » (ou une « Batterie MIDI » pour le canal 10), puis
+/// un « VCA » à son nom, pour doser la partie à la main, tous vers une même
+/// « Sortie », qu'un « Vu-mètre » précède sur chaque entrée câblée. Les motifs ont tous la longueur du morceau, pour
 /// boucler ensemble ; un morceau à marqueurs, ou trop long pour un seul
 /// motif, est découpé en sections, et sa forme les enchaîne.
 pub fn patch_from_midi(bytes: &[u8]) -> Result<MidiImport, String> {
@@ -1121,6 +1128,7 @@ pub fn patch_from_midi(bytes: &[u8]) -> Result<MidiImport, String> {
     );
     let pan_curve_x = column(mixes.iter().any(|mix| moves(&mix.pan)), COLUMN);
     let sound_x = column(true, 440.0);
+    let fader_x = column(true, FADER_COLUMN);
     let pan_x = column(mixes.iter().any(|mix| panned(mix)), 330.0);
     // Un envoi presque entier va droit à la réverbération commune.
     let partial = |mix: &MidiMix| reverberated(mix) && mix.reverb < 0.9;
@@ -1128,18 +1136,41 @@ pub fn patch_from_midi(bytes: &[u8]) -> Result<MidiImport, String> {
     let reverb = mixes.iter().any(|mix| reverberated(mix));
     let reverb_send_x = column(reverb, 370.0);
     let reverb_x = column(reverb, 380.0);
+    let meter_x = column(true, METER_COLUMN);
     let output_x = x;
 
     let middle = (played.len() - 1) as f32 * ROW / 2.0;
     let output = patch.add_node(ModuleKind::Output, [output_x, middle]);
-    // Vers la sortie : les deux canaux dès qu'une partie est placée.
-    let to_output = |patch: &mut Patch, from: NodeId, right: &str| -> Result<(), String> {
+    // Un vu-mètre à chaque entrée câblée de la sortie : tout ce qui va à
+    // la sortie le traverse, et il en montre la somme.
+    let mut meter = |port: &str, label: Option<&str>, y: f32| -> Result<NodeId, String> {
+        let meter = patch.add_node(ModuleKind::Meter, [meter_x, y]);
         patch
-            .connect(PortRef::new(from, "out"), PortRef::new(output, "in"))
+            .set_label(meter, label.map(str::to_owned))
             .map_err(failed)?;
-        if stereo {
+        patch
+            .connect(PortRef::new(meter, "out"), PortRef::new(output, port))
+            .map_err(failed)?;
+        Ok(meter)
+    };
+    // Les deux canaux dès qu'une partie est placée ; sinon l'entrée gauche
+    // seule, qui alimente les deux.
+    let (left, right) = if stereo {
+        let left = meter("in", Some("Gauche"), middle - ROW / 2.0)?;
+        (
+            left,
+            Some(meter("right", Some("Droite"), middle + ROW / 2.0)?),
+        )
+    } else {
+        (meter("in", None, middle)?, None)
+    };
+    let to_output = |patch: &mut Patch, from: NodeId, port: &str| -> Result<(), String> {
+        patch
+            .connect(PortRef::new(from, "out"), PortRef::new(left, "in"))
+            .map_err(failed)?;
+        if let Some(right) = right {
             patch
-                .connect(PortRef::new(from, right), PortRef::new(output, "right"))
+                .connect(PortRef::new(from, port), PortRef::new(right, "in"))
                 .map_err(failed)?;
         }
         Ok(())
@@ -1196,12 +1227,24 @@ pub fn patch_from_midi(bytes: &[u8]) -> Result<MidiImport, String> {
             ("", false) => instrument.unwrap_or("Piste").to_owned(),
             (name, _) => name.chars().take(40).collect(),
         };
-        patch.set_label(pattern, Some(name)).map_err(failed)?;
+        patch
+            .set_label(pattern, Some(name.clone()))
+            .map_err(failed)?;
         for port in ["pitch", "gate", "velocity"] {
             patch
                 .connect(PortRef::new(pattern, port), PortRef::new(sound, port))
                 .map_err(failed)?;
         }
+
+        // Le niveau de la partie, à la main : le « Niveau » de l'instrument
+        // est tenu par la courbe de volume dès que le fichier en a une. Tout
+        // ce qui suit part d'ici, la réverbération comprise.
+        let fader = patch.add_node(ModuleKind::Vca, [fader_x, y]);
+        let short: String = name.chars().take(FADER_NAME).collect();
+        patch.set_label(fader, Some(short)).map_err(failed)?;
+        patch
+            .connect(PortRef::new(sound, "out"), PortRef::new(fader, "in"))
+            .map_err(failed)?;
 
         // Les réglages du canal, posés à sa première partie.
         let strip = &mut strips[usize::from(part.channel)];
@@ -1255,13 +1298,13 @@ pub fn patch_from_midi(bytes: &[u8]) -> Result<MidiImport, String> {
         }
         match strip.pan {
             Some(pan) => patch
-                .connect(PortRef::new(sound, "out"), PortRef::new(pan, "in"))
+                .connect(PortRef::new(fader, "out"), PortRef::new(pan, "in"))
                 .map_err(failed)?,
-            None => to_output(&mut patch, sound, "out")?,
+            None => to_output(&mut patch, fader, "out")?,
         }
         if let Some(send) = strip.send {
             patch
-                .connect(PortRef::new(sound, "out"), PortRef::new(send, "in"))
+                .connect(PortRef::new(fader, "out"), PortRef::new(send, "in"))
                 .map_err(failed)?;
         }
     }
@@ -1483,8 +1526,9 @@ mod tests {
         assert_eq!(instrument.param("program"), Some(4.0));
         // La batterie TR-808 est la cinquième du module.
         assert_eq!(kinds(patch, ModuleKind::DrumKit)[0].param("kit"), Some(4.0));
-        // Trois câbles par motif, et un vers la sortie.
-        assert_eq!(patch.cables().len(), 8);
+        // Par partie : trois câbles du motif, un vers le VCA, un vers le
+        // vu-mètre ; et celui du vu-mètre à la sortie.
+        assert_eq!(patch.cables().len(), 11);
         assert_eq!(patch.tempo(), 100.0);
         let tempo = kinds(patch, ModuleKind::Tempo)[0];
         assert_eq!(tempo.program(), "100@4t 150@8t");
@@ -1594,6 +1638,92 @@ mod tests {
             .collect()
     }
 
+    /// Le VCA par où sort une partie : le seul module que son instrument
+    /// alimente.
+    fn fader<'a>(patch: &'a Patch, sound: &Node) -> &'a Node {
+        let fed: Vec<&Node> = kinds(patch, ModuleKind::Vca)
+            .into_iter()
+            .filter(|vca| wired(patch, sound, vca) == [("out".to_owned(), "in".to_owned())])
+            .collect();
+        let cables = patch.cables().iter();
+        assert_eq!(cables.filter(|c| c.from.node == sound.id).count(), 1);
+        assert_eq!(fed.len(), 1);
+        fed[0]
+    }
+
+    /// Les vu-mètres devant la sortie, celui de gauche d'abord, et ce qui
+    /// les relie à elle.
+    fn meters(patch: &Patch) -> Vec<&Node> {
+        let output = kinds(patch, ModuleKind::Output)[0];
+        let meters = kinds(patch, ModuleKind::Meter);
+        let ports = ["in", "right"];
+        assert!((1..=2).contains(&meters.len()));
+        for (meter, port) in meters.iter().zip(ports) {
+            assert_eq!(
+                wired(patch, meter, output),
+                [("out".to_owned(), port.to_owned())]
+            );
+        }
+        // Rien d'autre n'arrive à la sortie.
+        let cables = patch.cables().iter();
+        assert_eq!(
+            cables.filter(|c| c.to.node == output.id).count(),
+            meters.len()
+        );
+        meters
+    }
+
+    #[test]
+    fn a_meter_stands_before_each_cabled_input_of_the_output() {
+        // Sans placement ni réverbération : l'entrée gauche seule, un seul
+        // vu-mètre, sans nom.
+        let import = patch_from_midi(&file(&[track(note(0, 0.0, 4.0, 60, 100).to_vec())])).unwrap();
+        let mono = meters(&import.patch);
+        assert_eq!(mono.len(), 1);
+        assert_eq!(mono[0].label, None);
+        // Une partie placée : les deux entrées, un vu-mètre chacune.
+        let mut placed = vec![control(0, 0.0, 10, 0)];
+        placed.extend(note(0, 0.0, 4.0, 60, 100));
+        let import = patch_from_midi(&file(&[track(placed)])).unwrap();
+        let patch = &import.patch;
+        let stereo = meters(patch);
+        let labels: Vec<_> = stereo.iter().map(|m| m.label.as_deref()).collect();
+        assert_eq!(labels, [Some("Gauche"), Some("Droite")]);
+        let pan = kinds(patch, ModuleKind::Pan)[0];
+        let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+        assert_eq!(wired(patch, pan, stereo[0]), [pair("out", "in")]);
+        assert_eq!(wired(patch, pan, stereo[1]), [pair("right", "in")]);
+        assert_eq!(&Patch::from_json(&patch.to_json()).unwrap(), patch);
+    }
+
+    #[test]
+    fn every_part_goes_out_through_a_vca_of_its_own() {
+        let mut lead = vec![(0, vec![0xFF, 0x03, 4, b'L', b'e', b'a', b'd'])];
+        lead.extend(note(0, 0.0, 4.0, 60, 100));
+        let mut long = vec![(0, {
+            let mut name = vec![0xFF, 0x03, 30];
+            name.extend([b'x'; 30]);
+            name
+        })];
+        long.extend(note(9, 0.0, 1.0, 36, 100));
+        let import = patch_from_midi(&file(&[track(lead), track(long)])).unwrap();
+        let patch = &import.patch;
+        let meter = meters(patch)[0];
+        let piano = fader(patch, kinds(patch, ModuleKind::Instrument)[0]);
+        let drums = fader(patch, kinds(patch, ModuleKind::DrumKit)[0]);
+        // À plein niveau, au nom de la partie, raccourci s'il est long.
+        assert_eq!(piano.param("gain"), Some(1.0));
+        assert_eq!(piano.label.as_deref(), Some("Lead"));
+        assert_eq!(
+            drums.label.as_deref(),
+            Some("x".repeat(FADER_NAME).as_str())
+        );
+        assert_eq!(kinds(patch, ModuleKind::Vca).len(), 2);
+        for vca in [piano, drums] {
+            assert_eq!(wired(patch, vca, meter).len(), 1);
+        }
+    }
+
     #[test]
     fn volume_expression_and_pan_set_the_level_and_place_of_a_channel() {
         let mut strings = vec![
@@ -1618,20 +1748,20 @@ mod tests {
         assert!((instruments[1].param("level").unwrap() - base).abs() < 1e-3);
         assert!(kinds(patch, ModuleKind::Curve).is_empty());
         // Le canal placé sort par un panoramique, tout à droite ; l'autre va
-        // aux deux canaux de la sortie.
+        // aux deux canaux de la sortie, par leurs vu-mètres.
         let pan = kinds(patch, ModuleKind::Pan)[0];
         assert_eq!(pan.param("pan"), Some(1.0));
-        let output = kinds(patch, ModuleKind::Output)[0];
+        let [left, right] = meters(patch)[..] else {
+            panic!("deux vu-mètres");
+        };
         let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
-        assert_eq!(wired(patch, instruments[0], pan), [pair("out", "in")]);
-        assert_eq!(
-            wired(patch, pan, output),
-            [pair("out", "in"), pair("right", "right")]
-        );
-        assert_eq!(
-            wired(patch, instruments[1], output),
-            [pair("out", "in"), pair("out", "right")]
-        );
+        let faders = [0, 1].map(|index| fader(patch, instruments[index]));
+        assert_eq!(wired(patch, faders[0], pan), [pair("out", "in")]);
+        assert_eq!(wired(patch, pan, left), [pair("out", "in")]);
+        assert_eq!(wired(patch, pan, right), [pair("right", "in")]);
+        for meter in [left, right] {
+            assert_eq!(wired(patch, faders[1], meter), [pair("out", "in")]);
+        }
         assert_eq!(&Patch::from_json(&patch.to_json()).unwrap(), patch);
     }
 
@@ -1826,20 +1956,33 @@ mod tests {
         let patch = &import.patch;
         let reverb = kinds(patch, ModuleKind::Reverb)[0];
         assert_eq!(reverb.param("mix"), Some(1.0));
-        let sends = kinds(patch, ModuleKind::Vca);
+        let instruments = kinds(patch, ModuleKind::Instrument);
+        let faders = [0, 1, 2].map(|index| fader(patch, instruments[index]));
+        let vcas = kinds(patch, ModuleKind::Vca);
+        let sends: Vec<_> = vcas
+            .into_iter()
+            .filter(|vca| faders.iter().all(|fader| fader.id != vca.id))
+            .collect();
         let [shared, own] = &sends[..] else {
             panic!("deux envois : {}", sends.len());
         };
         assert_eq!(shared.param("gain"), Some(REVERB_SEND));
         assert!((own.param("gain").unwrap() - 64.0 / 127.0).abs() < 1e-3);
-        let instruments = kinds(patch, ModuleKind::Instrument);
-        assert_eq!(wired(patch, instruments[0], shared).len(), 1);
-        assert_eq!(wired(patch, instruments[1], own).len(), 1);
+        // L'envoi part d'après le VCA de la partie : le baisser baisse aussi
+        // sa réverbération.
+        assert_eq!(wired(patch, faders[0], shared).len(), 1);
+        assert_eq!(wired(patch, faders[1], own).len(), 1);
         assert_eq!(wired(patch, own, shared).len(), 1);
-        assert!(wired(patch, instruments[2], shared).is_empty());
-        let output = kinds(patch, ModuleKind::Output)[0];
-        assert_eq!(wired(patch, reverb, output).len(), 2);
+        assert!(wired(patch, faders[2], shared).is_empty());
         // La réverbération est stéréo : les instruments vont aux deux canaux.
-        assert_eq!(wired(patch, instruments[2], output).len(), 2);
+        let [left, right] = meters(patch)[..] else {
+            panic!("deux vu-mètres");
+        };
+        let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+        assert_eq!(wired(patch, reverb, left), [pair("out", "in")]);
+        assert_eq!(wired(patch, reverb, right), [pair("right", "in")]);
+        for meter in [left, right] {
+            assert_eq!(wired(patch, faders[2], meter).len(), 1);
+        }
     }
 }

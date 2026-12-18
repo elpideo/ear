@@ -207,6 +207,9 @@ autonome »).
   volume, expression et panoramique des canaux, pitch bend, pédale de
   maintien, envoi de réverbération, marqueurs en sections ; un morceau trop
   long pour un motif est découpé en sections au lieu d'être coupé
+- [x] Import MIDI : un VCA par partie, à son nom, après l'instrument et
+  avant le panoramique, la réverbération et la sortie ; un vu-mètre devant
+  chaque entrée câblée de la sortie
 - [ ] Segment joué allumé dans le texte des courbes et des horloges autres
   que le tempo du patch
 - [x] Module « Sortie » : choix de la sortie audio, ouverte à sa fréquence

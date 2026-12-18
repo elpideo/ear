@@ -2436,12 +2436,27 @@ fn the_modules_of_an_imported_midi_file_do_not_cover_each_other() {
             kinds(ModuleKind::Pan),
             kinds(ModuleKind::Vca)
         ),
-        (9, 3, 3)
+        (9, 3, 6)
     );
     assert_eq!(
         (kinds(ModuleKind::Reverb), kinds(ModuleKind::Tempo)),
         (1, 1)
     );
+    // Les VCA des parties, ceux que les instruments alimentent, portent le
+    // plus long nom que l'import leur donne.
+    let fed_by_instrument = |id: NodeId| {
+        let mut cables = patch.cables().iter().filter(|cable| cable.to.node == id);
+        cables.any(|cable| patch.node(cable.from.node).unwrap().kind == ModuleKind::Instrument)
+    };
+    let vcas = patch.nodes().iter().filter(|n| n.kind == ModuleKind::Vca);
+    let faders: Vec<NodeId> = vcas
+        .map(|node| node.id)
+        .filter(|&id| fed_by_instrument(id))
+        .collect();
+    assert_eq!(faders.len(), 3);
+    for id in faders {
+        patch.set_label(id, Some("W".repeat(20))).unwrap();
+    }
     let ctx = egui::Context::default();
     let mut seen = frame_seen(&ctx, &mut editor, &mut patch, Modifiers::NONE, Vec::new());
     for _ in 0..4 {

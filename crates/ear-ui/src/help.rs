@@ -1474,6 +1474,8 @@ pub(crate) fn show_general_help(ui: &mut Ui) {
         "« Fichier › Importer un fichier MIDI… » : un nouveau projet tiré d'un fichier .mid, \
          avec un Motif par piste et par instrument, son Instrument (ou une Batterie MIDI \
          pour le canal 10), le chiffrage du fichier et un module Tempo si le tempo change. \
+         Chaque partie sort par un VCA à son nom, pour la doser à la main, et un \
+         Vu-mètre montre le niveau à chaque entrée de la sortie. \
          Volume, expression, panoramique, pitch bend et réverbération des canaux sont \
          repris : en réglages, ou en modules Courbe quand ils bougent. Les marqueurs du \
          fichier, ou la longueur d'un morceau trop long pour un seul motif, en font les \
