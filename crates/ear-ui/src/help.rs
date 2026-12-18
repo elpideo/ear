@@ -253,11 +253,12 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
         ModuleKind::Vca => (
             "Amplificateur commandé : règle le volume d'un son selon un signal de contrôle.",
             "« Entrée » : le son. « Niveau » : une enveloppe, pour que le son ne joue que \
-             pendant la note. Sans câble de niveau, le son passe en permanence, au gain \
+             pendant la note. Sans câble de niveau, le son passe en permanence, au niveau \
              réglé.",
         ),
         ModuleKind::Mixer => (
-            "Additionne jusqu'à quatre sons, chacun avec son niveau.",
+            "Additionne jusqu'à quatre sons, chacun avec son niveau. « Master » règle \
+             ensuite le niveau de leur somme, de 0 à 2.",
             "Branchez plusieurs sources sur les entrées 1 à 4, et la sortie vers un effet \
              ou la sortie générale.",
         ),
@@ -308,6 +309,15 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
             "Réverbération : donne l'impression d'une pièce, d'une salle. Sortie stéréo.",
             "En fin de chaîne : les deux sorties vers « Gauche » et « Droite » de la \
              sortie générale.",
+        ),
+        ModuleKind::Meter => (
+            "Vu-mètre : montre le niveau du son qui le traverse, en décibels. À 0 dB, le \
+             son est au plein niveau ; au-delà, dans le rouge, il sera écrêté à la sortie. \
+             La barre suit le niveau crête, un trait garde un moment la crête la plus forte, \
+             et les deux sont écrits en chiffres. Il ne change rien au son.",
+            "Branchez la sortie à mesurer sur son entrée, en plus de ses autres câbles : une \
+             sortie peut alimenter plusieurs entrées. Ou intercalez-le dans une chaîne, le \
+             son ressort tel quel par sa sortie.",
         ),
         ModuleKind::Scope => (
             "Oscilloscope : dessine la forme du signal qui lui arrive. Il ne produit aucun \
@@ -858,6 +868,8 @@ pub(crate) fn port_help(kind: ModuleKind, port: &str, input: bool) -> Option<&'s
         (_, "surround_right", _) => "Haut-parleur arrière droit (110°).",
         (ModuleKind::Math, "a" | "b", true) => "Signal à combiner, audio ou contrôle.",
         (ModuleKind::Scope, "in", true) => "Signal à afficher, audio ou contrôle.",
+        (ModuleKind::Meter, "in", true) => "Son à mesurer.",
+        (ModuleKind::Meter, "out", false) => "Le même son, inchangé.",
         (ModuleKind::Transcriber, "in", true) => {
             "Son à écouter : un micro, un échantillon, un instrument."
         }
@@ -1090,7 +1102,10 @@ pub(crate) fn param_help(kind: ModuleKind, param: &str) -> Option<&'static str> 
         }
         (ModuleKind::Lfo, "depth") => "Amplitude de la modulation produite.",
         (ModuleKind::Chorus | ModuleKind::Phaser, "depth") => "Ampleur du mouvement.",
-        (ModuleKind::Vca, "gain") => "Volume, multiplié par l'entrée « Niveau ».",
+        (ModuleKind::Vca, "gain") => {
+            "Volume, multiplié par l'entrée « Niveau ». À 1, le son sort tel quel ; au-delà, \
+             il est amplifié, jusqu'à deux fois."
+        }
         (ModuleKind::Output | ModuleKind::SurroundOutput, "volume") => "Volume général.",
         (
             ModuleKind::Noise
@@ -1102,6 +1117,10 @@ pub(crate) fn param_help(kind: ModuleKind, param: &str) -> Option<&'static str> 
             "level",
         ) => "Volume en sortie.",
         (ModuleKind::Sampler, "loop") => "Relit le fichier en boucle tant que la note est tenue.",
+        (ModuleKind::Mixer, "master") => {
+            "Niveau général : multiplie la somme des entrées. À 1, elle sort telle quelle ; \
+             au-delà, elle est amplifiée, jusqu'à deux fois."
+        }
         (ModuleKind::Mixer, _) => "Niveau de l'entrée de même numéro.",
         (ModuleKind::Pan, "pan") => "Position : -1 à gauche, 0 au centre, 1 à droite.",
         (ModuleKind::SurroundPan, "angle") => {
@@ -1429,12 +1448,16 @@ pub(crate) fn show_general_help(ui: &mut Ui) {
          champ y défile, à la molette ou par l'ascenseur ; pendant la lecture, il suit la \
          note jouée.",
         "Tab : entrer dans le groupe sélectionné, ou en sortir.",
+        "« ⌖ », en haut à gauche du plan de travail : recentrer la vue sur l'ensemble des \
+         modules, à une échelle où ils tiennent tous.",
         "« ▤ Frise », dans la barre de lecture : la frise du morceau, en bas. Sa première ligne \
          est la forme, à écrire dans le champ « Forme » : les sections dans l'ordre où elles \
          se jouent, avec leur longueur en mesures (« intro@4 A@8 A B@8 A!2 »). Dessous, une \
          ligne par Motif, Percussions ou Piano roll montre où il joue. Un clic dans la frise \
          place la lecture ; un clic sur une section la joue en boucle, un second la libère. \
-         « M » coupe une piste, « S » la laisse seule.",
+         « M » coupe une piste, « S » la laisse seule. « − » et « + », ou Ctrl + molette \
+         (⌘ + molette) sur la frise, la réduisent ou la grossissent ; pendant la lecture, \
+         elle défile pour garder la position de lecture à l'écran.",
         "Dans un Motif ou des Percussions, une ligne « A: » ouvre ce que le module joue dans \
          la section A du morceau. Changer la forme suffit alors à réarranger le morceau.",
         "« Fichier › Importer un fichier MIDI… » : un nouveau projet tiré d'un fichier .mid, \

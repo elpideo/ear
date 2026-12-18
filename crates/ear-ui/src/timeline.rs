@@ -26,6 +26,10 @@ const RULER: f32 = 14.0;
 const ROW: f32 = 22.0;
 /// Largeur minimale d'une mesure : au-delà, la frise défile.
 const MIN_BAR: f32 = 4.0;
+/// Largeur d'une mesure au plus fort grossissement.
+const MAX_BAR: f32 = 240.0;
+/// Pas des boutons de grossissement.
+const ZOOM_STEP: f32 = 1.5;
 /// Côté des boutons « M » et « S » d'une piste.
 const BUTTON: f32 = 16.0;
 /// Longueur de la frise d'un morceau sans forme ni motif, en mesures.
@@ -300,58 +304,110 @@ impl PatchEditor {
         }
         .min(MAX_SONG_BARS);
         let width = ui.available_width();
-        let bar_width = ((width - GUTTER) / bars as f32).max(MIN_BAR);
+        // À 1, tout le morceau tient dans la largeur ; au plus fort, une
+        // mesure fait `MAX_BAR`.
+        let fit = ((width - GUTTER) / bars as f32).max(MIN_BAR);
+        let most = (MAX_BAR / fit).max(1.0);
+        self.timeline_zoom = self.timeline_zoom.clamp(1.0, most);
+        let bar_width = fit * self.timeline_zoom;
+        let step = self.timeline_zoom_step.take();
+        let playing = self.playhead.map(|beats| {
+            let song = bars as f64 * f64::from(BEATS_PER_BAR);
+            (beats.rem_euclid(song) / f64::from(BEATS_PER_BAR)) as f32 * bar_width
+        });
+        let mut scroll = None;
+        let mut zoomed = None;
         let size = vec2(
             GUTTER + bar_width * bars as f32,
             HEADER + RULER + ROW * shown.len() as f32,
         );
         let mut clicked = None;
-        egui::ScrollArea::both()
+        let mut area = egui::ScrollArea::both()
             .id_salt("ear-timeline")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-                let clip = ui.clip_rect();
-                let layout = Layout {
-                    rect,
-                    pinned: pos2(rect.left().max(clip.left()), rect.top().max(clip.top())),
-                    bar_width,
-                    bars,
-                    tracks: shown.len(),
-                    sections: !form.is_empty(),
+            .auto_shrink([false, false]);
+        if let Some(offset) = self.timeline_scroll.take() {
+            area = area.horizontal_scroll_offset(offset);
+        }
+        area.show(ui, |ui| {
+            let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+            let clip = ui.clip_rect();
+            // Ce que la frise montre des mesures, en pixels depuis le
+            // début du morceau.
+            let offset = clip.left() - rect.left();
+            self.timeline_offset = offset;
+            let lanes = (clip.width() - GUTTER).max(1.0);
+            // La lecture est sortie de ce qu'on voit : la frise la
+            // ramène à gauche.
+            if let Some(x) = playing
+                && (x < offset - 1.0 || x > offset + lanes + 1.0)
+            {
+                scroll = Some((x - (bar_width / 2.0).min(40.0)).max(0.0));
+            }
+            // Grossir : Ctrl + molette ou pincement autour du pointeur,
+            // boutons autour du milieu.
+            let pointer = response.hover_pos().map(|at| at.x - clip.left() - GUTTER);
+            let wheel = match pointer {
+                Some(_) => ui.input(|i| i.zoom_delta()),
+                None => 1.0,
+            };
+            let factor = step.unwrap_or(wheel);
+            let wanted = (self.timeline_zoom * factor).clamp(1.0, most);
+            if wanted != self.timeline_zoom {
+                let anchor = match step {
+                    Some(_) => lanes / 2.0,
+                    None => pointer.unwrap_or(lanes / 2.0).max(0.0),
                 };
-                let hovered = response.hover_pos().and_then(|at| layout.spot(at, &form));
-                self.paint_timeline(ui, &layout, &form, &shown, playback_loop, hovered.as_ref());
-                if let Some(spot) = &hovered {
-                    let help = match spot {
-                        Spot::Section(rank) => format!(
-                            "Section « {} » : cliquer pour la jouer en boucle, cliquer encore \
+                let ratio = wanted / self.timeline_zoom;
+                scroll = Some(((offset + anchor) * ratio - anchor).max(0.0));
+                zoomed = Some(wanted);
+            }
+            let layout = Layout {
+                rect,
+                pinned: pos2(rect.left().max(clip.left()), rect.top().max(clip.top())),
+                bar_width,
+                bars,
+                tracks: shown.len(),
+                sections: !form.is_empty(),
+            };
+            let hovered = response.hover_pos().and_then(|at| layout.spot(at, &form));
+            self.paint_timeline(ui, &layout, &form, &shown, playback_loop, hovered.as_ref());
+            if let Some(spot) = &hovered {
+                let help = match spot {
+                    Spot::Section(rank) => format!(
+                        "Section « {} » : cliquer pour la jouer en boucle, cliquer encore \
                              pour libérer la lecture.",
-                            form.parts[*rank].name
-                        ),
-                        Spot::Bar(bar) => {
-                            format!("Cliquer : placer la lecture à la mesure {}.", bar + 1)
-                        }
-                        Spot::Mute(_) => "Couper cette piste.".to_owned(),
-                        Spot::Solo(_) => {
-                            "Solo : couper toutes les autres pistes ; cliquer encore pour les \
+                        form.parts[*rank].name
+                    ),
+                    Spot::Bar(bar) => {
+                        format!("Cliquer : placer la lecture à la mesure {}.", bar + 1)
+                    }
+                    Spot::Mute(_) => "Couper cette piste.".to_owned(),
+                    Spot::Solo(_) => {
+                        "Solo : couper toutes les autres pistes ; cliquer encore pour les \
                              rendre."
-                                .to_owned()
-                        }
-                        Spot::Name(row) => format!(
-                            "{} : {} notes.",
-                            shown[*row].title,
-                            shown[*row].notes.pattern.notes.len()
-                        ),
-                    };
-                    response.clone().on_hover_text_at_pointer(help);
-                }
-                if response.clicked() {
-                    clicked = response
-                        .interact_pointer_pos()
-                        .and_then(|at| layout.spot(at, &form));
-                }
-            });
+                            .to_owned()
+                    }
+                    Spot::Name(row) => format!(
+                        "{} : {} notes.",
+                        shown[*row].title,
+                        shown[*row].notes.pattern.notes.len()
+                    ),
+                };
+                response.clone().on_hover_text_at_pointer(help);
+            }
+            if response.clicked() {
+                clicked = response
+                    .interact_pointer_pos()
+                    .and_then(|at| layout.spot(at, &form));
+            }
+        });
+        if let Some(zoom) = zoomed {
+            self.timeline_zoom = zoom;
+        }
+        if scroll.is_some() {
+            self.timeline_scroll = scroll;
+            ui.ctx().request_repaint();
+        }
         let beats = f64::from(BEATS_PER_BAR);
         let mute = |patch: &mut Patch, track: &Track, muted: bool| {
             if let Some(level) = patch.subpatch_mut(&track.path) {
@@ -434,6 +490,14 @@ impl PatchEditor {
             };
             // Le résumé à droite, le champ sur ce qui reste.
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let zoom = "Grossir ou réduire la frise. Aussi : Ctrl + molette (⌘ + molette), \
+                            ou pincer, sur la frise.";
+                if ui.small_button("+").on_hover_text(zoom).clicked() {
+                    self.timeline_zoom_step = Some(ZOOM_STEP);
+                }
+                if ui.small_button("−").on_hover_text(zoom).clicked() {
+                    self.timeline_zoom_step = Some(1.0 / ZOOM_STEP);
+                }
                 ui.weak(summary);
                 if let Some(error) = &error {
                     ui.colored_label(ui.visuals().error_fg_color, &error.message);
@@ -1002,6 +1066,62 @@ mod tests {
         assert!(drawn.has("10 mesures · 0:20"), "{:?}", drawn.texts);
         editor.undo(&mut patch);
         assert!(patch.form().is_empty());
+    }
+
+    #[test]
+    fn the_timeline_zooms_and_follows_the_playhead() {
+        let (mut patch, _) = song();
+        let mut editor = editor(&patch);
+        let ctx = egui::Context::default();
+        draw(&ctx, &mut editor, &mut patch, Vec::new());
+        let drawn = draw(&ctx, &mut editor, &mut patch, Vec::new());
+        // Largeur d'une mesure : de la section A à la section B, quatre mesures.
+        let bar = |drawn: &Drawn| {
+            let mut sections: Vec<f32> = drawn
+                .texts
+                .iter()
+                .filter(|(text, at)| ["A", "B"].contains(&text.as_str()) && at.y > 450.0)
+                .map(|(_, at)| at.x)
+                .collect();
+            sections.sort_by(f32::total_cmp);
+            (sections[1] - sections[0]) / 4.0
+        };
+        let whole = bar(&drawn);
+        assert!((whole - (1600.0 - GUTTER) / 10.0).abs() < 3.0, "{whole}");
+        // « + » grossit d'un pas, « − » revient ; pas plus petit que le tout.
+        let plus = drawn.find("+") + vec2(3.0, 5.0);
+        let minus = drawn.find("−") + vec2(3.0, 5.0);
+        click(&ctx, &mut editor, &mut patch, plus);
+        let drawn = draw(&ctx, &mut editor, &mut patch, Vec::new());
+        assert!(
+            (bar(&drawn) - whole * ZOOM_STEP).abs() < 0.5,
+            "{}",
+            bar(&drawn)
+        );
+        click(&ctx, &mut editor, &mut patch, minus);
+        click(&ctx, &mut editor, &mut patch, minus);
+        let drawn = draw(&ctx, &mut editor, &mut patch, Vec::new());
+        assert!((bar(&drawn) - whole).abs() < 0.5, "{}", bar(&drawn));
+        // Grossie au plus fort, la frise ne montre plus que le début.
+        for _ in 0..8 {
+            click(&ctx, &mut editor, &mut patch, plus);
+        }
+        assert!(editor.timeline_zoom > 1.6);
+        let visible = |editor: &mut PatchEditor, patch: &mut Patch, beats: f64| {
+            draw(&ctx, editor, patch, Vec::new());
+            draw(&ctx, editor, patch, Vec::new());
+            let offset = editor.timeline_offset;
+            let x = (beats / 4.0) as f32 * MAX_BAR;
+            (offset..=offset + 1600.0 - GUTTER).contains(&x)
+        };
+        editor.timeline_scroll = Some(0.0);
+        assert!(!visible(&mut editor, &mut patch, 34.0));
+        // La lecture arrive à la mesure 9 : la frise y va, puis revient au
+        // début quand le morceau reboucle.
+        editor.set_playhead(Some(34.0));
+        assert!(visible(&mut editor, &mut patch, 34.0));
+        editor.set_playhead(Some(40.5));
+        assert!(visible(&mut editor, &mut patch, 0.5));
     }
 
     #[test]

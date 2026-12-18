@@ -290,6 +290,7 @@ fn sink(kind: ModuleKind) -> bool {
             | ModuleKind::Recorder
             | ModuleKind::SurroundRecorder
             | ModuleKind::Scope
+            | ModuleKind::Meter
             | ModuleKind::Transcriber
             | ModuleKind::MidiOutput
     )
@@ -401,6 +402,7 @@ fn per_voice(kind: ModuleKind) -> bool {
             | ModuleKind::Chorus
             | ModuleKind::Compressor
             | ModuleKind::Scope
+            | ModuleKind::Meter
             | ModuleKind::Recorder
             | ModuleKind::SurroundRecorder
             | ModuleKind::Microphone

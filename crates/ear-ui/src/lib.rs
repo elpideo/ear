@@ -9,6 +9,7 @@ mod help;
 mod history;
 mod keys;
 mod knob;
+mod meter;
 mod presets;
 mod roll;
 mod scope;
@@ -95,6 +96,19 @@ pub struct PatchEditor {
     playhead: Option<f64>,
     /// Position d'où part la lecture, en temps : celle choisie sur la frise.
     playback_start: f64,
+    /// La vue est à replacer sur l'ensemble des modules : un autre projet
+    /// vient d'être chargé.
+    reframe: bool,
+    /// Grossissement de la frise : à 1, tout le morceau tient dans sa
+    /// largeur.
+    timeline_zoom: f32,
+    /// Grossissement demandé par les boutons de la frise, à appliquer
+    /// autour du milieu de ce qu'elle montre.
+    timeline_zoom_step: Option<f32>,
+    /// Défilement à donner à la frise à la prochaine image.
+    timeline_scroll: Option<f32>,
+    /// Défilement de la frise à la dernière image, en pixels.
+    timeline_offset: f32,
     /// Motifs déjà déroulés sur la forme du morceau.
     patterns: timeline::PatternCache,
     /// Prise en cours, et le niveau de son module (« Clavier » ou
@@ -286,6 +300,11 @@ impl PatchEditor {
             held_notes: 0,
             sounding_notes: 0,
             playback_start: 0.0,
+            reframe: false,
+            timeline_zoom: 1.0,
+            timeline_zoom_step: None,
+            timeline_scroll: None,
+            timeline_offset: 0.0,
             patterns: timeline::PatternCache::default(),
             playhead: None,
             take: None,
@@ -951,7 +970,10 @@ impl PatchEditor {
         if new.tempo_module().is_none() {
             new.set_tempo(patch.tempo());
         }
-        Ok(self.load_patch(new, patch))
+        let changes = self.load_patch(new, patch);
+        // Le même projet, réécrit : la vue reste où elle est.
+        self.reframe = false;
+        Ok(changes)
     }
 
     /// Fenêtre du mode script : le patch sous forme de texte, modifiable.
@@ -1053,6 +1075,7 @@ impl PatchEditor {
     /// l'opération est annulable.
     pub fn load_patch(&mut self, new: Patch, patch: &mut Patch) -> Vec<Change> {
         let mut changes = Vec::new();
+        self.reframe = true;
         self.history.commit(patch);
         self.replace(patch, new, &mut changes);
         self.history.commit(patch);
@@ -1409,6 +1432,11 @@ impl PatchEditor {
         if let Some(current) = patch.subpatch_mut(&self.path) {
             let mut removal = None;
             let view = self.view_id();
+            if std::mem::take(&mut self.reframe) {
+                // Un autre projet : ses modules ne sont pas forcément là où
+                // la vue était restée.
+                Snarl::<NodeId>::forget_view(&view, ui);
+            }
             let mut viewer = Viewer {
                 patch: current,
                 changes: &mut changes,
@@ -1464,7 +1492,22 @@ impl PatchEditor {
                 pin_size: Some(PIN_SIZE),
                 ..SnarlStyle::new()
             };
+            let corner = ui.cursor().min;
             self.snarl.show(&mut viewer, &style, &view, ui);
+            // La cible, par-dessus le coin du plan de travail : la vue
+            // revient sur l'ensemble des modules.
+            let target =
+                egui::Rect::from_min_size(corner + egui::vec2(8.0, 8.0), egui::vec2(26.0, 26.0));
+            let recenter = ui
+                .put(
+                    target,
+                    egui::Button::new(egui::RichText::new("⌖").size(16.0)),
+                )
+                .on_hover_text("Recentrer la vue sur l'ensemble des modules.");
+            if recenter.clicked() {
+                self.reframe = true;
+                ui.ctx().request_repaint();
+            }
             viewer.apply_removal(&mut self.snarl);
             self.selected = Snarl::<NodeId>::get_selected_nodes(&view, ui);
             viewer.drop_hidden_cables(&self.snarl);

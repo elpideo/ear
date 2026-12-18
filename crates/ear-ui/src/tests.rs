@@ -2373,3 +2373,129 @@ fn the_modules_of_the_song_preset_do_not_cover_each_other() {
         }
     }
 }
+
+#[test]
+fn a_loaded_project_is_brought_into_view() {
+    // La vue est restée sur des modules posés très loin.
+    let mut patch = Patch::new();
+    patch.add_node(ModuleKind::Oscillator, [9_000.0, 7_000.0]);
+    let mut editor = editor(&patch);
+    let ctx = egui::Context::default();
+    for _ in 0..3 {
+        frame(&ctx, &mut editor, &mut patch);
+    }
+    let presets = ear_patch::factory_presets();
+    let (_, song) = presets
+        .into_iter()
+        .find(|(name, _)| *name == "Morceau")
+        .unwrap();
+    editor.load_patch(song, &mut patch);
+    let mut seen = frame_seen(&ctx, &mut editor, &mut patch, Modifiers::NONE, Vec::new());
+    for _ in 0..4 {
+        seen = frame_seen(&ctx, &mut editor, &mut patch, Modifiers::NONE, Vec::new());
+    }
+    // Tous les modules du morceau tiennent dans la fenêtre.
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(2400.0, 1600.0));
+    assert_eq!(seen.frames.len(), patch.nodes().len());
+    for (id, rect) in &seen.frames {
+        assert!(screen.contains_rect(*rect), "{id:?} {rect:?}");
+    }
+}
+
+#[test]
+fn the_target_button_brings_the_project_back_into_view() {
+    let presets = ear_patch::factory_presets();
+    let (_, mut patch) = presets
+        .into_iter()
+        .find(|(name, _)| *name == "Morceau")
+        .unwrap();
+    let mut editor = editor(&patch);
+    let ctx = egui::Context::default();
+    let none = Modifiers::NONE;
+    for _ in 0..3 {
+        frame(&ctx, &mut editor, &mut patch);
+    }
+    // La vue est tirée très loin : plus aucun module dans la fenêtre.
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(2400.0, 1600.0));
+    let (from, to) = (egui::pos2(2300.0, 1500.0), egui::pos2(-6000.0, -5000.0));
+    let events = vec![egui::Event::PointerMoved(from)];
+    frame_seen(&ctx, &mut editor, &mut patch, none, events);
+    frame_seen(
+        &ctx,
+        &mut editor,
+        &mut patch,
+        none,
+        vec![button(from, true, none)],
+    );
+    frame_seen(
+        &ctx,
+        &mut editor,
+        &mut patch,
+        none,
+        vec![egui::Event::PointerMoved(to)],
+    );
+    frame_seen(
+        &ctx,
+        &mut editor,
+        &mut patch,
+        none,
+        vec![button(to, false, none)],
+    );
+    let seen = frame_seen(&ctx, &mut editor, &mut patch, none, Vec::new());
+    assert!(seen.frames.values().all(|rect| !screen.intersects(*rect)));
+    // Un clic sur la cible, en haut à gauche du plan de travail.
+    let target = seen.texts.iter().find(|(text, ..)| text == "⌖").unwrap().1 + egui::vec2(4.0, 4.0);
+    frame_seen(
+        &ctx,
+        &mut editor,
+        &mut patch,
+        none,
+        vec![egui::Event::PointerMoved(target)],
+    );
+    frame_seen(
+        &ctx,
+        &mut editor,
+        &mut patch,
+        none,
+        vec![button(target, true, none)],
+    );
+    frame_seen(
+        &ctx,
+        &mut editor,
+        &mut patch,
+        none,
+        vec![button(target, false, none)],
+    );
+    let mut seen = frame_seen(&ctx, &mut editor, &mut patch, none, Vec::new());
+    for _ in 0..3 {
+        seen = frame_seen(&ctx, &mut editor, &mut patch, none, Vec::new());
+    }
+    assert_eq!(seen.frames.len(), patch.nodes().len());
+    for (id, rect) in &seen.frames {
+        assert!(screen.contains_rect(*rect), "{id:?} {rect:?}");
+    }
+    // Rien n'a bougé dans le projet.
+    assert_eq!(patch.nodes()[0].position, [920.0, 0.0]);
+}
+
+#[test]
+fn a_meter_shows_the_level_it_is_given() {
+    let mut patch = Patch::new();
+    let meter = patch.add_node(ModuleKind::Meter, [0.0, 0.0]);
+    let mut editor = editor(&patch);
+    let ctx = egui::Context::default();
+    let texts = |editor: &mut PatchEditor, patch: &mut Patch| -> Vec<String> {
+        frame_seen(&ctx, editor, patch, Modifiers::NONE, Vec::new());
+        let seen = frame_seen(&ctx, editor, patch, Modifiers::NONE, Vec::new());
+        seen.texts.into_iter().map(|(text, ..)| text).collect()
+    };
+    // Sans son : le silence, et l'échelle.
+    let seen = texts(&mut editor, &mut patch);
+    assert!(seen.iter().any(|t| t == "−∞ dB"), "{seen:?}");
+    assert!(seen.iter().any(|t| t == "-12"), "{seen:?}");
+    // À mi-niveau : −6 dB, et la crête retenue.
+    editor.set_meters(HashMap::from([((meter, 0), 0.5)]), HashMap::new());
+    let seen = texts(&mut editor, &mut patch);
+    assert!(seen.iter().any(|t| t == "−6.0 dB"), "{seen:?}");
+    assert!(seen.iter().any(|t| t == "crête −6.0 dB"), "{seen:?}");
+}

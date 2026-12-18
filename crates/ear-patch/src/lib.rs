@@ -71,7 +71,8 @@ pub use script::{ScriptError, from_script, to_script};
 ///   contournés.
 /// - 15 : prise qui coupe un module.
 /// - 16 : forme du morceau, et motifs écrits par sections.
-pub const FORMAT_VERSION: u32 = 16;
+/// - 17 : vu-mètre ; niveau général du mixeur.
+pub const FORMAT_VERSION: u32 = 17;
 
 /// Identifiant stable d'un nœud : jamais réutilisé au sein d'un patch.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]

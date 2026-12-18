@@ -1026,6 +1026,9 @@ impl Processor {
                 phase: 0.0,
             }),
             ModuleKind::Vca => Processor::Vca(Smoothed::new(1.0)),
+            // Le vu-mètre laisse passer le son tel quel : son niveau de
+            // sortie, publié comme celui de tout module, est ce qu'il montre.
+            ModuleKind::Meter => Processor::Vca(Smoothed::new(1.0)),
             ModuleKind::Output => Processor::Output(Smoothed::new(0.5)),
             ModuleKind::Pan => Processor::Pan(Smoothed::new(0.0)),
             ModuleKind::SurroundPan => Processor::SurroundPan(Box::new(SurroundPan::new())),

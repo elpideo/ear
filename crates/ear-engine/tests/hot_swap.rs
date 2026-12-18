@@ -327,3 +327,96 @@ fn a_macro_drives_a_parameter_inside_a_subpatch() {
             .all(|x| x.abs() < 1e-4)
     );
 }
+
+#[test]
+fn muting_a_pattern_while_it_plays_leaves_no_note_held() {
+    let presets = ear_patch::factory_presets();
+    let (_, song) = presets
+        .into_iter()
+        .find(|(name, _)| *name == "Morceau")
+        .unwrap();
+    let sources: Vec<NodeId> = song
+        .nodes()
+        .iter()
+        .filter(|n| matches!(n.kind, ModuleKind::Pattern | ModuleKind::Percussion))
+        .map(|n| n.id)
+        .collect();
+    let with = |playing: &[usize]| {
+        let mut patch = song.clone();
+        for (index, &id) in sources.iter().enumerate() {
+            patch.set_muted(id, !playing.contains(&index)).unwrap();
+        }
+        patch
+    };
+    // Des pistes coupées et remises pendant la lecture, comme par les
+    // boutons « S » de la frise, puis toutes coupées : six secondes plus
+    // tard, plus rien ne sonne.
+    let all = [0, 1, 2, 3];
+    let steps: [&[&[usize]]; 6] = [
+        &[&all, &[]],
+        &[&all, &[0], &[]],
+        &[&all, &[0], &all, &[]],
+        &[&all, &[1], &all, &[]],
+        &[&all, &[2], &[]],
+        &[&all, &[3], &all, &[]],
+    ];
+    for sequence in steps {
+        for start in [1_000, 1_777] {
+            let (mut handle, mut engine) = engine(SR);
+            engine.install(compile(&song).unwrap());
+            handle.set_playback(true, 100.0).unwrap();
+            run(&mut engine, start);
+            for playing in sequence {
+                handle.set_patch(&with(playing)).unwrap();
+                run(&mut engine, 150);
+            }
+            let rest = run(&mut engine, 6 * SR as usize / BLOCK);
+            let peak = rest[rest.len() - 48_000..]
+                .iter()
+                .fold(0.0_f32, |m, x| m.max(x.abs()));
+            assert!(
+                peak < 1e-3,
+                "{sequence:?} au bloc {start} : il reste {peak}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_meter_reads_the_level_of_what_goes_through_it_and_changes_nothing() {
+    // Un sinus à mi-niveau, mesuré sans que le vu-mètre mène à une sortie.
+    let mut patch = Patch::new();
+    let osc = patch.add_node(ModuleKind::Oscillator, [0.0, 0.0]);
+    let vca = patch.add_node(ModuleKind::Vca, [0.0, 0.0]);
+    let meter = patch.add_node(ModuleKind::Meter, [0.0, 0.0]);
+    patch.set_param(osc, "waveform", 0.0).unwrap();
+    patch.set_param(vca, "gain", 0.5).unwrap();
+    let wire = |patch: &mut Patch, from: NodeId, to: NodeId| {
+        patch
+            .connect(PortRef::new(from, "out"), PortRef::new(to, "in"))
+            .unwrap();
+    };
+    wire(&mut patch, osc, vca);
+    wire(&mut patch, vca, meter);
+    let layout = meter_layout(&patch).unwrap();
+    let slot = layout.level_slot(meter.0, 0).unwrap();
+    let (handle, mut engine) = engine(SR);
+    engine.install(compile(&patch).unwrap());
+    run(&mut engine, 20);
+    let level = handle.meters().level(slot);
+    assert!((level - 0.5).abs() < 0.02, "{level}");
+
+    // Intercalé avant la sortie, il laisse le son tel quel.
+    let out = patch.add_node(ModuleKind::Output, [0.0, 0.0]);
+    let mut direct = patch.clone();
+    wire(&mut patch, meter, out);
+    wire(&mut direct, vca, out);
+    let play = |patch: &Patch| {
+        let (_, mut engine) = ear_engine::engine(SR);
+        engine.install(compile(patch).unwrap());
+        run(&mut engine, 20)
+    };
+    let (through, expected) = (play(&patch), play(&direct));
+    assert!(expected.iter().any(|x| x.abs() > 0.1));
+    assert_eq!(through, expected);
+}

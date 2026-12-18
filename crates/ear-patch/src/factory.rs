@@ -538,8 +538,8 @@ fn song() -> Patch {
     b.chain(&[mixer, reverb]);
     b.stereo(reverb, out);
     place(&mut b, mixer, 920.0, ROW);
-    place(&mut b, reverb, 1380.0, ROW);
-    place(&mut b, out, 1780.0, ROW);
+    place(&mut b, reverb, 1460.0, ROW);
+    place(&mut b, out, 1860.0, ROW);
     b.patch
         .set_form(SONG_FORM.to_owned())
         .expect("forme de preset valide");

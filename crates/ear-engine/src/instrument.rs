@@ -469,6 +469,11 @@ impl Module for InstrumentVoice {
     ) {
         let [pitches, gates, velocities, ..] = inputs;
         out.fill(0.0);
+        if !connected[1] && std::mem::take(&mut self.gate) {
+            // Le câble du gate n'est plus là, ou sa source vient d'être
+            // coupée : personne ne relâchera la note tenue.
+            self.release();
+        }
         let mut done = 0;
         for i in 0..out.len() {
             let tune = if self.drums { 0.0 } else { self.tune };

@@ -352,6 +352,8 @@ pub enum ModuleKind {
     SubOutput,
     /// Affiche la forme du signal qui lui arrive.
     Scope,
+    /// Montre le niveau du son qui le traverse.
+    Meter,
     /// Enregistre sur disque ce qui lui arrive, en direct ou hors ligne.
     Recorder,
     /// Le même, sur les six canaux du 5.1.
@@ -597,7 +599,9 @@ const LFO_PARAMS: &[Param] = &[
     Param::continuous("rate", "Vitesse", 0.01, 50.0, 2.0, "Hz", Logarithmic),
     Param::continuous("depth", "Amplitude", 0.0, 1.0, 1.0, "", Linear),
 ];
-const VCA_PARAMS: &[Param] = &[Param::continuous("gain", "Gain", 0.0, 1.0, 1.0, "", Linear)];
+const VCA_PARAMS: &[Param] = &[Param::continuous(
+    "gain", "Niveau", 0.0, 2.0, 1.0, "", Linear,
+)];
 const OUTPUT_PARAMS: &[Param] = &[Param::continuous(
     "volume", "Volume", 0.0, 1.0, 0.5, "", Linear,
 )];
@@ -645,6 +649,7 @@ const MIXER_PARAMS: &[Param] = &[
     Param::continuous("level2", "Niveau 2", 0.0, 1.0, 1.0, "", Linear),
     Param::continuous("level3", "Niveau 3", 0.0, 1.0, 1.0, "", Linear),
     Param::continuous("level4", "Niveau 4", 0.0, 1.0, 1.0, "", Linear),
+    Param::continuous("master", "Master", 0.0, 2.0, 1.0, "", Linear),
 ];
 /// Opérations du module « Maths », dans l'ordre des valeurs du paramètre.
 pub const MATH_OPERATIONS: &[&str] = &["A + B", "A − B", "A × B", "Minimum", "Maximum"];
@@ -885,7 +890,7 @@ impl ModuleKind {
     }
 
     /// Tous les modules, dans l'ordre du menu d'ajout.
-    pub const ALL: [ModuleKind; 38] = [
+    pub const ALL: [ModuleKind; 39] = [
         ModuleKind::Tempo,
         ModuleKind::Keyboard,
         ModuleKind::MidiInput,
@@ -919,6 +924,7 @@ impl ModuleKind {
         ModuleKind::Delay,
         ModuleKind::Reverb,
         ModuleKind::Scope,
+        ModuleKind::Meter,
         ModuleKind::Recorder,
         ModuleKind::SurroundRecorder,
         ModuleKind::Output,
@@ -927,7 +933,7 @@ impl ModuleKind {
     ];
 
     /// Tous les types de module, y compris ceux des sous-patchs.
-    pub const EVERY: [ModuleKind; 41] = [
+    pub const EVERY: [ModuleKind; 42] = [
         ModuleKind::Tempo,
         ModuleKind::Keyboard,
         ModuleKind::MidiInput,
@@ -961,6 +967,7 @@ impl ModuleKind {
         ModuleKind::Delay,
         ModuleKind::Reverb,
         ModuleKind::Scope,
+        ModuleKind::Meter,
         ModuleKind::Recorder,
         ModuleKind::SurroundRecorder,
         ModuleKind::Output,
@@ -1007,6 +1014,7 @@ impl ModuleKind {
             ModuleKind::SubInput => "sub_input",
             ModuleKind::SubOutput => "sub_output",
             ModuleKind::Scope => "scope",
+            ModuleKind::Meter => "meter",
             ModuleKind::Recorder => "recorder",
             ModuleKind::SurroundRecorder => "surround_recorder",
             ModuleKind::Microphone => "microphone",
@@ -1055,6 +1063,7 @@ impl ModuleKind {
             | ModuleKind::Delay
             | ModuleKind::Reverb => ModuleCategory::Processing,
             ModuleKind::Scope
+            | ModuleKind::Meter
             | ModuleKind::Recorder
             | ModuleKind::SurroundRecorder
             | ModuleKind::Output
@@ -1105,6 +1114,7 @@ impl ModuleKind {
             ModuleKind::SubInput => "Entrées",
             ModuleKind::SubOutput => "Sorties",
             ModuleKind::Scope => "Oscilloscope",
+            ModuleKind::Meter => "Vu-mètre",
             ModuleKind::Recorder => "Enregistreur",
             ModuleKind::SurroundRecorder => "Enregistreur 5.1",
             ModuleKind::Microphone => "Micro",
@@ -1144,6 +1154,7 @@ impl ModuleKind {
             | ModuleKind::Distortion
             | ModuleKind::Chorus
             | ModuleKind::Phaser
+            | ModuleKind::Meter
             | ModuleKind::Transcriber => AUDIO_INPUT,
             ModuleKind::Wavetable => WAVETABLE_INPUTS,
             ModuleKind::Harmonics | ModuleKind::FilteredNoise => PITCH_INPUT,
@@ -1184,6 +1195,7 @@ impl ModuleKind {
             | ModuleKind::Distortion
             | ModuleKind::Mixer
             | ModuleKind::Microphone
+            | ModuleKind::Meter
             | ModuleKind::Math => AUDIO_OUTPUT,
             ModuleKind::Reverb | ModuleKind::Pan | ModuleKind::Chorus => STEREO_OUTPUTS,
             ModuleKind::SurroundPan => SURROUND_OUTPUTS,
@@ -1233,7 +1245,10 @@ impl ModuleKind {
             ModuleKind::Sequencer => SEQUENCER_PARAMS,
             ModuleKind::PianoRoll => PIANO_ROLL_PARAMS,
             ModuleKind::Pattern => PATTERN_PARAMS,
-            ModuleKind::SubPatch | ModuleKind::SubInput | ModuleKind::SubOutput => &[],
+            ModuleKind::SubPatch
+            | ModuleKind::SubInput
+            | ModuleKind::SubOutput
+            | ModuleKind::Meter => &[],
             ModuleKind::Scope => SCOPE_PARAMS,
             ModuleKind::Recorder | ModuleKind::SurroundRecorder => RECORDER_PARAMS,
             ModuleKind::Microphone => MICROPHONE_PARAMS,

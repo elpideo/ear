@@ -235,7 +235,10 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   projet s'affiche dans la barre du haut et le titre de la fenêtre, suivi
   de « • » tant qu'il reste des modifications à enregistrer.
 - Les câbles s'éclairent selon le niveau du signal qu'ils portent, et le
-  module « Oscilloscope » en montre la forme.
+  module « Oscilloscope » en montre la forme. Le module « Vu-mètre » en
+  donne le niveau en décibels, avec la crête la plus forte : branchez-y la
+  sortie à mesurer, ou intercalez-le dans une chaîne, il ne change rien au
+  son.
 - Un morceau a une **forme** : ses sections, dans l'ordre où elles se
   jouent, avec leur longueur en mesures. Elle s'écrit dans la frise
   (« ▤ Frise », dans la barre de lecture) : `intro@4 A@8 A B@8 A!2 fin@2`.
@@ -261,8 +264,10 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   groupes compris), avec ses notes là où elles jouent. Un clic dans la
   frise place la lecture, qui repartira de là ; un clic sur une section la
   joue en boucle, un second clic la libère. « M » coupe une piste, « S » la
-  laisse seule. La frise s'affiche d'elle-même dès que le morceau a une
-  forme. Le preset fourni « Morceau » en donne un exemple entier : une
+  laisse seule. « − » et « + », ou Ctrl + molette (⌘ + molette) sur la
+  frise, la réduisent ou la grossissent ; pendant la lecture, elle défile
+  pour garder la position de lecture à l'écran. La frise s'affiche
+  d'elle-même dès que le morceau a une forme. Le preset fourni « Morceau » en donne un exemple entier : une
   forme de sept passages, une basse, des accords, une mélodie et une
   batterie écrits par sections, un tempo et un mixage.
 - Application autonome : le module « Sortie » choisit la sortie audio, le

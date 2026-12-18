@@ -161,10 +161,12 @@ impl Module for Distortion {
     }
 }
 
-/// Mixeur à quatre entrées.
+/// Mixeur à quatre entrées : chacune a son niveau, et leur somme passe par
+/// le niveau général.
 #[derive(Clone, Debug)]
 pub(crate) struct Mixer {
     levels: [Smoothed; Self::INPUTS],
+    master: Smoothed,
 }
 
 impl Mixer {
@@ -173,25 +175,30 @@ impl Mixer {
     pub fn new() -> Self {
         Self {
             levels: [Smoothed::new(1.0); Self::INPUTS],
+            master: Smoothed::new(1.0),
         }
     }
 }
 
 impl Module for Mixer {
     fn set_param(&mut self, index: usize, value: f32) {
-        if let Some(level) = self.levels.get_mut(index) {
-            level.set(value);
+        match self.levels.get_mut(index) {
+            Some(level) => level.set(value),
+            None if index == Self::INPUTS => self.master.set(value),
+            None => {}
         }
     }
 
     fn smoothed(&mut self, f: &mut dyn FnMut(&mut Smoothed)) {
-        self.levels.iter_mut().for_each(f);
+        self.levels.iter_mut().for_each(&mut *f);
+        f(&mut self.master);
     }
 
     fn adopt(&mut self, old: &Self) {
         for (new, old) in self.levels.iter_mut().zip(&old.levels) {
             new.adopt(old);
         }
+        self.master.adopt(&old.master);
     }
 
     fn reset(&mut self) {}
@@ -208,6 +215,9 @@ impl Module for Mixer {
             for (out, &x) in out.iter_mut().zip(input) {
                 *out += x * level.next();
             }
+        }
+        for out in out.iter_mut() {
+            *out *= self.master.next();
         }
     }
 }
@@ -763,6 +773,10 @@ mod tests {
         let mut mixer = ready(Mixer::new(), &[1.0, 0.5, 1.0, 0.0]);
         let out = run(&mut mixer, &[&a, &b, &c, &d], 64);
         assert!(out.iter().all(|&x| (x - 1.0).abs() < 1e-6));
+        // Le niveau général s'applique à la somme.
+        let mut mixer = ready(Mixer::new(), &[1.0, 0.5, 1.0, 0.0, 1.5]);
+        let out = run(&mut mixer, &[&a, &b, &c, &d], 64);
+        assert!(out.iter().all(|&x| (x - 1.5).abs() < 1e-6));
     }
 
     #[test]

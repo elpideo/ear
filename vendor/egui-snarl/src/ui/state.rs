@@ -239,6 +239,12 @@ fn prune_selected_nodes<T>(selected_nodes: &mut Vec<NodeId>, snarl: &Snarl<T>) -
     old_size != selected_nodes.len()
 }
 
+/// Ajout d'Ear : oublie le cadrage de la vue `id`. À l'image suivante, elle
+/// se replace sur l'ensemble des nœuds.
+pub(crate) fn forget_view(cx: &Context, id: Id) {
+    cx.data_mut(|d| d.remove::<SnarlStateDataHeader>(id));
+}
+
 impl SnarlState {
     pub fn load<T>(
         cx: &Context,
@@ -302,14 +308,18 @@ impl SnarlState {
         let mut scale = 1.0f32.clamp(style.get_min_scale(), style.get_max_scale());
 
         if bb.is_finite() {
-            bb = bb.expand(100.0);
+            // Ajout d'Ear : `bb` ne contient que le coin haut gauche des
+            // nœuds ; on leur compte une taille, et l'échelle est celle où
+            // tout tient dans la vue (l'original restait à l'échelle 1).
+            bb.max += egui::vec2(380.0, 260.0);
+            bb = bb.expand(40.0);
 
             let bb_size = bb.size();
             let viewport_size = viewport.size();
 
-            scale = (viewport_size.x / bb_size.x.min(1.0))
+            scale = (viewport_size.x / bb_size.x.max(1.0))
                 .min(1.0)
-                .min(viewport_size.y / bb_size.y.min(1.0))
+                .min(viewport_size.y / bb_size.y.max(1.0))
                 .min(style.get_max_scale())
                 .max(style.get_min_scale());
 

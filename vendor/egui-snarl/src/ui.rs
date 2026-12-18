@@ -715,6 +715,13 @@ impl<T> Snarl<T> {
         );
     }
 
+    /// Ajout d'Ear : oublie le cadrage de la vue dessinée dans `ui` sous
+    /// `id_salt`. Au prochain [`Snarl::show`], elle se replace sur l'ensemble
+    /// des nœuds, à une échelle où ils tiennent tous.
+    pub fn forget_view(id_salt: impl Hash, ui: &Ui) {
+        state::forget_view(ui.ctx(), ui.make_persistent_id(id_salt));
+    }
+
     /// Render [`Snarl`] using given viewer and style into the [`Ui`].
     pub fn show<V>(&mut self, viewer: &mut V, style: &SnarlStyle, id_salt: impl Hash, ui: &mut Ui)
     where

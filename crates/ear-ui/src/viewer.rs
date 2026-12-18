@@ -87,9 +87,10 @@ fn has_presets(kind: ModuleKind) -> bool {
             || matches!(kind, ModuleKind::PianoRoll | ModuleKind::Sampler))
 }
 
-/// Indique si un module a des réglages à afficher sous ses ports.
+/// Indique si un module a quelque chose à afficher sous ses ports : des
+/// réglages, ou son propre dessin.
 pub(crate) fn has_controls(kind: ModuleKind) -> bool {
-    !kind.params().is_empty() || kind == ModuleKind::SubPatch
+    !kind.params().is_empty() || matches!(kind, ModuleKind::SubPatch | ModuleKind::Meter)
 }
 
 /// Place d'une broche, notée par son dessin et lue à l'image suivante.
@@ -2407,6 +2408,10 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
                 ModuleKind::PianoRoll => self.show_roll(id, ui, scale),
                 ModuleKind::SubPatch => self.show_subpatch(id, ui, scale),
                 ModuleKind::Scope => scope(ui, scale, self.scopes.get(&id).map(Vec::as_slice)),
+                ModuleKind::Meter => {
+                    let level = self.level(id, 0).unwrap_or(0.0);
+                    crate::meter::meter(ui, scale, id, level);
+                }
                 _ => {}
             }
             // Les réglages viennent en dernier, près de leurs prises.
