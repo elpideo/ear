@@ -510,7 +510,8 @@ impl Module for InstrumentVoice {
             }
         }
         self.render(ctx.sample_rate, &mut out[done..]);
-        let gain = if self.drums { DRUMS_GAIN } else { 1.0 };
+        let balance = self.instrument.as_deref().map_or(1.0, Instrument::gain);
+        let gain = balance * if self.drums { DRUMS_GAIN } else { 1.0 };
         for out in out.iter_mut() {
             *out *= gain * self.level.next();
         }

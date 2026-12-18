@@ -187,7 +187,9 @@ autonome »).
   une banque d'échantillons intégrée (MuseScore_General, crate `ear-bank`)
 - [x] Module « Batterie MIDI » : les 47 percussions de General MIDI, choisies
   par la hauteur reçue, en sept batteries de la même banque
-- [ ] Vélocité du clavier MIDI, du Clavier, du Séquenceur et du Piano roll
+- [x] Vélocité du clavier MIDI, du Clavier (hauteur du clic sur la touche), du
+  Séquenceur (réglage et accents) et du Piano roll (⌥ + glisser une note) :
+  sortie « Vélocité » sur les trois modules
 - [x] Tempo et boucle de lecture en mesures (barre du haut), gardés avec le
   projet
 - [x] Métronome : le bouton de lecture s'allume à chaque temps
@@ -197,9 +199,9 @@ autonome »).
   Motif ou transformée en module « Motif »
 - [x] Serveur MCP `ear-mcp` : pilotage de l'application ouverte par une
   connexion locale
-- [ ] Motif : réglage « Humain » (petits écarts de temps et de vélocité,
-  reproductibles)
-- [ ] Import d'un fichier MIDI en Motifs (une piste par motif), et de ses
+- [x] Motif et Percussions : réglage « Humain » (petits écarts de temps et de
+  vélocité, reproductibles)
+- [x] Import d'un fichier MIDI en Motifs (une piste par motif), et de ses
   changements de tempo en programme du module Tempo
 - [ ] Segment joué allumé dans le texte des courbes et des horloges autres
   que le tempo du patch

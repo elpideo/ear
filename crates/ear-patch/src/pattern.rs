@@ -61,6 +61,12 @@ const MAX_DEPTH: usize = 32;
 /// Travail maximal du calcul des notes : un motif plus dense est refusé.
 const MAX_WORK: usize = 1_000_000;
 const EPSILON: f64 = 1e-9;
+/// Plus grand retard d'une note humanisée, en temps : 20 ms à 120 à la noire.
+pub const HUMAN_DELAY: f64 = 0.04;
+/// Plus grande part de sa vélocité que perd une note humanisée.
+pub const HUMAN_SOFTENING: f64 = 0.35;
+/// Distingue les tirages du réglage « Humain » de ceux du texte.
+const HUMAN_SEED: u64 = 0x4855_4D41_494E;
 
 /// Note d'un motif, en temps (noires) depuis le début de la boucle.
 #[derive(Clone, Debug, PartialEq)]
@@ -131,6 +137,36 @@ impl Pattern {
                 controls: n.controls,
             })
             .collect()
+    }
+
+    /// Les mêmes notes, jouées par une main moins sûre : à `amount` = 1,
+    /// chacune part jusqu'à [`HUMAN_DELAY`] temps plus tard et perd jusqu'à
+    /// [`HUMAN_SOFTENING`] de sa vélocité ; à 0, rien ne change. Les écarts
+    /// sont tirés au hasard, toujours les mêmes pour une graine donnée. Une
+    /// note ne part jamais en avance et finit quand elle finissait : aucune
+    /// n'empiète sur une autre.
+    pub fn humanized(&self, amount: f32, seed: u64) -> Vec<ClipNote> {
+        let amount = f64::from(amount.clamp(0.0, 1.0));
+        let mut notes = self.clip_notes();
+        if amount == 0.0 {
+            return notes;
+        }
+        for (note, written) in notes.iter_mut().zip(&self.notes) {
+            // Deux tirages par note, distingués par sa hauteur dans un accord.
+            let draw = |kind: u64| {
+                random(
+                    seed ^ HUMAN_SEED,
+                    kind << 8 | u64::from(written.note),
+                    written.start,
+                )
+            };
+            let late = (amount * HUMAN_DELAY * draw(1)).min(written.length / 2.0);
+            note.start = (written.start + late) as f32;
+            note.length = (written.length - late) as f32;
+            note.velocity *= (1.0 - amount * HUMAN_SOFTENING * draw(2)) as f32;
+        }
+        notes.sort_by(|a, b| a.start.total_cmp(&b.start));
+        notes
     }
 
     /// Place dans le texte des notes jouées à `position` (en temps depuis le
@@ -1059,6 +1095,37 @@ type Item = (i64, i64, f32, Vec<u8>);
 /// Pas de la grille de [`write_pattern`] par temps : la double croche.
 pub const WRITE_STEPS_PER_BEAT: u32 = 4;
 
+/// Façon d'écrire des notes en texte de Motif.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct WriteOptions {
+    /// Pas de la grille par temps.
+    pub steps_per_beat: u32,
+    /// Nombre de mesures écrites : les notes qui commencent après sont
+    /// laissées, et les mesures vides de la fin écrites. Sans lui, jusqu'à
+    /// la dernière note.
+    pub bars: Option<u64>,
+    /// Les notes qui commencent et finissent ensemble forment un accord même
+    /// si leurs vélocités diffèrent : il prend la plus forte, arrondie au
+    /// vingtième.
+    pub loose_chords: bool,
+    /// Numéros de note MIDI au lieu des noms : pour une batterie.
+    pub numbers: bool,
+    /// Une mesure par ligne, et les mesures vides qui se suivent réunies.
+    pub lines: bool,
+}
+
+impl Default for WriteOptions {
+    fn default() -> Self {
+        Self {
+            steps_per_beat: WRITE_STEPS_PER_BEAT,
+            bars: None,
+            loose_chords: false,
+            numbers: false,
+            lines: false,
+        }
+    }
+}
+
 /// Écrit des notes (temps en noires depuis le début de la première mesure)
 /// en texte de Motif, calées sur la double croche : une mesure par cycle
 /// dans `< >`, les notes qui commencent et finissent ensemble en accord, et
@@ -1067,20 +1134,33 @@ pub const WRITE_STEPS_PER_BEAT: u32 = 4;
 /// prolongée par `:d`, une vélocité sous 1 notée par `:v`. Sans note, un
 /// silence d'une mesure.
 pub fn write_pattern(notes: &[ClipNote]) -> String {
-    let grid = f64::from(WRITE_STEPS_PER_BEAT);
-    let bar = i64::from(WRITE_STEPS_PER_BEAT) * f64::from(BEATS_PER_BAR) as i64;
+    write_pattern_with(notes, WriteOptions::default())
+}
+
+/// Comme [`write_pattern`], écrit selon `options`.
+pub fn write_pattern_with(notes: &[ClipNote], options: WriteOptions) -> String {
+    let grid = f64::from(options.steps_per_beat.max(1));
+    let bar = i64::from(options.steps_per_beat.max(1)) * f64::from(BEATS_PER_BAR) as i64;
+    let limit = options.bars.map(|bars| bars.max(1) as i64 * bar);
     // Accords : notes de même début, même fin et même vélocité.
     let mut items: Vec<Item> = Vec::new();
     for note in notes {
         let start = (f64::from(note.start) * grid).round().max(0.0) as i64;
+        if limit.is_some_and(|limit| start >= limit) {
+            continue;
+        }
         let end = ((f64::from(note.start + note.length) * grid).round() as i64).max(start + 1);
-        let velocity = (note.velocity.clamp(0.0, 1.0) * 100.0).round() / 100.0;
-        match items
-            .iter_mut()
-            .find(|(s, e, v, _)| (*s, *e) == (start, end) && *v == velocity)
-        {
-            Some((.., chord)) if !chord.contains(&note.note) => chord.push(note.note),
-            Some(_) => {}
+        let rounding = if options.loose_chords { 20.0 } else { 100.0 };
+        let velocity = (note.velocity.clamp(0.0, 1.0) * rounding).round() / rounding;
+        match items.iter_mut().find(|(s, e, v, _)| {
+            (*s, *e) == (start, end) && (options.loose_chords || *v == velocity)
+        }) {
+            Some((_, _, strongest, chord)) => {
+                *strongest = strongest.max(velocity);
+                if !chord.contains(&note.note) {
+                    chord.push(note.note);
+                }
+            }
             None => items.push((start, end, velocity, vec![note.note])),
         }
     }
@@ -1103,18 +1183,22 @@ pub fn write_pattern(notes: &[ClipNote]) -> String {
         .map(|item| item.1)
         .max()
         .unwrap_or(1);
-    let bars = ((last_end + bar - 1) / bar).max(1);
+    let bars = limit.map_or(((last_end + bar - 1) / bar).max(1), |limit| limit / bar);
     if layers.is_empty() {
         return "~".to_owned();
     }
     let texts: Vec<String> = layers
         .iter()
         .map(|layer| {
-            let measures: Vec<String> = (0..bars)
-                .map(|index| write_bar(layer, index * bar, bar))
+            let mut measures: Vec<String> = (0..bars)
+                .map(|index| write_bar(layer, index * bar, bar, options.numbers))
                 .collect();
+            if options.lines {
+                measures = join_rests(measures);
+            }
             match measures.as_slice() {
-                [only] => only.clone(),
+                [only] if bars == 1 => only.clone(),
+                _ if options.lines => format!("<\n{}\n>", measures.join("\n")),
                 _ => format!("<{}>", measures.join(" ")),
             }
         })
@@ -1122,8 +1206,36 @@ pub fn write_pattern(notes: &[ClipNote]) -> String {
     texts.join(",\n")
 }
 
+/// Réunit les mesures qui se suivent et se ressemblent : `~@3` pour trois
+/// mesures vides, `[c3 e3]!4` pour quatre mesures pareilles.
+fn join_rests(measures: Vec<String>) -> Vec<String> {
+    let mut joined = Vec::new();
+    let mut measures = measures.into_iter().peekable();
+    while let Some(measure) = measures.next() {
+        let mut count = 1;
+        while measures.next_if_eq(&measure).is_some() {
+            count += 1;
+        }
+        joined.push(match (measure.as_str(), count) {
+            (_, 1) => measure,
+            ("~", _) => format!("~@{count}"),
+            // Une note seule porterait le `!` sur sa durée ou sa vélocité.
+            _ if measure.starts_with('[') => format!("{measure}!{count}"),
+            _ => format!("[{measure}]!{count}"),
+        });
+    }
+    joined
+}
+
 /// Une mesure d'une couche, de `from` à `from + bar` pas.
-fn write_bar(layer: &[Item], from: i64, bar: i64) -> String {
+fn write_bar(layer: &[Item], from: i64, bar: i64, numbers: bool) -> String {
+    let name = |note: u8| {
+        if numbers {
+            note.to_string()
+        } else {
+            note_name(note)
+        }
+    };
     let until = from + bar;
     let inside: Vec<&Item> = layer
         .iter()
@@ -1150,14 +1262,10 @@ fn write_bar(layer: &[Item], from: i64, bar: i64) -> String {
             tokens.push(weighted("~".to_owned(), start - at));
         }
         let mut text = match chord.as_slice() {
-            [one] => note_name(*one),
+            [one] => name(*one),
             _ => format!(
                 "[{}]",
-                chord
-                    .iter()
-                    .map(|&n| note_name(n))
-                    .collect::<Vec<_>>()
-                    .join(",")
+                chord.iter().map(|&n| name(n)).collect::<Vec<_>>().join(",")
             ),
         };
         let stop = end.min(until);
@@ -1395,6 +1503,48 @@ mod tests {
             .map(|n| &text[n.span.clone()])
             .collect();
         assert_eq!(words, ["c3", "e3", "g3"]);
+    }
+
+    #[test]
+    fn a_human_hand_plays_a_little_late_and_softer_always_the_same() {
+        let pattern = parse_pattern("[c3,e3,g3] c3 c3 c3:v0.5, e4*8", 0).unwrap();
+        let exact = pattern.clip_notes();
+        assert_eq!(pattern.humanized(0.0, 3), exact);
+        let human = pattern.humanized(1.0, 3);
+        assert_eq!(human, pattern.humanized(1.0, 3), "reproductible");
+        assert_ne!(
+            human,
+            pattern.humanized(1.0, 4),
+            "une autre graine, d'autres écarts"
+        );
+        assert!(human.is_sorted_by(|a, b| a.start <= b.start));
+        // Chaque note garde sa fin, part un peu plus tard et joue moins fort.
+        let key = |n: &ClipNote| (n.note, ((n.start + n.length) * 1000.0).round() as i64);
+        let mut moved = 0;
+        for note in &human {
+            let written = exact.iter().find(|n| key(n) == key(note)).unwrap();
+            let late = f64::from(note.start - written.start);
+            assert!((0.0..=HUMAN_DELAY + 1e-6).contains(&late), "{late}");
+            let kept = f64::from(note.velocity / written.velocity);
+            assert!(
+                (1.0 - HUMAN_SOFTENING - 1e-6..=1.0).contains(&kept),
+                "{kept}"
+            );
+            moved += usize::from(late > 0.001);
+        }
+        assert!(moved > human.len() / 2);
+        // Les notes d'un accord ne tombent plus ensemble.
+        let chord: Vec<f32> = human
+            .iter()
+            .filter(|n| n.start < 0.1 && n.note < 60)
+            .map(|n| n.start)
+            .collect();
+        assert!(chord.len() == 3 && chord[0] != chord[2], "{chord:?}");
+        // À moitié, les écarts sont moitié moindres.
+        let half = pattern.humanized(0.5, 3);
+        let late = |notes: &[ClipNote]| notes.iter().map(|n| f64::from(n.start)).sum::<f64>();
+        let ratio = (late(&half) - late(&exact)) / (late(&human) - late(&exact));
+        assert!((ratio - 0.5).abs() < 0.01, "{ratio}");
     }
 
     #[test]

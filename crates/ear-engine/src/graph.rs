@@ -624,7 +624,7 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
         curve_total += usize::from(curve.is_some());
         let segments = node.segments();
         let pattern = node.pattern();
-        let pattern_notes = pattern.clip_notes();
+        let pattern_notes = node.played_notes();
         nodes.push(GraphNode {
             id: flat_node.id,
             processors: (0..node_voices)

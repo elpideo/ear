@@ -51,7 +51,7 @@ enum Message {
         param: usize,
         value: f32,
     },
-    NoteOn(u8),
+    NoteOn(u8, f32),
     NoteOff(u8),
     Midi(MidiMessage),
     AllNotesOff,
@@ -173,8 +173,13 @@ impl EngineHandle {
     /// Joue une note du clavier à l'écran : seuls les modules « Clavier »
     /// l'entendent.
     pub fn note_on(&mut self, note: u8) -> Result<(), EngineError> {
+        self.note_on_with(note, DEFAULT_VELOCITY)
+    }
+
+    /// Comme [`EngineHandle::note_on`], à la force `velocity`, de 0 à 1.
+    pub fn note_on_with(&mut self, note: u8, velocity: f32) -> Result<(), EngineError> {
         self.messages
-            .push(Message::NoteOn(note))
+            .push(Message::NoteOn(note, velocity.clamp(0.0, 1.0)))
             .map_err(|_| EngineError::QueueFull)
     }
 
@@ -409,7 +414,12 @@ impl Engine {
 
     /// Enfoncement d'une touche du clavier à l'écran.
     pub fn note_on(&mut self, note: u8) {
-        self.press(note, None, DEFAULT_VELOCITY);
+        self.note_on_with(note, DEFAULT_VELOCITY);
+    }
+
+    /// La même, à la force `velocity`, de 0 à 1.
+    pub fn note_on_with(&mut self, note: u8, velocity: f32) {
+        self.press(note, None, velocity);
     }
 
     /// Relâchement d'une touche du clavier à l'écran.
@@ -546,7 +556,7 @@ impl Engine {
                         graph.set_param(node, param, value);
                     }
                 }
-                Ok(Message::NoteOn(note)) => self.note_on(note),
+                Ok(Message::NoteOn(note, velocity)) => self.note_on_with(note, velocity),
                 Ok(Message::NoteOff(note)) => self.note_off(note),
                 Ok(Message::Midi(message)) => self.midi(message),
                 Ok(Message::AllNotesOff) => self.all_notes_off(),
@@ -638,6 +648,11 @@ impl Engine {
     /// de chaque canal.
     fn process_chunk(&mut self, out: &mut Frame, len: usize) {
         self.meters.set_notes(self.down);
+        let sounding = self.voices[..self.voice_count]
+            .iter()
+            .filter(|voice| voice.gate)
+            .fold(0u128, |notes, voice| notes | 1 << (voice.note as u8 & 127));
+        self.meters.set_sounding(sounding);
         let fade_len = self.fade_len();
         // Fin de la boucle atteinte pile à la fin du bloc précédent : retour
         // au départ.
@@ -1569,6 +1584,41 @@ mod tests {
         engine.all_notes_off();
         engine.process(&mut block);
         assert_eq!(handle.meters().notes(), 0);
+    }
+
+    #[test]
+    fn the_notes_that_sound_are_published_apart_from_the_held_keys() {
+        let mut block = [0.0; 64];
+        let chord = 1 << 60 | 1 << 64 | 1 << 67;
+        // Une seule voix : de trois touches tenues, la dernière s'entend ;
+        // relâchée, elle rend la voix à la précédente.
+        let (handle, mut engine) = engine(48_000.0);
+        let mut patch = Patch::default_synth();
+        let keyboard = |node: &&ear_patch::Node| node.kind == ModuleKind::Keyboard;
+        let keys = patch.nodes().iter().find(keyboard).unwrap().id;
+        patch.set_param(keys, "voices", 0.0).unwrap();
+        engine.install(compile(&patch).unwrap());
+        for note in [60, 64, 67] {
+            engine.note_on(note);
+        }
+        engine.process(&mut block);
+        assert_eq!(handle.meters().notes(), chord);
+        assert_eq!(handle.meters().sounding(), 1 << 67);
+        engine.note_off(67);
+        engine.process(&mut block);
+        assert_eq!(handle.meters().sounding(), 1 << 64);
+        engine.all_notes_off();
+        engine.process(&mut block);
+        assert_eq!(handle.meters().sounding(), 0);
+
+        // Quatre voix : tout l'accord s'entend.
+        patch.set_param(keys, "voices", 2.0).unwrap();
+        engine.install(compile(&patch).unwrap());
+        for note in [60, 64, 67] {
+            engine.note_on(note);
+        }
+        engine.process(&mut block);
+        assert_eq!(handle.meters().sounding(), chord);
     }
 
     #[test]

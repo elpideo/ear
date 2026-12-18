@@ -62,6 +62,7 @@ fn act(
         removal: &mut removal,
         pressed: &mut editor.pressed,
         held_notes: editor.held_notes,
+        sounding_notes: editor.sounding_notes,
         program_reading: None,
         pattern_positions: &editor.pattern_positions,
         curve_segments: &editor.curve_segments,
@@ -2069,8 +2070,10 @@ fn the_keyboard_names_the_notes_played_beside_its_keys() {
     patch.set_param(keys, "octave", 4.0).unwrap();
     let mut editor = editor(&patch);
     let ctx = egui::Context::default();
-    let mut draw = |held: &[u8]| {
-        editor.set_held_notes(held.iter().fold(0, |all, note| all | 1 << note));
+    let mask = |notes: &[u8]| notes.iter().fold(0u128, |all, note| all | 1 << note);
+    let mut draw_heard = |held: &[u8], heard: &[u8]| {
+        editor.set_held_notes(mask(held));
+        editor.set_sounding_notes(mask(heard));
         for _ in 0..4 {
             frame_seen(&ctx, &mut editor, &mut patch, Modifiers::NONE, Vec::new());
         }
@@ -2079,6 +2082,15 @@ fn the_keyboard_names_the_notes_played_beside_its_keys() {
         let texts: Vec<String> = seen.texts.into_iter().map(|(text, ..)| text).collect();
         (frame, texts)
     };
+    // Une seule voix : trois touches tenues, une seule note entendue et
+    // écrite.
+    let (_, texts) = draw_heard(&[60, 64, 67], &[67]);
+    assert!(texts.iter().any(|text| text == "Sol"), "{texts:?}");
+    assert!(
+        !texts.iter().any(|text| text == "Do" || text == "Mi"),
+        "{texts:?}"
+    );
+    let mut draw = |held: &[u8]| draw_heard(held, held);
     let (silent, texts) = draw(&[]);
     assert!(!texts.iter().any(|text| text == "Do"));
     // L'accord, de l'aigu au grave, dans les deux notations.
@@ -2136,4 +2148,149 @@ fn a_separate_toolbar_leaves_the_editor_and_its_buttons_still_undo() {
     }
     assert!(undone.contains(&Change::Structure), "{undone:?}");
     assert!(patch.nodes().is_empty());
+}
+
+/// Petit fichier MIDI : sur une seule piste, deux notes de piano électrique,
+/// puis une grosse caisse sur le canal des percussions.
+fn midi_file() -> Vec<u8> {
+    let track: &[u8] = &[
+        0, 0xFF, 0x03, 5, b'P', b'i', b'a', b'n', b'o', // nom de la piste
+        0, 0xC0, 4, // piano électrique
+        0, 0x90, 60, 100, 0x83, 0x60, 0x80, 60, 0, // do, un temps
+        0, 0x90, 64, 50, 0x83, 0x60, 0x80, 64, 0, // mi, un temps
+        0, 0x99, 36, 127, 0x83, 0x60, 0x89, 36, 0, // grosse caisse
+        0, 0xFF, 0x2F, 0,
+    ];
+    let mut bytes = b"MThd\0\0\0\x06\0\x01\0\x01\x01\xE0MTrk".to_vec();
+    bytes.extend((track.len() as u32).to_be_bytes());
+    bytes.extend(track);
+    bytes
+}
+
+#[test]
+fn a_midi_file_becomes_a_new_project_that_undo_gives_back() {
+    let folder = std::env::temp_dir().join(format!("ear-ui-midi-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("Chanson.mid");
+    std::fs::write(&file, midi_file()).unwrap();
+    let mut patch = Patch::default_synth();
+    let before = patch.clone();
+    let mut editor = editor(&patch);
+    let ctx = egui::Context::default();
+    frame(&ctx, &mut editor, &mut patch);
+
+    assert_eq!(editor.import_midi(&file, &mut patch), [Change::Structure]);
+    let status = editor.status.clone().unwrap();
+    assert!(
+        status.contains("« Chanson » importé : 2 pistes, 1 mesures"),
+        "{status}"
+    );
+    assert_eq!(editor.project_name(), "Sans titre");
+    let programs: Vec<(&str, Option<&str>)> = patch
+        .nodes()
+        .iter()
+        .filter(|node| node.kind == ModuleKind::Pattern)
+        .map(|node| (node.program(), node.label.as_deref()))
+        .collect();
+    assert_eq!(
+        programs,
+        [
+            ("[c4:v0.8 e4:v0.4 ~@2]", Some(ear_patch::INSTRUMENTS[4])),
+            ("[~@2 36 ~]", Some("Batterie"))
+        ]
+    );
+    // Le projet importé se dessine sans rien changer.
+    let imported = patch.clone();
+    for _ in 0..3 {
+        assert_eq!(frame(&ctx, &mut editor, &mut patch), []);
+    }
+    assert_eq!(patch, imported);
+    editor.undo(&mut patch);
+    assert_eq!(patch, before);
+
+    // Un fichier qui n'est pas du MIDI : un message, et rien ne change.
+    std::fs::write(&file, b"pas du MIDI").unwrap();
+    assert_eq!(editor.import_midi(&file, &mut patch), []);
+    assert!(
+        editor
+            .status
+            .as_deref()
+            .unwrap()
+            .starts_with("Import impossible")
+    );
+    assert_eq!(patch, before);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn a_long_pattern_follows_the_note_being_played() {
+    // Quarante mesures, une par ligne : le champ en montre douze.
+    let lines: Vec<String> = (0..40).map(|bar| format!("[c3 e3] // {bar}")).collect();
+    let text = format!("<\n{}\n>", lines.join("\n"));
+    let mut patch = Patch::new();
+    let pattern = patch.add_node(ModuleKind::Pattern, [0.0, 0.0]);
+    patch.set_program(pattern, text.clone()).unwrap();
+    let mut editor = editor(&patch);
+    let ctx = egui::Context::default();
+    let none = Modifiers::NONE;
+    frame(&ctx, &mut editor, &mut patch);
+    let row = ctx.style().text_styles[&egui::TextStyle::Monospace].clone();
+    let row = ctx.fonts(|f| f.row_height(&row));
+    // Haut du texte : il remonte quand le champ défile.
+    let top = |editor: &mut PatchEditor, patch: &mut Patch, events: Vec<egui::Event>| {
+        let mut seen = frame_seen(&ctx, editor, patch, none, events);
+        for _ in 0..4 {
+            seen = frame_seen(&ctx, editor, patch, none, Vec::new());
+        }
+        let field = seen.texts.iter().find(|(shown, ..)| *shown == text);
+        let field = field.expect("le champ est dessiné");
+        (field.1.y, (seen.frames[&pattern], field.2.height()))
+    };
+    let play = |editor: &mut PatchEditor, bar: f64| {
+        editor.set_pattern_positions(std::collections::HashMap::from([(pattern, bar * 4.0)]));
+    };
+    let (start, (frame, view)) = top(&mut editor, &mut patch, Vec::new());
+    // Les premières mesures se voient : rien ne bouge.
+    play(&mut editor, 3.0);
+    assert_eq!(top(&mut editor, &mut patch, Vec::new()).0, start);
+    // La mesure 30 est plus bas que le champ : il défile jusqu'à la montrer,
+    // avec une ligne d'avance.
+    play(&mut editor, 30.0);
+    let (far, _) = top(&mut editor, &mut patch, Vec::new());
+    // La mesure 30 est sur la ligne 31 du texte, qui commence par « < » ; une
+    // ligne de texte a une hauteur entière.
+    let (scrolled, line) = (start - far, row.floor());
+    assert!(scrolled > 12.0 * line, "{scrolled}");
+    assert!(31.0 * line >= scrolled, "{scrolled} {line}");
+    assert!(
+        33.0 * line <= scrolled + view + 1.0,
+        "{scrolled} {view} {line}"
+    );
+    // Entre deux lignes, la molette reste libre : le texte ne revient pas.
+    let over = frame.min + egui::vec2(frame.width() / 2.0, 90.0);
+    let wheel = egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, 5.0 * row),
+        modifiers: none,
+    };
+    top(
+        &mut editor,
+        &mut patch,
+        vec![egui::Event::PointerMoved(over)],
+    );
+    top(&mut editor, &mut patch, vec![wheel]);
+    // La molette est lissée : le texte met quelques images à se poser.
+    for _ in 0..6 {
+        top(&mut editor, &mut patch, Vec::new());
+    }
+    let (wheeled, _) = top(&mut editor, &mut patch, Vec::new());
+    assert!((wheeled - far - 5.0 * row).abs() < 1.0, "{wheeled} {far}");
+    // Retour au début de la boucle : le champ remonte.
+    play(&mut editor, 0.0);
+    assert_eq!(top(&mut editor, &mut patch, Vec::new()).0, start);
+    // À l'arrêt, le texte reste où il est.
+    play(&mut editor, 30.0);
+    let (far, _) = top(&mut editor, &mut patch, Vec::new());
+    editor.set_pattern_positions(std::collections::HashMap::new());
+    assert_eq!(top(&mut editor, &mut patch, Vec::new()).0, far);
 }

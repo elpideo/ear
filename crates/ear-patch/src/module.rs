@@ -401,9 +401,14 @@ const fn pulse(id: &'static str, label: &'static str) -> Port {
     }
 }
 
-/// Sorties du clavier : la hauteur, en octaves par rapport au do central, et
-/// le gate, à 1 tant qu'une touche est enfoncée.
-const KEYBOARD_OUTPUTS: &[Port] = &[port("pitch", "Hauteur", Control), gate()];
+/// Sorties du clavier, du séquenceur et du piano roll : la hauteur, en
+/// octaves par rapport au do central, le gate, à 1 tant qu'une note est
+/// tenue, et la force de la note, de 0 à 1.
+const KEYBOARD_OUTPUTS: &[Port] = &[
+    port("pitch", "Hauteur", Control),
+    gate(),
+    port("velocity", "Vélocité", Control),
+];
 /// Le Motif donne aussi la vélocité de chaque note, et trois réglages libres
 /// de -1 à 1 (`:x`, `:y` et `:z` dans son texte).
 const PATTERN_OUTPUTS: &[Port] = &[
@@ -686,7 +691,12 @@ const SEQUENCER_PARAMS: &[Param] = &[
         0,
     )
     .structural(),
+    Param::continuous("velocity", "Vélocité", 0.0, 1.0, 0.8, "", Linear),
+    Param::choice("accent", "Accent", SEQUENCER_ACCENTS, 0),
 ];
+/// Pas accentués du séquenceur, dans l'ordre des valeurs du paramètre
+/// `accent` : ils jouent à pleine force, les autres à la vélocité réglée.
+pub const SEQUENCER_ACCENTS: &[&str] = &["Aucun", "Pas 1", "1 pas sur 2", "1 pas sur 4"];
 /// Accords du séquenceur, dans l'ordre des valeurs du paramètre `chord` :
 /// les intervalles, en demi-tons, joués au-dessus de la note de chaque pas.
 /// Chaque note de l'accord occupe une voix.
@@ -782,6 +792,7 @@ const PATTERN_PARAMS: &[Param] = &[
     Param::continuous("seed", "Hasard", 0.0, 999.0, 0.0, "", Linear)
         .stepped()
         .structural(),
+    Param::continuous("human", "Humain", 0.0, 1.0, 0.0, "", Linear).structural(),
 ];
 
 /// Nombre de sinusoïdes du module « Harmoniques », fondamentale comprise.
@@ -821,6 +832,7 @@ const PERCUSSION_PARAMS: &[Param] = &[
     Param::continuous("seed", "Hasard", 0.0, 999.0, 0.0, "", Linear)
         .stepped()
         .structural(),
+    Param::continuous("human", "Humain", 0.0, 1.0, 0.0, "", Linear).structural(),
 ];
 
 /// Réglages de l'instrument. En changer demande de charger ses sons : le

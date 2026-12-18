@@ -539,6 +539,8 @@ pub(crate) struct Viewer<'a> {
     pub pressed: &'a mut Option<(NodeId, u8)>,
     /// Touches que le moteur tient, un bit par note MIDI.
     pub held_notes: u128,
+    /// Notes que les voix du moteur jouent, un bit par note MIDI.
+    pub sounding_notes: u128,
     /// Programme de tempo en cours : tempo joué et segment joué.
     pub program_reading: Option<(f64, usize)>,
     /// Position de lecture de chaque motif, en temps depuis le début de sa
@@ -1017,19 +1019,22 @@ impl Viewer<'_> {
         let under_pointer = ui
             .horizontal(|ui| {
                 let under_pointer = keyboard(ui, scale, lit);
-                played_notes(ui, scale, lit, octaves as i32);
+                // Les notes écrites sont celles qui s'entendent : avec une
+                // seule voix, la dernière des touches tenues.
+                let heard = self.sounding_notes | held.map_or(0, |note| 1 << note);
+                played_notes(ui, scale, heard, octaves as i32);
                 under_pointer
             })
             .inner;
-        if under_pointer == held {
+        if under_pointer.map(|(note, _)| note) == held {
             return;
         }
         // Une seule touche à la fois, tous claviers confondus.
         if let Some((_, note)) = self.pressed.take() {
             self.changes.push(Change::NoteOff(note));
         }
-        if let Some(note) = under_pointer {
-            self.changes.push(Change::NoteOn(note));
+        if let Some((note, velocity)) = under_pointer {
+            self.changes.push(Change::NoteOn(note, velocity));
             *self.pressed = Some((id, note));
         }
     }
@@ -1538,31 +1543,65 @@ impl Viewer<'_> {
             .drag_to_scroll(false)
             .scroll_bar_rect(bar);
         let shown = area.show(ui, |ui| {
-            ui.add(
-                egui::TextEdit::multiline(&mut draft)
-                    .id(edit_id)
-                    .frame(false)
-                    .code_editor()
-                    .desired_rows(lines)
-                    .desired_width(width)
-                    // Un exemple, nettement en retrait : vide, le champ ne joue
-                    // rien, et l'exemple ne doit pas passer pour son contenu.
-                    .hint_text(
-                        egui::RichText::new(match node.kind {
-                            ModuleKind::Tempo => "vide · ex. : 60@20s 120@10s >40@5s",
-                            ModuleKind::Pattern => "vide · ex. : c3 [e3 g3] <a3 b3> ~",
-                            ModuleKind::Percussion => "vide · ex. : bd sd [bd bd] sd, hh*8",
-                            _ => "vide · ex. : 0..1@2s 1@1m >0@4t",
-                        })
-                        .italics()
-                        .color(ui.visuals().weak_text_color().gamma_multiply(0.6)),
-                    )
-                    .layouter(&mut layouter),
-            )
+            let edit = egui::TextEdit::multiline(&mut draft)
+                .id(edit_id)
+                .frame(false)
+                .code_editor()
+                .desired_rows(lines)
+                .desired_width(width)
+                // Un exemple, nettement en retrait : vide, le champ ne joue
+                // rien, et l'exemple ne doit pas passer pour son contenu.
+                .hint_text(
+                    egui::RichText::new(match node.kind {
+                        ModuleKind::Tempo => "vide · ex. : 60@20s 120@10s >40@5s",
+                        ModuleKind::Pattern => "vide · ex. : c3 [e3 g3] <a3 b3> ~",
+                        ModuleKind::Percussion => "vide · ex. : bd sd [bd bd] sd, hh*8",
+                        _ => "vide · ex. : 0..1@2s 1@1m >0@4t",
+                    })
+                    .italics()
+                    .color(ui.visuals().weak_text_color().gamma_multiply(0.6)),
+                )
+                .layouter(&mut layouter)
+                .show(ui);
+            // Lignes de la note jouée, dans le texte : le haut et le bas.
+            let playing = lit.iter().min_by_key(|span| span.start).map(|span| {
+                let start = draft
+                    .get(..span.start)
+                    .map_or(0, |text| text.chars().count());
+                let cursor = egui::text::CCursor::new(start);
+                let row = edit.galley.pos_from_ccursor(cursor);
+                let top = edit.galley_pos.y - ui.min_rect().top();
+                (top + row.top(), top + row.bottom())
+            });
+            (edit.response, playing)
         });
         ui.spacing_mut().scroll = style;
         ui.visuals_mut().clip_rect_margin = margin;
-        let response = shown.inner;
+        let (response, playing) = shown.inner;
+        // Le texte suit la lecture : quand la note jouée change de ligne, le
+        // champ défile jusqu'à elle. Entre-temps, la molette reste libre ; et
+        // pendant la saisie, rien ne bouge.
+        let followed = memory.with("followed");
+        match playing.filter(|_| !response.has_focus()) {
+            Some((top, bottom)) => {
+                let row = top.round() as i32;
+                let last = ui.data_mut(|d| d.get_temp::<i32>(followed).replace(row));
+                ui.data_mut(|d| d.insert_temp(followed, row));
+                let view = shown.inner_rect.height();
+                let offset = shown.state.offset.y;
+                if last != Some(row) && (top < offset || bottom > offset + view) {
+                    let mut state = shown.state;
+                    // Une ligne d'avance, pour lire ce qui vient ; en
+                    // remontant, la ligne d'avant et la marge du champ.
+                    let ahead = (bottom + row_height - view).max(0.0);
+                    let back = (top - (bottom - top) - 4.0).max(0.0);
+                    state.offset.y = if top < offset { back } else { ahead.min(top) };
+                    state.store(ui.ctx(), shown.id);
+                    ui.ctx().request_repaint();
+                }
+            }
+            None => ui.data_mut(|d| d.remove::<i32>(followed)),
+        }
         let mut field = shown.inner_rect;
         field.max.x = field.min.x + width;
         // egui donne la place offerte, pas celle qu'un texte court occupe.

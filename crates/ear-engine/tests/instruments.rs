@@ -253,3 +253,49 @@ fn a_full_rhythm_does_not_clip() {
         }
     }
 }
+
+#[test]
+fn a_human_pattern_plays_its_hits_a_little_late_and_softer() {
+    let sound = |human: f32, kind: ModuleKind| {
+        let mut patch = if kind == ModuleKind::Pattern {
+            drum_patch("36*8", 0, &["pitch"])
+        } else {
+            let mut patch = Patch::new();
+            let drums = patch.add_node(ModuleKind::Percussion, [0.0, 0.0]);
+            let output = patch.add_node(ModuleKind::Output, [0.0, 0.0]);
+            patch.set_program(drums, "rim*8".to_owned()).unwrap();
+            patch
+                .connect(PortRef::new(drums, "out"), PortRef::new(output, "in"))
+                .unwrap();
+            patch
+        };
+        let node = patch.nodes().iter().find(|n| n.kind == kind).unwrap().id;
+        patch.set_param(node, "human", human).unwrap();
+        play(&patch, 2.0)
+    };
+    for kind in [ModuleKind::Pattern, ModuleKind::Percussion] {
+        let (exact, human) = (sound(0.0, kind), sound(1.0, kind));
+        assert_eq!(human, sound(1.0, kind), "{kind:?} : reproductible");
+        // Début de chaque coup : le premier échantillon qui s'entend.
+        let hit = SR as usize / 4;
+        let starts = |sound: &[f32]| -> Vec<usize> {
+            let loud = |n: usize| sound[n * hit..][..hit].iter().position(|x| x.abs() > 0.02);
+            (1..8).map(|n| loud(n).expect("le coup s'entend")).collect()
+        };
+        let (exact, human) = (starts(&exact), starts(&human));
+        // Jamais en avance, d'au plus 20 ms, et pas tous du même retard.
+        let late: Vec<i64> = human
+            .iter()
+            .zip(&exact)
+            .map(|(h, e)| *h as i64 - *e as i64)
+            .collect();
+        assert!(
+            late.iter().all(|l| (-50..1_100).contains(l)),
+            "{kind:?} {late:?}"
+        );
+        assert!(
+            late.iter().max().unwrap() - late.iter().min().unwrap() > 200,
+            "{kind:?} {late:?}"
+        );
+    }
+}

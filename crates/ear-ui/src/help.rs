@@ -54,7 +54,7 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
         ),
         ModuleKind::Keyboard => (
             "Point d'entrée des notes : celles du clavier MIDI et celles du clavier à \
-             l'écran, jouable à la souris. Les notes jouées s'écrivent à droite, en notation \
+             l'écran, jouable à la souris (plus bas sur la touche : plus fort). Les notes jouées s'écrivent à droite, en notation \
              anglo-saxonne (C4 : do central) et classique (Do), décalage d'octave compris. Il \
              règle aussi la polyphonie. « ● Enregistrer » \
              note ce qui est joué pendant la lecture (elle attend qu'on la lance), calé sur \
@@ -62,7 +62,9 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
              le presse-papier, et « Créer un Motif » ajoute un module « Motif » qui le \
              rejoue, branché à la place du clavier.",
             "Branchez « Hauteur » sur l'entrée « Hauteur » d'un oscillateur, et « Gate » \
-             sur l'entrée « Gate » d'une enveloppe. Sans clavier, aucune note jouée ne \
+             sur l'entrée « Gate » d'une enveloppe. « Vélocité », branchée sur l'entrée du \
+             même nom d'une enveloppe ou d'un instrument, fait jouer plus ou moins fort selon \
+             la frappe. Sans clavier, aucune note jouée ne \
              parvient au patch.",
         ),
         ModuleKind::MidiInput => (
@@ -90,7 +92,8 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
         ),
         ModuleKind::Sequencer => (
             "Joue en boucle une suite de huit pas, au tempo. Chaque pas a sa note et peut \
-             être éteint ; un accord peut être joué sur chaque pas.",
+             être éteint ; un accord peut être joué sur chaque pas. « Vélocité » règle la \
+             force des pas, et « Accent » ceux qui jouent à pleine force.",
             "Se branche comme un clavier : « Hauteur » vers un oscillateur, « Gate » vers \
              une enveloppe. Il ne joue que pendant la lecture (bouton ▶ de la version \
              autonome, ou lecture de l'hôte).",
@@ -98,7 +101,8 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
         ModuleKind::PianoRoll => (
             "Mélodie dessinée sur une grille et jouée en boucle au tempo : une ligne par \
              demi-ton, une case par double croche. La grille montre deux octaves ; la \
-             ligne du do 3 (C3) est colorée.",
+             ligne du do 3 (C3) est colorée. ⌥ + glisser une note vers le haut ou le bas \
+             règle sa vélocité : plus elle est claire, plus elle est forte.",
             "Se branche comme un clavier : « Hauteur » vers un oscillateur, « Gate » vers \
              une enveloppe. Il ne joue que pendant la lecture.",
         ),
@@ -727,6 +731,17 @@ pub(crate) fn port_help(kind: ModuleKind, port: &str, input: bool) -> Option<&'s
             false,
         ) => "Vaut 1 tant que la note est tenue, 0 sinon : déclenche les enveloppes.",
         (ModuleKind::MidiInput, "velocity", false) => "Force de la dernière note jouée, de 0 à 1.",
+        (ModuleKind::Keyboard, "velocity", false) => {
+            "Force de la dernière note jouée, de 0 à 1 : celle de la frappe au clavier MIDI ; \
+             à l'écran, plus on clique bas sur la touche, plus elle est forte. À brancher sur \
+             l'entrée « Vélocité » d'une enveloppe ou d'un instrument."
+        }
+        (ModuleKind::Sequencer, "velocity", false) => {
+            "Force du pas joué, de 0 à 1 : le réglage « Vélocité », ou 1 sur un pas accentué."
+        }
+        (ModuleKind::PianoRoll, "velocity", false) => {
+            "Force de la note jouée, de 0 à 1 : ⌥ + glisser une note de haut en bas la règle."
+        }
         (ModuleKind::MidiInput, "modulation", false) => {
             "Position de la molette de modulation, de 0 à 1."
         }
@@ -949,6 +964,13 @@ pub(crate) fn param_help(kind: ModuleKind, param: &str) -> Option<&'static str> 
         (ModuleKind::Sequencer, "steps") => "Nombre de pas joués avant de reboucler.",
         (ModuleKind::Sequencer, "gate") => "Part du pas pendant laquelle la note est tenue.",
         (ModuleKind::Sequencer, "chord") => "Accord joué au-dessus de la note de chaque pas.",
+        (ModuleKind::Sequencer, "velocity") => {
+            "Force des pas, donnée par la sortie « Vélocité ». Sa prise permet de la faire \
+             varier, par un LFO ou un hasard."
+        }
+        (ModuleKind::Sequencer, "accent") => {
+            "Pas joués à pleine force, quel que soit le réglage « Vélocité »."
+        }
         (ModuleKind::Pattern, "gate") => {
             "Part de chaque note pendant laquelle le gate reste ouvert : à 1, les notes se \
              touchent. Elle multiplie la durée « :d » écrite dans le texte."
@@ -957,6 +979,11 @@ pub(crate) fn param_help(kind: ModuleKind, param: &str) -> Option<&'static str> 
         (ModuleKind::Pattern | ModuleKind::Percussion, "seed") => {
             "Graine du hasard (« ? », « | ») : chaque valeur donne un autre tirage, \
              toujours le même pour une valeur donnée."
+        }
+        (ModuleKind::Pattern | ModuleKind::Percussion, "human") => {
+            "Jeu moins mécanique : chaque note part un peu en retard (jusqu'à 20 ms à 120 à \
+             la noire) et un peu moins fort, par des écarts tirés au hasard. Ils sont les \
+             mêmes à chaque tour de la boucle ; « Hasard » en donne d'autres."
         }
         (ModuleKind::PianoRoll, "bars") => "Longueur de la boucle, en mesures de quatre temps.",
         (ModuleKind::Oscillator | ModuleKind::Lfo, "waveform") => "Forme de l'onde.",
@@ -1361,8 +1388,12 @@ pub(crate) fn show_general_help(ui: &mut Ui) {
          pour annuler ; un nom vide rend celui du type).",
         "Poignée en bas à droite d'un champ de programme (Motif, Percussions, Tempo, Courbe) : le \
          glisser pour l'étirer ; double-clic : taille automatique. Un texte plus long que le \
-         champ y défile, à la molette ou par l'ascenseur.",
+         champ y défile, à la molette ou par l'ascenseur ; pendant la lecture, il suit la \
+         note jouée.",
         "Tab : entrer dans le groupe sélectionné, ou en sortir.",
+        "« Fichier › Importer un fichier MIDI… » : un nouveau projet tiré d'un fichier .mid, \
+         avec un Motif par piste, son instrument (ou une Batterie MIDI pour le canal 10) et \
+         un module Tempo si le tempo change. « Annuler » rend le projet d'avant.",
         "« ? » en haut d'un module : son aide. « − » / « + » : masquer ou afficher ses \
          réglages. « × » : le supprimer.",
     ] {

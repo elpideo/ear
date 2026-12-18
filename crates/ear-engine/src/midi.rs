@@ -124,10 +124,9 @@ impl MidiInput {
             // Une autre source a pris la voix : la note d'ici est finie.
             self.last.gate = false;
         }
-        self.keys.process(&self.last, pitch, gate);
+        self.keys.process(&self.last, pitch, gate, velocity);
         self.bend.set(self.last.bend);
         self.modulation.set(self.last.modulation);
-        velocity.fill(self.last.velocity);
         for (pitch, modulation) in pitch.iter_mut().zip(modulation) {
             *pitch += self.bend.next() * self.range / 12.0;
             *modulation = self.modulation.next();

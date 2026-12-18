@@ -24,6 +24,11 @@ pub const PROGRAMS: usize = 128;
 /// de programme dans la banque.
 pub const KITS: [u16; 7] = [0, 8, 16, 24, 25, 32, 40];
 
+/// Gain de chaque batterie de [`KITS`], pour qu'un même rythme sonne aussi
+/// fort de l'une à l'autre : la TR-808 et la Puissante frappent plus fort que
+/// les autres dans la banque.
+const KIT_GAINS: [f32; 7] = [1.0, 1.0, 0.8, 0.9, 0.65, 1.0, 1.0];
+
 /// Notes des percussions de General MIDI.
 const STANDARD_DRUMS: std::ops::RangeInclusive<u8> = 35..=81;
 /// Notes des charlestons fermé, au pied et ouvert.
@@ -213,6 +218,7 @@ pub struct Instrument {
     /// Ordre de décompression : les notes du milieu du clavier d'abord.
     order: Vec<usize>,
     next: AtomicUsize,
+    gain: f32,
 }
 
 impl std::fmt::Debug for Instrument {
@@ -230,7 +236,8 @@ impl Instrument {
     }
 
     fn new_kit(kit: usize) -> Self {
-        let program = KITS[kit.min(KITS.len() - 1)];
+        let kit = kit.min(KITS.len() - 1);
+        let program = KITS[kit];
         let (mut zones, mut headers) = BANK.instrument(DRUMS, program);
         // Il manque des percussions à la TR-808 : la batterie Standard les
         // prête.
@@ -257,7 +264,10 @@ impl Instrument {
                 zone.exclusive = 1;
             }
         }
-        Self::with(program, zones, headers)
+        Self {
+            gain: KIT_GAINS[kit],
+            ..Self::with(program, zones, headers)
+        }
     }
 
     fn read(bank: u16, program: u16) -> Self {
@@ -282,6 +292,7 @@ impl Instrument {
             headers,
             order,
             next: AtomicUsize::new(0),
+            gain: 1.0,
         }
     }
 
@@ -335,6 +346,12 @@ impl Instrument {
         for sample in 0..self.samples.len() {
             self.decoded(sample);
         }
+    }
+
+    /// Gain à donner à l'instrument pour qu'il sonne aussi fort que ses
+    /// semblables : 1, sauf pour les batteries les plus fortes.
+    pub fn gain(&self) -> f32 {
+        self.gain
     }
 
     /// Rang de l'instrument dans General MIDI, à partir de 0.

@@ -394,7 +394,14 @@ impl Keyboard {
         self.held = old.held;
     }
 
-    pub fn process(&mut self, voice: &Voice, pitch: &mut [f32], gate: &mut [f32]) {
+    pub fn process(
+        &mut self,
+        voice: &Voice,
+        pitch: &mut [f32],
+        gate: &mut [f32],
+        velocity: &mut [f32],
+    ) {
+        velocity.fill(voice.velocity);
         pitch.fill((voice.note - REFERENCE_NOTE) / 12.0 + self.octave);
         gate.fill(if voice.gate { 1.0 } else { 0.0 });
         // Nouvelle note alors qu'une autre est tenue : le gate retombe le
@@ -451,6 +458,11 @@ pub(crate) struct Sequencer {
     active: [bool; SEQUENCER_STEPS],
     /// Intervalles de l'accord, en demi-tons ; cette voix en joue un.
     chord: &'static [f32],
+    /// Force des pas ordinaires, de 0 à 1.
+    velocity: f32,
+    /// Un pas sur `accent` joue à pleine force, à partir du premier ; 0 :
+    /// aucun.
+    accent: usize,
     voice: usize,
     clock: ClockReader,
 }
@@ -464,6 +476,7 @@ impl Sequencer {
         clock: Option<&[f32]>,
         pitch: &mut [f32],
         gate: &mut [f32],
+        velocity: &mut [f32],
     ) {
         let transport = ctx.transport;
         let beats_per_sample = transport.tempo / 60.0 / f64::from(ctx.sample_rate);
@@ -475,6 +488,8 @@ impl Sequencer {
             let position = beats * self.steps_per_beat;
             let whole = position.floor();
             let step = (whole as i64).rem_euclid(self.length as i64) as usize;
+            let accented = self.accent > 0 && step % self.accent == 0;
+            velocity[i] = if accented { 1.0 } else { self.velocity };
             // Une voix par note de l'accord ; les voix en trop se taisent.
             let interval = self.chord.get(self.voice).copied();
             let open = transport.playing
@@ -997,6 +1012,8 @@ impl Processor {
                 pitches: [0.0; SEQUENCER_STEPS],
                 active: [true; SEQUENCER_STEPS],
                 chord: SEQUENCER_CHORDS[0],
+                velocity: 0.8,
+                accent: 0,
                 voice,
                 clock: ClockReader::default(),
             }),
@@ -1119,6 +1136,11 @@ impl Processor {
                 _ if step == 2 * SEQUENCER_STEPS => {
                     let chord = SEQUENCER_CHORDS.get(value.round() as usize);
                     sequencer.chord = chord.copied().unwrap_or(SEQUENCER_CHORDS[0]);
+                }
+                _ if step == 2 * SEQUENCER_STEPS + 1 => sequencer.velocity = value.clamp(0.0, 1.0),
+                _ if step == 2 * SEQUENCER_STEPS + 2 => {
+                    // Aucun, le premier pas, un sur deux, un sur quatre.
+                    sequencer.accent = [0, SEQUENCER_STEPS, 2, 4][(value.round() as usize).min(3)];
                 }
                 _ => {}
             }
@@ -1493,8 +1515,16 @@ impl Processor {
             let (pitch, gate) = (&mut pitch[..len], &mut gate[..len]);
             let clock = connected[0].then(|| &inputs[0][..len]);
             match self {
-                Processor::Keyboard(keyboard) => keyboard.process(ctx.voice, pitch, gate),
-                Processor::Sequencer(sequencer) => sequencer.process(ctx, clock, pitch, gate),
+                Processor::Keyboard(keyboard) => {
+                    if let [velocity, ..] = extras {
+                        keyboard.process(ctx.voice, pitch, gate, &mut velocity[..len]);
+                    }
+                }
+                Processor::Sequencer(sequencer) => {
+                    if let [velocity, ..] = extras {
+                        sequencer.process(ctx, clock, pitch, gate, &mut velocity[..len]);
+                    }
+                }
                 Processor::PianoRoll(roll) | Processor::Pattern(roll) => {
                     roll.process(ctx, clock, pitch, gate, extras);
                 }
@@ -1729,6 +1759,81 @@ mod tests {
             }
         }
         result
+    }
+
+    /// Sortie « Vélocité » d'une source de notes, en lecture depuis le début.
+    fn velocity_out(source: &mut Processor, voice: &Voice, n: usize) -> Vec<f32> {
+        let inputs = [[0.0; MAX_BLOCK]; MAX_INPUTS];
+        let mut result = Vec::new();
+        let mut transport = Transport {
+            playing: true,
+            tempo: 120.0,
+            beats: 0.0,
+        };
+        while result.len() < n {
+            let ctx = Context {
+                sample_rate: SR,
+                voice,
+                transport: &transport,
+                meters: None,
+            };
+            let mut outputs = [[0.0; MAX_BLOCK]; MAX_OUTPUTS];
+            source.process(&ctx, &inputs, [false; MAX_INPUTS], &mut outputs, MAX_BLOCK);
+            result.extend_from_slice(&outputs[2]);
+            transport.beats += transport.tempo / 60.0 / f64::from(SR) * MAX_BLOCK as f64;
+        }
+        result
+    }
+
+    #[test]
+    fn note_sources_give_the_velocity_of_their_notes() {
+        // Le clavier : la force de la frappe.
+        let soft = Voice {
+            gate: true,
+            velocity: 0.25,
+            ..Voice::default()
+        };
+        let mut keyboard = make(ModuleKind::Keyboard, &[]);
+        assert_eq!(velocity_out(&mut keyboard, &soft, 64)[10], 0.25);
+
+        // Le séquenceur, en croches : son réglage, et 1 sur un pas accentué.
+        let idle = Voice::default();
+        let step = 12_000;
+        let steps = |accent: f32| {
+            let settings = [("rate", 1.0), ("velocity", 0.5), ("accent", accent)];
+            let mut sequencer = make(ModuleKind::Sequencer, &settings);
+            let velocity = velocity_out(&mut sequencer, &idle, 9 * step);
+            (0..9).map(|i| velocity[i * step + 10]).collect::<Vec<_>>()
+        };
+        assert_eq!(steps(0.0), [0.5; 9]);
+        assert_eq!(steps(1.0), [1.0, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 1.0]);
+        assert_eq!(steps(2.0), [1.0, 0.5, 1.0, 0.5, 1.0, 0.5, 1.0, 0.5, 1.0]);
+        assert_eq!(steps(3.0), [1.0, 0.5, 0.5, 0.5, 1.0, 0.5, 0.5, 0.5, 1.0]);
+
+        // Le piano roll : la vélocité de chaque note, tenue ensuite.
+        let note = |start, velocity| ClipNote {
+            start,
+            length: 0.5,
+            note: 60,
+            velocity,
+            controls: [0.0; 3],
+        };
+        let notes = [note(0.0, 0.3), note(1.0, 0.9)];
+        let mut roll = Processor::new(
+            ModuleKind::PianoRoll,
+            [0.0].into_iter(),
+            0,
+            None,
+            &notes,
+            None,
+        );
+        roll.prepare(SR);
+        let velocity = velocity_out(&mut roll, &idle, 48_000);
+        let beat = 24_000;
+        assert_eq!(
+            [velocity[100], velocity[beat - 100], velocity[beat + 100]],
+            [0.3, 0.3, 0.9]
+        );
     }
 
     #[test]

@@ -54,8 +54,12 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   « Hauteur » se branche sur un oscillateur, sa sortie « Gate » sur une
   enveloppe. Il reçoit les notes du clavier MIDI et celles de son clavier à
   l'écran, jouable à la souris ; les touches tenues au clavier MIDI s'y
-  allument. Les notes jouées s'écrivent à droite, en notation anglo-saxonne
-  et classique (« C4 Do »), décalage d'octave compris.
+  allument. Sa sortie « Vélocité » donne la force de chaque note : celle de
+  la frappe au clavier MIDI ; à l'écran, plus on clique bas sur la touche,
+  plus elle est forte. Branchez-la sur l'entrée « Vélocité » d'une enveloppe
+  ou d'un instrument. Les notes jouées s'écrivent à droite, en notation anglo-saxonne
+  et classique (« C4 Do »), décalage d'octave compris : ce sont celles qui
+  s'entendent, donc une seule à la fois quand « Voix » vaut 1.
 - « Couper les notes » relâche toutes les notes, y compris une note restée
   bloquée.
 - Un oscillateur sans câble de hauteur joue le do central en continu ; une
@@ -64,7 +68,8 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   mode legato.
 - Le module « Séquenceur » joue huit pas, calés sur le tempo de l'hôte ; il
   ne joue que pendant la lecture. Son réglage « Accord » fait jouer un accord
-  sur chaque pas.
+  sur chaque pas. « Vélocité » règle la force des pas, que donne la sortie du
+  même nom, et « Accent » ceux qui jouent à pleine force.
 - Le module « Motif » est un séquenceur écrit en texte, dans la
   mini-notation de Strudel. Un cycle dure une mesure, que ses pas partagent :
   `c3 e3 g3 ~` joue trois notes et un silence. `[e3 g3]` met deux notes dans
@@ -86,8 +91,9 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   dosage d'un vibrato). Les notes s'écrivent `c3`, `eb4`, `f#2` (octave 3 par défaut) ou
   par leur numéro MIDI. Le motif boucle dès qu'il se répète, prend autant de
   voix que de notes jouées ensemble, et ses notes jouées s'allument dans le
-  texte. Ses réglages : la durée du gate, une transposition et la graine du
-  hasard.
+  texte. Ses réglages : la durée du gate, une transposition, la graine du
+  hasard, et « Humain », qui retarde et adoucit un peu chaque note, au
+  hasard, pour un jeu moins mécanique (aussi sur le module « Percussions »).
 - Le module « Instrument » joue les 128 instruments de General MIDI (pianos,
   orgues, guitares, cordes, cuivres…) avec de vraies notes enregistrées,
   fournies avec Ear. Branchez-y le gate et la hauteur d'un clavier ou d'un
@@ -98,8 +104,9 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   liste complète est dans son aide). Branchez-y la hauteur d'un motif, par
   exemple `36 38 [36 36] 38, 42*8` : ce câble suffit, le gate et la vélocité
   suivent. Sept batteries au choix : Standard, Salle, Puissante,
-  Électronique, TR-808, Jazz et Balais. Le même motif peut jouer aussi un
-  appareil, par une « Sortie MIDI ».
+  Électronique, TR-808, Jazz et Balais, ramenées au même niveau : un même
+  rythme sonne aussi fort de l'une à l'autre. Le même motif peut jouer aussi
+  un appareil, par une « Sortie MIDI ».
 - Le module « Harmoniques » est un oscillateur additif : une sinusoïde et ses
   cinq harmoniques suivantes, dont les six niveaux se règlent.
 - Le module « Bruit filtré » joue deux bandes de bruit blanc centrées sur la
@@ -146,7 +153,9 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
 - Le module « Piano roll » joue en boucle une mélodie dessinée sur sa
   grille : un clic pose ou retire une note, glisser vers la droite l'allonge.
   Les notes superposées forment des accords, dans la limite de son nombre
-  de voix.
+  de voix. ⌥ + glisser une note vers le haut ou le bas règle sa vélocité,
+  que donne la sortie « Vélocité » : plus la note est claire, plus elle est
+  forte.
 - Le signal d'un câble est mono. La sortie générale a une entrée gauche et
   une entrée droite ; sans câble à droite, la gauche alimente les deux
   canaux. Le panoramique, la réverbe et le chorus ont une sortie par canal.
@@ -211,6 +220,15 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   instant, sans note tenue, s'endort : sa chaîne n'est plus calculée
   jusqu'à la note suivante. Une chaîne qui ne retombe jamais au silence
   (un oscillateur branché sans enveloppe) reste éveillée.
+- « Fichier › Importer un fichier MIDI… » fait d'un fichier `.mid` un
+  nouveau projet : un module « Motif » par piste, qui joue un « Instrument »
+  réglé sur le son de la piste, ou une « Batterie MIDI » pour le canal 10,
+  tous vers une même sortie. Les notes sont calées sur la double croche (ou
+  sur une grille plus fine quand la piste a des triolets), les mesures
+  pareilles réunies (`[…]!4`), et les changements de tempo écrits dans le
+  programme d'un module « Tempo ». Un motif tient au plus 256 mesures et
+  4 096 notes : un morceau plus long est coupé, et la barre d'outils le dit.
+  Les molettes, la pédale et les contrôleurs du fichier ne sont pas repris.
 - Le menu « Fichier » gère le projet, c'est-à-dire le patch écrit dans un
   fichier : « Nouveau projet », « Ouvrir… » (⌘O), « Enregistrer » (⌘S, qui
   réécrit le fichier du projet) et « Enregistrer sous… » (⇧⌘S). Le nom du

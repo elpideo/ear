@@ -25,7 +25,7 @@ pub fn forward_changes(
     // Les notes du clavier à l'écran rejoignent celles du clavier MIDI.
     for change in changes {
         let _ = match *change {
-            Change::NoteOn(note) => handle.note_on(note),
+            Change::NoteOn(note, velocity) => handle.note_on_with(note, velocity),
             Change::NoteOff(note) => handle.note_off(note),
             Change::AllNotesOff => handle.all_notes_off(),
             _ => Ok(()),
@@ -57,6 +57,7 @@ pub fn read_meters(handle: &EngineHandle, patch: &Patch, editor: &mut PatchEdito
     };
     let meters = handle.meters();
     editor.set_held_notes(meters.notes());
+    editor.set_sounding_notes(meters.sounding());
     editor.set_playhead(meters.beats());
     let reading = meters
         .program_segment()
@@ -194,7 +195,7 @@ mod tests {
         assert!(block.iter().all(|&x| x == 0.0), "silence au repos");
 
         let patch = Patch::default_synth();
-        forward_changes(&mut handle, &patch, &[Change::NoteOn(60)], &mut resync);
+        forward_changes(&mut handle, &patch, &[Change::NoteOn(60, 1.0)], &mut resync);
         engine.process(&mut block);
         assert!(block.iter().any(|&x| x != 0.0), "la touche sonne");
 

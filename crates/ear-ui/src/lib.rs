@@ -44,8 +44,8 @@ pub enum Change {
         param: usize,
         value: f32,
     },
-    /// Une touche du clavier à l'écran est enfoncée.
-    NoteOn(u8),
+    /// Une touche du clavier à l'écran est enfoncée, à cette force de 0 à 1.
+    NoteOn(u8, f32),
     /// Une touche du clavier à l'écran est relâchée.
     NoteOff(u8),
     /// Toutes les notes doivent être relâchées, clavier MIDI compris.
@@ -85,6 +85,8 @@ pub struct PatchEditor {
     pin_menu: Option<viewer::PinMenu>,
     /// Touches que le moteur tient, un bit par note MIDI.
     held_notes: u128,
+    /// Notes que les voix du moteur jouent, un bit par note MIDI.
+    sounding_notes: u128,
     /// Position de lecture du patch, en temps ; `None` à l'arrêt.
     playhead: Option<f64>,
     /// Prise en cours, et le niveau de son module (« Clavier » ou
@@ -216,6 +218,8 @@ enum DialogPurpose {
     RecordFolder { path: Vec<NodeId>, node: NodeId },
     /// Patch qui remplace le patch courant.
     OpenPatch,
+    /// Fichier MIDI dont le contenu remplace le patch courant.
+    ImportMidi,
     /// Fichier où écrire le patch courant.
     SavePatch,
 }
@@ -272,6 +276,7 @@ impl PatchEditor {
             jacks: viewer::Jacks::default(),
             pin_menu: None,
             held_notes: 0,
+            sounding_notes: 0,
             playhead: None,
             take: None,
             heard: HashMap::new(),
@@ -305,6 +310,13 @@ impl PatchEditor {
     /// par note MIDI : le clavier à l'écran les montre enfoncées.
     pub fn set_held_notes(&mut self, notes: u128) {
         self.held_notes = notes;
+    }
+
+    /// Donne les notes que les voix du moteur jouent, un bit par note MIDI :
+    /// le clavier à l'écran les nomme. Avec une seule voix, c'est la dernière
+    /// des touches tenues.
+    pub fn set_sounding_notes(&mut self, notes: u128) {
+        self.sounding_notes = notes;
     }
 
     /// Donne la note qu'entend chaque transcripteur, désigné par son niveau
@@ -513,6 +525,10 @@ impl PatchEditor {
                     .set_title("Ouvrir un projet")
                     .add_filter(patches.0, patches.1)
                     .pick_file(),
+                DialogPurpose::ImportMidi => rfd::FileDialog::new()
+                    .set_title("Importer un fichier MIDI")
+                    .add_filter("Fichiers MIDI", &["mid", "midi", "kar", "rmi"])
+                    .pick_file(),
                 DialogPurpose::SavePatch => rfd::FileDialog::new()
                     .set_title("Enregistrer le projet")
                     .add_filter(patches.0, patches.1)
@@ -601,9 +617,47 @@ impl PatchEditor {
                 }
                 Err(error) => self.status = Some(format!("Ouverture impossible : {error}.")),
             },
+            DialogPurpose::ImportMidi => return self.import_midi(&file, patch),
             DialogPurpose::SavePatch => self.write_project(file, patch),
         }
         Vec::new()
+    }
+
+    /// Remplace le patch par le contenu du fichier MIDI `file` : un nouveau
+    /// projet, pas encore enregistré. « Annuler » rend le patch d'avant.
+    pub fn import_midi(&mut self, file: &std::path::Path, patch: &mut Patch) -> Vec<Change> {
+        let imported = std::fs::read(file)
+            .map_err(|error| error.to_string())
+            .and_then(|bytes| ear_patch::patch_from_midi(&bytes));
+        match imported {
+            Ok(import) => {
+                let name = file.file_stem().unwrap_or_default().to_string_lossy();
+                let parts = match import.parts {
+                    1 => "une piste".to_owned(),
+                    parts => format!("{parts} pistes"),
+                };
+                let mut status = format!(
+                    "« {name} » importé : {parts}, {} mesures{}.",
+                    import.bars,
+                    if import.tempo_changes {
+                        ", tempo suivi par le module « Tempo »"
+                    } else {
+                        ""
+                    }
+                );
+                if import.truncated {
+                    status.push_str(" Le morceau est plus long : la fin n'est pas importée.");
+                }
+                self.status = Some(status);
+                self.project = None;
+                self.path.clear();
+                self.load_patch(import.patch, patch)
+            }
+            Err(error) => {
+                self.status = Some(format!("Import impossible : {error}."));
+                Vec::new()
+            }
+        }
     }
 
     /// Remet à plat le groupe `id` du niveau affiché.
@@ -1137,6 +1191,10 @@ impl PatchEditor {
                     self.open_dialog(DialogPurpose::OpenPatch);
                     ui.close_menu();
                 }
+                if item(ui, "Importer un fichier MIDI…", None) {
+                    self.open_dialog(DialogPurpose::ImportMidi);
+                    ui.close_menu();
+                }
                 ui.separator();
                 if item(ui, "Enregistrer", Some(&SAVE)) {
                     self.save(patch);
@@ -1337,6 +1395,7 @@ impl PatchEditor {
                 removal: &mut removal,
                 pressed: &mut self.pressed,
                 held_notes: self.held_notes,
+                sounding_notes: self.sounding_notes,
                 program_reading: self.program_reading,
                 pattern_positions: &self.pattern_positions,
                 curve_segments: &self.curve_segments,

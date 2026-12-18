@@ -47,6 +47,8 @@ pub struct MeterBank {
     scope_heads: Vec<AtomicUsize>,
     /// Touches enfoncées : un bit par note MIDI, en deux moitiés.
     notes: [AtomicU64; 2],
+    /// Notes que les voix jouent, un bit par note MIDI.
+    sounding: [AtomicU64; 2],
     /// Signal reçu par chaque enregistreur, en anneau : [`CHANNELS`] cases
     /// par image, dont un enregistreur stéréo n'occupe que les deux
     /// premières.
@@ -86,6 +88,7 @@ impl Default for MeterBank {
             scopes: zeros(SCOPE_SLOTS * SCOPE_POINTS),
             scope_heads: (0..SCOPE_SLOTS).map(|_| AtomicUsize::new(0)).collect(),
             notes: [AtomicU64::new(0), AtomicU64::new(0)],
+            sounding: [AtomicU64::new(0), AtomicU64::new(0)],
             records: zeros(RECORD_SLOTS * RECORD_FRAMES * CHANNELS),
             record_heads: (0..RECORD_SLOTS).map(|_| AtomicU64::new(0)).collect(),
             tempo: AtomicU64::new(120f64.to_bits()),
@@ -348,6 +351,19 @@ impl MeterBank {
     pub(crate) fn set_notes(&self, notes: u128) {
         self.notes[0].store(notes as u64, Ordering::Relaxed);
         self.notes[1].store((notes >> 64) as u64, Ordering::Relaxed);
+    }
+
+    pub(crate) fn set_sounding(&self, notes: u128) {
+        self.sounding[0].store(notes as u64, Ordering::Relaxed);
+        self.sounding[1].store((notes >> 64) as u64, Ordering::Relaxed);
+    }
+
+    /// Notes que les voix jouent : parmi les touches enfoncées, celles qui
+    /// s'entendent. Avec une seule voix, c'est la dernière touche enfoncée.
+    pub fn sounding(&self) -> u128 {
+        let low = u128::from(self.sounding[0].load(Ordering::Relaxed));
+        let high = u128::from(self.sounding[1].load(Ordering::Relaxed));
+        low | high << 64
     }
 
     /// Touches enfoncées, clavier MIDI et clavier à l'écran confondus : le

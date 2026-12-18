@@ -56,6 +56,14 @@ pub(crate) fn stretch(notes: &mut [ClipNote], index: usize, step: usize) {
     }
 }
 
+/// Vélocité d'une note partie de `start` après un glissé de `dy` points vers
+/// le bas, à l'échelle `scale` : la hauteur de la grille parcourt toute
+/// l'étendue. Jamais nulle : la note se tairait sans avoir disparu.
+pub(crate) fn dragged_velocity(start: f32, dy: f32, scale: f32) -> f32 {
+    let range = CELL_HEIGHT * ROWS as f32 * scale * 0.5;
+    ((start - dy / range) * 100.0).round().clamp(5.0, 100.0) / 100.0
+}
+
 /// Nom d'une note de do, pour la colonne des octaves : « C3 » pour 48,
 /// comme dans la mini-notation du Motif.
 pub(crate) fn octave_label(note: u8) -> String {
@@ -64,8 +72,8 @@ pub(crate) fn octave_label(note: u8) -> String {
 
 /// Dessine la grille, deux octaves à partir de la note `low`. Un clic pose
 /// ou retire une note ; glisser en posant une note l'allonge, et glisser
-/// une note posée change sa longueur. Renvoie les notes si elles ont
-/// changé.
+/// une note posée change sa longueur. ⌥ + glisser une note de haut en bas
+/// change sa vélocité. Renvoie les notes si elles ont changé.
 pub(crate) fn piano_roll(
     ui: &mut Ui,
     scale: f32,
@@ -96,13 +104,34 @@ pub(crate) fn piano_roll(
     // Le geste en cours : la note posée au clic, pour pouvoir l'allonger.
     // Elle est repérée par sa case de départ, car les notes sont retriées.
     let dragging = response.id.with("ear-roll-drag");
+    // Vélocité en cours de réglage : case de départ, note, vélocité et
+    // hauteur du pointeur au début du geste.
+    let striking = response.id.with("ear-roll-velocity");
     let mut edited: Option<Vec<ClipNote>> = None;
     let pointer = response.interact_pointer_pos();
+    let alt = ui.input(|i| i.modifiers.alt);
     let grabbed = (response.drag_started())
         .then(|| pointer.and_then(cell_at))
         .flatten()
         .and_then(|(step, note)| note_at(notes, step, note).map(|index| (index, note)));
-    if let Some((index, note)) = grabbed {
+    if let (Some((index, note)), true, Some(pos)) = (grabbed, alt, pointer) {
+        let first = (notes[index].start / STEP).round() as usize;
+        ui.data_mut(|d| d.insert_temp(striking, (first, note, notes[index].velocity, pos.y)));
+    } else if let Some((first, note, start, from)) =
+        ui.data(|d| d.get_temp::<(usize, u8, f32, f32)>(striking))
+    {
+        if response.drag_stopped() || !response.dragged() {
+            ui.data_mut(|d| d.remove::<(usize, u8, f32, f32)>(striking));
+        } else if let Some(pos) = pointer {
+            let mut new = notes.to_vec();
+            if let Some(index) = note_at(&new, first, note) {
+                new[index].velocity = dragged_velocity(start, pos.y - from, scale);
+                if new != notes {
+                    edited = Some(new);
+                }
+            }
+        }
+    } else if let Some((index, note)) = grabbed {
         // Glisser une note posée : changer sa longueur, sans la retirer.
         let first = (notes[index].start / STEP).round() as usize;
         ui.data_mut(|d| d.insert_temp(dragging, (first, note)));
@@ -213,10 +242,12 @@ pub(crate) fn piano_roll(
             };
             let top = rect.top() + row as f32 * cell.y;
             let bar = Rect::from_min_max(pos2(left, top), pos2(right, top + cell.y));
+            // Plus claire : plus forte.
+            let fill = Color32::from_gray(38).lerp_to_gamma(accent, 0.3 + 0.7 * note.velocity);
             painter.rect(
                 bar.shrink(scale * 0.5),
                 1.0,
-                accent,
+                fill,
                 Stroke::new(scale, Color32::from_gray(20)),
                 StrokeKind::Inside,
             );
@@ -225,6 +256,7 @@ pub(crate) fn piano_roll(
     response.on_hover_text(
         "Clic sur une case vide : poser une note ; clic sur une note : la retirer.\n\
          Glisser une note (ou en la posant) : changer sa longueur.\n\
+         ⌥ + glisser une note vers le haut ou le bas : sa vélocité (plus claire : plus forte).\n\
          Une case par double croche ; ▲ ▼ : changer d'octave.",
     );
     edited
@@ -270,6 +302,20 @@ mod tests {
         stretch(&mut notes, index, 5);
         assert_eq!(toggle(&mut notes, 4, 64), None);
         assert!(notes.is_empty());
+    }
+
+    #[test]
+    fn dragging_up_strikes_harder_and_never_silences_a_note() {
+        assert_eq!(dragged_velocity(1.0, 0.0, 1.0), 1.0);
+        assert!(dragged_velocity(1.0, 30.0, 1.0) < 1.0);
+        assert!(dragged_velocity(0.5, -30.0, 1.0) > 0.5);
+        assert_eq!(dragged_velocity(0.5, -1_000.0, 1.0), 1.0);
+        assert_eq!(dragged_velocity(0.5, 1_000.0, 1.0), 0.05);
+        // Zoomé, le même geste à l'écran donne la même vélocité.
+        assert_eq!(
+            dragged_velocity(1.0, 60.0, 2.0),
+            dragged_velocity(1.0, 30.0, 1.0)
+        );
     }
 
     #[test]

@@ -8,6 +8,7 @@ mod error;
 mod factory;
 mod group;
 mod instrument;
+mod midi_file;
 mod module;
 mod node_preset;
 mod pattern;
@@ -23,17 +24,18 @@ pub use connector::{Connector, PortInfo};
 pub use error::PatchError;
 pub use factory::factory_presets;
 pub use instrument::{INSTRUMENT_FAMILIES, INSTRUMENTS, instrument_family};
+pub use midi_file::{MidiImport, MidiPart, MidiSong, patch_from_midi, read_midi};
 pub use module::{
     CLOCK_WRAP, HARMONICS, KEYBOARD_OCTAVE_CENTER, KEYBOARD_OCTAVES, KEYBOARD_VOICES,
     MATH_OPERATIONS, MAX_VOICES, MUTE_PORT, ModuleCategory, ModuleKind, PARAM_PORT_PREFIX,
-    PIANO_ROLL_BARS, Param, Port, SCOPE_DECIMATIONS, SEQUENCER_CHORDS, SEQUENCER_FIRST_STEP_PARAM,
-    SEQUENCER_RATES, SEQUENCER_STEPS, Scale, SignalKind, TEMPO_RANGE, ValueKind, WAVEFORMS,
-    WAVETABLES,
+    PIANO_ROLL_BARS, Param, Port, SCOPE_DECIMATIONS, SEQUENCER_ACCENTS, SEQUENCER_CHORDS,
+    SEQUENCER_FIRST_STEP_PARAM, SEQUENCER_RATES, SEQUENCER_STEPS, Scale, SignalKind, TEMPO_RANGE,
+    ValueKind, WAVEFORMS, WAVETABLES,
 };
 pub use node_preset::NodePreset;
 pub use pattern::{
-    MAX_CYCLES, Pattern, PatternNote, RANDOM_CYCLES, WRITE_STEPS_PER_BEAT, note_name,
-    parse_pattern, parse_percussion, write_pattern,
+    MAX_CYCLES, Pattern, PatternNote, RANDOM_CYCLES, WRITE_STEPS_PER_BEAT, WriteOptions, note_name,
+    parse_pattern, parse_percussion, write_pattern, write_pattern_with,
 };
 pub use percussion::{
     DRUM_KITS, DRUM_VARIANTS, DRUMS, Drum, MIDI_DRUM_NOTES, MIDI_KITS, RHYTHMS, drum_by_id,
@@ -263,6 +265,14 @@ impl Node {
         };
         let seed = self.param("seed").unwrap_or(0.0).max(0.0) as u64;
         parse(&self.program, seed).unwrap_or_default()
+    }
+
+    /// Notes du motif telles que le module les joue : avec les écarts de son
+    /// réglage « Humain », tirés d'après sa graine.
+    pub fn played_notes(&self) -> Vec<ClipNote> {
+        let seed = self.param("seed").unwrap_or(0.0).max(0.0) as u64;
+        self.pattern()
+            .humanized(self.param("human").unwrap_or(0.0), seed)
     }
 
     /// Segments du programme ; aucun sans programme. Le texte est vérifié

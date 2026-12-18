@@ -47,11 +47,20 @@ pub(crate) fn note_at(x: f32, y: f32) -> Option<u8> {
     Some(white_note(x as usize))
 }
 
+/// Force d'une note jouée à la hauteur `y` de sa touche (0 en haut, 1 en
+/// bas) : plus bas, plus fort, comme sur un piano où le bras de levier
+/// grandit. Une touche noire s'arrête plus haut.
+pub(crate) fn velocity_at(note: u8, y: f32) -> f32 {
+    let black = matches!(note % 12, 1 | 3 | 6 | 8 | 10);
+    let depth = if black { y / BLACK_HEIGHT } else { y };
+    0.3 + 0.7 * depth.clamp(0.0, 1.0)
+}
+
 /// Dessine le clavier. `lit` donne les notes à montrer enfoncées, un bit par
-/// note MIDI. Renvoie la note sous le pointeur tant que le bouton de la
-/// souris est tenu sur le clavier : glisser d'une touche à l'autre change de
-/// note.
-pub(crate) fn keyboard(ui: &mut Ui, scale: f32, lit: u128) -> Option<u8> {
+/// note MIDI. Renvoie la note sous le pointeur, et la force que donne la
+/// hauteur du pointeur sur la touche, tant que le bouton de la souris est
+/// tenu sur le clavier : glisser d'une touche à l'autre change de note.
+pub(crate) fn keyboard(ui: &mut Ui, scale: f32, lit: u128) -> Option<(u8, f32)> {
     let is_lit = |note: u8| lit >> note & 1 == 1;
     let key = WHITE_KEY_SIZE * scale;
     let size = vec2(key.x * WHITE_KEYS as f32, key.y);
@@ -61,7 +70,11 @@ pub(crate) fn keyboard(ui: &mut Ui, scale: f32, lit: u128) -> Option<u8> {
         .is_pointer_button_down_on()
         .then(|| response.interact_pointer_pos())
         .flatten()
-        .and_then(|pos| note_at((pos.x - rect.left()) / key.x, (pos.y - rect.top()) / key.y));
+        .and_then(|pos| {
+            let y = (pos.y - rect.top()) / key.y;
+            let note = note_at((pos.x - rect.left()) / key.x, y)?;
+            Some((note, velocity_at(note, y)))
+        });
 
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
@@ -95,7 +108,10 @@ pub(crate) fn keyboard(ui: &mut Ui, scale: f32, lit: u128) -> Option<u8> {
             painter.rect(key_rect, radius, fill, outline, StrokeKind::Inside);
         }
     }
-    response.on_hover_text("Cliquer pour jouer, glisser pour passer d'une touche à l'autre.");
+    response.on_hover_text(
+        "Cliquer pour jouer, glisser pour passer d'une touche à l'autre.\n\
+         Plus bas sur la touche : plus fort.",
+    );
     under_pointer
 }
 
@@ -234,6 +250,15 @@ mod tests {
         assert_eq!(named(0), "C-1 Do");
         assert_eq!(named(-1), "B-2 Si");
         assert_eq!(named(127 + 36), "G12 Sol");
+    }
+
+    #[test]
+    fn a_key_plays_louder_lower_down() {
+        assert!(velocity_at(60, 0.1) < velocity_at(60, 0.5));
+        assert_eq!(velocity_at(60, 1.0), 1.0);
+        // Le bas d'une touche noire vaut le bas d'une blanche.
+        assert_eq!(velocity_at(61, BLACK_HEIGHT), 1.0);
+        assert!(velocity_at(61, 0.0) >= 0.3);
     }
 
     #[test]
