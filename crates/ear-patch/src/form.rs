@@ -112,6 +112,8 @@ pub struct Form {
     pub parts: Vec<FormPart>,
     /// Chiffrage du morceau : la longueur de ses mesures.
     pub signature: TimeSignature,
+    /// Phrases que les motifs du morceau appellent par leur nom.
+    pub phrases: crate::Phrases,
 }
 
 impl Form {

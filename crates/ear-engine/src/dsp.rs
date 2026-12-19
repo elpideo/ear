@@ -1084,10 +1084,13 @@ impl Processor {
             ModuleKind::Transcriber => Processor::Transcriber(Box::new(Transcriber::new(scope))),
             // Les sous-patchs et leurs frontières disparaissent à la mise à
             // plat : ces modules ne sont jamais exécutés. Un mixeur sans
-            // entrée, donc muet, tient leur place.
-            ModuleKind::SubPatch | ModuleKind::SubInput | ModuleKind::SubOutput => {
-                Processor::Mixer(Mixer::new())
-            }
+            // entrée, donc muet, tient leur place. Il tient aussi celle du
+            // module « Phrases », qui ne joue rien lui-même : ses phrases
+            // sont déjà dans les motifs qui les appellent.
+            ModuleKind::SubPatch
+            | ModuleKind::SubInput
+            | ModuleKind::SubOutput
+            | ModuleKind::Phrases => Processor::Mixer(Mixer::new()),
             ModuleKind::Noise => Processor::Noise(Noise::new(voice)),
             ModuleKind::Percussion => Processor::Percussion(Box::new(Percussion::new(scope))),
             ModuleKind::Sampler => Processor::Sampler(Sampler::new(sample)),

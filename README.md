@@ -299,6 +299,26 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   forme : aucun motif n'est à toucher. Un module sans ligne `nom:` ne suit
   pas la forme et tourne en boucle d'un bout à l'autre, et arrivé à la fin,
   le morceau reprend au début. Un morceau tient au plus 1 024 mesures.
+- Le module **« Phrases »** garde les suites de notes qui reviennent à
+  plusieurs endroits : on les écrit une fois, et les motifs les appellent
+  par leur nom. Chaque ligne `nom:` ouvre une phrase, écrite comme un motif
+  (ou comme un rythme, pour des percussions) :
+
+  ```text
+  theme:
+    <[c4 e4 g4 c5] [b3 d4 g4 b4]>
+  basse: c2 ~ g2 ~
+  ```
+
+  Dans un « Motif » ou des « Percussions », `$theme` joue la phrase comme
+  un groupe écrit à cet endroit : seule, elle garde sa longueur (deux
+  mesures ici) ; `$theme+12` la transpose de douze demi-tons vers le haut,
+  `$theme-5` de cinq vers le bas, et `$theme*2`, `$theme:v0.5` ou
+  `[$theme, $basse]` valent comme pour tout groupe. Une phrase peut en
+  appeler une autre. Corriger une phrase la corrige partout où elle est
+  appelée. Le module n'a pas de câble ; ses phrases valent pour tout le
+  morceau, groupes compris, et l'on peut en poser plusieurs. Un motif qui
+  appelle une phrase absente le signale et la joue muette.
 - La **frise** montre le morceau dans le temps : en haut ses sections, puis
   une ligne par « Motif », « Percussions » ou « Piano roll » (ceux des
   groupes compris), avec ses notes là où elles jouent. Un clic dans la

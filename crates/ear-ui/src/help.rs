@@ -124,6 +124,21 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
              l'enveloppe. Il ne joue que pendant la lecture ; branché sur la sortie \
              « Position » d'un module « Tempo », il joue à ce tempo.",
         ),
+        ModuleKind::Phrases => (
+            "Phrases du morceau : des suites de notes écrites une fois, que les modules \
+             « Motif » et « Percussions » appellent par leur nom. Chaque ligne « nom: » \
+             ouvre une phrase, jusqu'à la suivante ; son texte s'écrit comme un motif, ou \
+             comme un rythme pour une phrase de percussions. Dans un motif, « $nom » joue \
+             la phrase, « $nom+12 » la transpose de douze demi-tons vers le haut, et tout \
+             ce qui vaut pour un groupe vaut pour elle (« $nom*2 », « $nom:v0.5 »). Une \
+             phrase peut en appeler une autre. Corriger une phrase la corrige partout où \
+             elle est appelée. Le texte s'applique par Ctrl+Entrée (⌘+Entrée) ou en \
+             quittant le champ.",
+            "Aucun câble : le module ne joue rien lui-même. Posez-le près des motifs qui \
+             s'en servent. Ses phrases valent pour tout le morceau, groupes compris ; un \
+             nom écrit dans deux modules désigne la première phrase. Coupé, le module \
+             retire ses phrases : les motifs qui les appellent les jouent muettes.",
+        ),
         ModuleKind::Percussion => (
             "Boîte à rythmes écrite en texte, dans la mini-notation de Strudel : « bd sd, \
              hh*8 ». Les sons sont synthétisés dans le module, à la manière d'une 808 ou \
@@ -460,6 +475,20 @@ const PERCUSSION_RULES: Rules = &[
         ],
     ),
     (
+        "Phrases",
+        &[
+            (
+                "$rythme",
+                "La phrase « rythme » d'un module « Phrases », jouée comme un groupe écrit à \
+                 cet endroit. Corrigée dans son module, elle l'est partout où elle est appelée.",
+            ),
+            (
+                "$rythme*2  [$rythme, hh*8]  $rythme:v0.5",
+                "Tout ce qui vaut pour un groupe vaut pour une phrase.",
+            ),
+        ],
+    ),
+    (
         "Sections du morceau",
         &[
             (
@@ -609,6 +638,24 @@ const PATTERN_RULES: Rules = &[
             (
                 "",
                 "Le tirage se répète tous les 16 cycles ; le réglage « Hasard » en donne un autre.",
+            ),
+        ],
+    ),
+    (
+        "Phrases",
+        &[
+            (
+                "$theme",
+                "La phrase « theme » d'un module « Phrases », jouée comme un groupe écrit à \
+                 cet endroit. Corrigée dans son module, elle l'est partout où elle est appelée.",
+            ),
+            (
+                "$theme+12  $theme-5",
+                "Transposée, en demi-tons, vers le haut ou vers le bas.",
+            ),
+            (
+                "$theme*2  [$theme, $basse]  $theme:v0.5",
+                "Tout ce qui vaut pour un groupe vaut pour une phrase.",
             ),
         ],
     ),

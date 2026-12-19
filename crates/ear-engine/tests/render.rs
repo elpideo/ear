@@ -1244,3 +1244,31 @@ fn a_pattern_follows_the_time_signature_of_the_song() {
         "la boucle reprend au quatrième temps"
     );
 }
+
+#[test]
+fn a_pattern_plays_the_phrases_it_calls() {
+    let playing = Transport {
+        playing: true,
+        tempo: 120.0,
+        beats: 0.0,
+    };
+    // Deux pas d'une seconde : un do, puis la phrase une octave plus haut,
+    // deux notes d'une demi-seconde.
+    let (mut patch, _) = pattern_patch("c4 $theme+12", "pitch");
+    let phrases = patch.add_node(ModuleKind::Phrases, [0.0, 300.0]);
+    let render = |patch: &Patch| render_with(patch, SR, 2.0, &[], playing).unwrap();
+    let at = |pitch: &[f32], t: f64| pitch[(t * f64::from(SR)) as usize];
+    // La phrase n'existe pas encore : elle reste muette, le do joue.
+    let silent = render(&patch);
+    assert!(at(&silent, 0.5).abs() < 1e-6);
+    patch
+        .set_program(phrases, "theme: e4 g4".to_owned())
+        .unwrap();
+    let pitch = render(&patch);
+    assert!(at(&pitch, 0.5).abs() < 1e-6);
+    assert!((at(&pitch, 1.25) - 16.0 / 12.0).abs() < 1e-6);
+    assert!((at(&pitch, 1.75) - 19.0 / 12.0).abs() < 1e-6);
+    // Corriger la phrase corrige le motif.
+    patch.set_program(phrases, "theme: f4".to_owned()).unwrap();
+    assert!((at(&render(&patch), 1.5) - 17.0 / 12.0).abs() < 1e-6);
+}

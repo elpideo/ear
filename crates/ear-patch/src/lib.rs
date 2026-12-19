@@ -14,6 +14,7 @@ mod module;
 mod node_preset;
 mod pattern;
 mod percussion;
+mod phrases;
 mod program;
 mod script;
 
@@ -40,9 +41,11 @@ pub use pattern::{
     WRITE_STEPS_PER_BEAT, WriteOptions, note_name, parse_pattern, parse_pattern_in,
     parse_percussion, parse_percussion_in, pattern_sections, write_pattern, write_pattern_with,
 };
+use pattern::{parse_pattern_without_phrases, parse_percussion_without_phrases};
 pub use percussion::{
     DRUM_KITS, DRUM_VARIANTS, DRUMS, Drum, MIDI_DRUM_NOTES, MIDI_KITS, RHYTHMS, drum_by_id,
 };
+pub use phrases::{Phrases, phrase_names, read_phrases};
 
 pub use program::{
     BEATS_PER_BAR, ProgramError, Segment, Unit, parse_program, parse_program_in, write_program,
@@ -75,7 +78,8 @@ pub use script::{ScriptError, from_script, to_script};
 /// - 16 : forme du morceau, et motifs écrits par sections.
 /// - 17 : vu-mètre ; niveau général du mixeur.
 /// - 18 : chiffrage de mesure.
-pub const FORMAT_VERSION: u32 = 18;
+/// - 19 : module « Phrases », et appels de phrases dans les motifs.
+pub const FORMAT_VERSION: u32 = 19;
 
 /// Identifiant stable d'un nœud : jamais réutilisé au sein d'un patch.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -278,7 +282,15 @@ impl Node {
             _ => return Pattern::default(),
         };
         let seed = self.param("seed").unwrap_or(0.0).max(0.0) as u64;
-        parse(&self.program, seed, form).unwrap_or_default()
+        // Une phrase introuvable ou illisible ici reste muette : le reste
+        // du motif joue.
+        let silent = |_| match self.kind {
+            ModuleKind::Pattern => parse_pattern_without_phrases(&self.program, seed, form),
+            _ => parse_percussion_without_phrases(&self.program, seed, form),
+        };
+        parse(&self.program, seed, form)
+            .or_else(silent)
+            .unwrap_or_default()
     }
 
     /// Notes du motif telles que le module les joue : avec les écarts de son
@@ -678,8 +690,28 @@ impl Patch {
     pub fn form(&self) -> Form {
         Form {
             signature: self.signature,
+            phrases: self.phrases(),
             ..parse_form(&self.form).unwrap_or_default()
         }
+    }
+
+    /// Phrases du morceau : celles de ses modules « Phrases », ceux des
+    /// groupes compris, dans l'ordre des modules. Un module coupé ne donne
+    /// pas les siennes : les motifs qui les appellent les jouent muettes.
+    pub fn phrases(&self) -> Phrases {
+        fn texts<'a>(patch: &'a Patch, found: &mut Vec<&'a str>) {
+            for node in patch.nodes() {
+                if node.kind == ModuleKind::Phrases && !node.muted {
+                    found.push(node.program());
+                }
+            }
+            for inner in patch.nodes().iter().filter_map(Node::inner) {
+                texts(inner, found);
+            }
+        }
+        let mut found = Vec::new();
+        texts(self, &mut found);
+        Phrases::from_texts(found)
     }
 
     /// Remplace la forme du morceau (vide : plus de forme). Un texte
@@ -1367,6 +1399,18 @@ impl Patch {
     }
 }
 
+/// Comme [`read_program`], dans le morceau de forme `form` : un motif qui
+/// appelle une phrase que le morceau n'a pas, ou qui ne s'y lit pas, est
+/// une erreur. Un tel texte reste accepté par [`Patch::set_program`], et
+/// la phrase muette : elle peut être écrite plus tard.
+pub fn read_program_in(kind: ModuleKind, text: &str, form: &Form) -> Result<(), ProgramError> {
+    match kind {
+        ModuleKind::Pattern => parse_pattern_in(text, 0, form).map(|_| ()),
+        ModuleKind::Percussion => parse_percussion_in(text, 0, form).map(|_| ()),
+        _ => read_program(kind, text),
+    }
+}
+
 /// Motif d'un module « Motif » qu'on vient d'ajouter.
 pub const DEFAULT_PATTERN: &str = "c3 [e3 g3] <a3 b3> ~";
 
@@ -1386,6 +1430,7 @@ pub fn read_program(kind: ModuleKind, text: &str) -> Result<(), ProgramError> {
     match kind {
         ModuleKind::Pattern => return parse_pattern(text, 0).map(|_| ()),
         ModuleKind::Percussion => return parse_percussion(text, 0).map(|_| ()),
+        ModuleKind::Phrases => return read_phrases(text),
         _ => {}
     }
     match kind.program_range() {

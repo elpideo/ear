@@ -210,6 +210,10 @@ autonome »).
 - [x] Import MIDI : un VCA par partie, à son nom, après l'instrument et
   avant le panoramique, la réverbération et la sortie ; un vu-mètre devant
   chaque entrée câblée de la sortie
+- [x] Module « Phrases » : des suites de notes nommées, écrites une fois,
+  que les motifs et les percussions appellent (`$theme`, `$theme+12`)
+- [ ] Phrases : piano roll de la phrase dans son module ; import MIDI qui
+  repère les passages identiques et en fait des phrases
 - [ ] Segment joué allumé dans le texte des courbes et des horloges autres
   que le tempo du patch
 - [x] Module « Sortie » : choix de la sortie audio, ouverte à sa fréquence

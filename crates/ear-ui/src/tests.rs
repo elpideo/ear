@@ -2602,3 +2602,43 @@ fn a_meter_shows_the_level_it_is_given() {
     assert!(seen.iter().any(|t| t == "−6.0 dB"), "{seen:?}");
     assert!(seen.iter().any(|t| t == "crête −6.0 dB"), "{seen:?}");
 }
+
+#[test]
+fn a_phrases_module_is_written_once_and_called_by_patterns() {
+    let mut patch = Patch::new();
+    let phrases = patch.add_node(ModuleKind::Phrases, [0.0, 0.0]);
+    let pattern = patch.add_node(ModuleKind::Pattern, [600.0, 0.0]);
+    patch
+        .set_program(pattern, "c3 $theme+12".to_owned())
+        .unwrap();
+    let mut first = editor(&patch);
+    let ctx = egui::Context::default();
+    let none = Modifiers::NONE;
+    let texts = |editor: &mut PatchEditor, patch: &mut Patch| -> Vec<String> {
+        frame_seen(&ctx, editor, patch, none, Vec::new());
+        let seen = frame_seen(&ctx, editor, patch, none, Vec::new());
+        seen.texts.into_iter().map(|(text, ..)| text).collect()
+    };
+    // Le module se dessine, avec son champ ; le motif dit ce qui manque.
+    let seen = texts(&mut first, &mut patch);
+    assert!(seen.iter().any(|t| t == "Phrases"), "{seen:?}");
+    assert!(
+        seen.iter().any(|t| t == "phrase « theme » inconnue"),
+        "{seen:?}"
+    );
+    // La phrase écrite, plus rien à signaler.
+    patch
+        .set_program(phrases, "theme: c4 e4".to_owned())
+        .unwrap();
+    let seen = texts(&mut first, &mut patch);
+    assert!(!seen.iter().any(|t| t.contains("inconnue")), "{seen:?}");
+    // Le même nom dans un second module : la première phrase reste.
+    let second = patch.add_node(ModuleKind::Phrases, [0.0, 400.0]);
+    patch
+        .set_program(second, "theme: a4\nautre: c2".to_owned())
+        .unwrap();
+    let mut both = editor(&patch);
+    let seen = texts(&mut both, &mut patch);
+    let warning = "« theme » est déjà dans un autre module Phrases";
+    assert_eq!(seen.iter().filter(|t| *t == warning).count(), 2, "{seen:?}");
+}

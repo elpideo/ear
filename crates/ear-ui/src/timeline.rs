@@ -93,6 +93,7 @@ impl PatternCache {
             .hash(&mut hasher);
         form_text.hash(&mut hasher);
         form.signature.hash(&mut hasher);
+        form.phrases.hash(&mut hasher);
         let key = hasher.finish();
         if self.unfolded.len() >= CACHED && !self.unfolded.contains_key(&key) {
             self.unfolded.clear();

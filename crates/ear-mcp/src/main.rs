@@ -149,7 +149,7 @@ fn tools() -> Value {
         },
         {
             "name": "ear_set_program",
-            "description": "Remplace le texte d'un module à programme : « Motif » (mini-notation de Strudel, par exemple « <c3 e3> [g3 b3]:v0.6 » ; « :x », « :y », « :z » de -1 à 1 vers les sorties « x », « y », « z »), « Percussions » (même notation avec bd sd rim cp hh oh lt mt ht cr rd cb sh tb, par exemple « bd sd, hh*8:v0.6 » ; « :3 » : variante, « :d0.5 » : résonance), « Tempo » ou « Courbe ». Un texte invalide est refusé avec l'erreur.",
+            "description": "Remplace le texte d'un module à programme : « Motif » (mini-notation de Strudel, par exemple « <c3 e3> [g3 b3]:v0.6 » ; « :x », « :y », « :z » de -1 à 1 vers les sorties « x », « y », « z »), « Percussions » (même notation avec bd sd rim cp hh oh lt mt ht cr rd cb sh tb, par exemple « bd sd, hh*8:v0.6 » ; « :3 » : variante, « :d0.5 » : résonance), « Phrases » (des suites nommées, une ligne « nom: » par phrase, par exemple « theme: c4 e4 g4 » ; un Motif ou des Percussions l'appellent par « $theme », « $theme+12 » pour la transposer, « $theme*2 »…), « Tempo » ou « Courbe ». Un texte invalide est refusé avec l'erreur.",
             "inputSchema": {
                 "type": "object",
                 "properties": { "node": node, "text": { "type": "string" } },

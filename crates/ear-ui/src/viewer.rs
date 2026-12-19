@@ -90,7 +90,11 @@ fn has_presets(kind: ModuleKind) -> bool {
 /// Indique si un module a quelque chose à afficher sous ses ports : des
 /// réglages, ou son propre dessin.
 pub(crate) fn has_controls(kind: ModuleKind) -> bool {
-    !kind.params().is_empty() || matches!(kind, ModuleKind::SubPatch | ModuleKind::Meter)
+    !kind.params().is_empty()
+        || matches!(
+            kind,
+            ModuleKind::SubPatch | ModuleKind::Meter | ModuleKind::Phrases
+        )
 }
 
 /// Place d'une broche, notée par son dessin et lue à l'image suivante.
@@ -1457,8 +1461,15 @@ impl Viewer<'_> {
             .data(|d| d.get_temp::<String>(memory))
             .unwrap_or_else(|| applied.clone());
         let error = read_program(node.kind, &draft).err();
+        let phrases = node.kind == ModuleKind::Phrases;
+        // Une phrase appelée que le morceau n'a pas, ou qui ne se lit pas
+        // ici : le texte s'applique quand même, elle reste muette.
+        let missing = (error.is_none() && node.kind.plays_pattern() && draft.contains('$'))
+            .then(|| ear_patch::read_program_in(node.kind, &draft, self.form.1).err())
+            .flatten();
         // Sections du motif : leurs en-têtes, et celles que la forme ignore.
-        let sections = if node.kind.plays_pattern() {
+        // Les phrases d'un module « Phrases » s'ouvrent de la même façon.
+        let sections = if node.kind.plays_pattern() || phrases {
             ear_patch::pattern_sections(&draft).blocks
         } else {
             Vec::new()
@@ -1470,7 +1481,23 @@ impl Viewer<'_> {
             .iter()
             .flat_map(|block| &block.names)
             .map(String::as_str)
-            .filter(|name| !known.contains(name))
+            .filter(|name| !phrases && !known.contains(name))
+            .collect();
+        // Phrases déjà écrites dans un autre module : la première reste.
+        let elsewhere: Vec<String> = if phrases {
+            let others = self.patch.nodes().iter();
+            let others = others.filter(|other| other.kind == ModuleKind::Phrases && other.id != id);
+            others
+                .flat_map(|other| ear_patch::phrase_names(other.program()))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let twice: Vec<&str> = sections
+            .iter()
+            .flat_map(|block| &block.names)
+            .map(String::as_str)
+            .filter(|name| elsewhere.iter().any(|other| other == name))
             .collect();
         let lit: Vec<std::ops::Range<usize>> = if draft != applied {
             Vec::new()
@@ -1497,6 +1524,7 @@ impl Viewer<'_> {
             let (title, syntax) = match node.kind {
                 ModuleKind::Pattern => ("Motif", PATTERN_SYNTAX),
                 ModuleKind::Percussion => ("Rythme", PERCUSSION_SYNTAX),
+                ModuleKind::Phrases => ("Phrases", PHRASES_SYNTAX),
                 _ => ("Programme", PROGRAM_SYNTAX),
             };
             ui.label(small(title).strong()).on_hover_text(syntax);
@@ -1517,7 +1545,7 @@ impl Viewer<'_> {
         });
         let commit_key = ui.memory(|m| m.has_focus(edit_id))
             && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter));
-        let error_span = error.as_ref().map(|e| e.span.clone());
+        let error_span = error.as_ref().or(missing.as_ref()).map(|e| e.span.clone());
         let mut layouter = |ui: &Ui, text: &str, wrap_width: f32| {
             let mut job = program_job(ui, text, &lit, &headers, error_span.clone(), scale);
             job.wrap.max_width = wrap_width;
@@ -1579,6 +1607,7 @@ impl Viewer<'_> {
                         ModuleKind::Tempo => "vide · ex. : 60@20s 120@10s >40@5s",
                         ModuleKind::Pattern => "vide · ex. : c3 [e3 g3] <a3 b3> ~",
                         ModuleKind::Percussion => "vide · ex. : bd sd [bd bd] sd, hh*8",
+                        ModuleKind::Phrases => "vide · ex. : theme: c4 e4 g4 c5",
                         _ => "vide · ex. : 0..1@2s 1@1m >0@4t",
                     })
                     .italics()
@@ -1648,6 +1677,14 @@ impl Viewer<'_> {
             ui.colored_label(ui.visuals().error_fg_color, small(&error.message));
         } else if draft != applied {
             ui.label(small("Ctrl+Entrée : appliquer").weak());
+        } else if let Some(missing) = &missing {
+            ui.label(small(&missing.message).color(ui.visuals().warn_fg_color));
+        } else if !twice.is_empty() {
+            let text = match twice.len() {
+                1 => format!("« {} » est déjà dans un autre module Phrases", twice[0]),
+                _ => format!("Déjà dans un autre module Phrases : {}", twice.join(", ")),
+            };
+            ui.label(small(&text).color(ui.visuals().warn_fg_color));
         } else if !unknown.is_empty() {
             // Une section que la forme ne joue pas : sans doute une faute de
             // frappe, ou une forme encore à écrire.
@@ -2730,6 +2767,15 @@ const PATTERN_SYNTAX: &str = "Un cycle dure une mesure ; ses pas le partagent à
     c3? : une fois sur deux, au hasard ; [c3 | e3] : l'un ou l'autre\n\
     c3:v0.5 : vélocité (sortie « Vélocité ») ; c3:d0.3 : durée, en part du pas\n\
     c3:x0.5:y-1 : réglages libres de -1 à 1 (sorties « X », « Y » et « Z »)\n\
+    $theme : la phrase « theme » d'un module Phrases ; $theme+12 : transposée\n\
+    // commentaire\n\
+    Ctrl+Entrée (⌘+Entrée) ou un clic ailleurs : appliquer";
+
+const PHRASES_SYNTAX: &str = "Des suites de notes nommées, que les motifs appellent.\n\
+    theme: c4 e4 g4 c5 : une ligne « nom: » ouvre une phrase, jusqu'à la suivante\n\
+    le texte d'une phrase s'écrit comme un motif, ou comme un rythme\n\
+    dans un Motif : $theme la joue, $theme+12 la transpose, $theme*2 l'accélère\n\
+    basse: $theme-24 : une phrase peut en appeler une autre\n\
     // commentaire\n\
     Ctrl+Entrée (⌘+Entrée) ou un clic ailleurs : appliquer";
 
@@ -2741,6 +2787,7 @@ const PERCUSSION_SYNTAX: &str = "Un cycle dure une mesure ; ses pas le partagent
     bd sd, hh*8 : ensemble ; <bd cp> : un par mesure ; bd(3,8) : euclidien\n\
     hh? : une fois sur deux, au hasard ; [bd | cp] : l'un ou l'autre\n\
     bd:v0.5 : vélocité ; oh:d0.3 : résonance ; bd:3 : variante, de 0 à 7\n\
+    $rythme : la phrase « rythme » d'un module Phrases\n\
     // commentaire\n\
     Ctrl+Entrée (⌘+Entrée) ou un clic ailleurs : appliquer";
 

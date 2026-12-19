@@ -342,6 +342,9 @@ pub enum ModuleKind {
     PianoRoll,
     /// Séquenceur écrit en texte, dans la mini-notation de Strudel.
     Pattern,
+    /// Phrases du morceau : des suites de notes nommées, que les motifs
+    /// appellent. Sans prise : il ne joue rien lui-même.
+    Phrases,
     /// Module qui contient un patch.
     SubPatch,
     /// Ancien module « Entrées » d'un groupe : remplacé, à la lecture, par
@@ -880,7 +883,7 @@ impl ModuleKind {
     /// Le module a un programme écrit en texte : des valeurs dans le temps
     /// (voir [`ModuleKind::program_range`]) ou un motif de notes.
     pub fn has_program(self) -> bool {
-        self.plays_pattern() || self.program_range().is_some()
+        self.plays_pattern() || self.program_range().is_some() || self == ModuleKind::Phrases
     }
 
     /// Le programme du module est un motif en mini-notation : de notes ou de
@@ -890,13 +893,14 @@ impl ModuleKind {
     }
 
     /// Tous les modules, dans l'ordre du menu d'ajout.
-    pub const ALL: [ModuleKind; 39] = [
+    pub const ALL: [ModuleKind; 40] = [
         ModuleKind::Tempo,
         ModuleKind::Keyboard,
         ModuleKind::MidiInput,
         ModuleKind::Sequencer,
         ModuleKind::PianoRoll,
         ModuleKind::Pattern,
+        ModuleKind::Phrases,
         ModuleKind::Transcriber,
         ModuleKind::Oscillator,
         ModuleKind::Wavetable,
@@ -933,13 +937,14 @@ impl ModuleKind {
     ];
 
     /// Tous les types de module, y compris ceux des sous-patchs.
-    pub const EVERY: [ModuleKind; 42] = [
+    pub const EVERY: [ModuleKind; 43] = [
         ModuleKind::Tempo,
         ModuleKind::Keyboard,
         ModuleKind::MidiInput,
         ModuleKind::Sequencer,
         ModuleKind::PianoRoll,
         ModuleKind::Pattern,
+        ModuleKind::Phrases,
         ModuleKind::Transcriber,
         ModuleKind::Oscillator,
         ModuleKind::Wavetable,
@@ -1010,6 +1015,7 @@ impl ModuleKind {
             ModuleKind::Sequencer => "sequencer",
             ModuleKind::PianoRoll => "piano_roll",
             ModuleKind::Pattern => "pattern",
+            ModuleKind::Phrases => "phrases",
             ModuleKind::SubPatch => "sub_patch",
             ModuleKind::SubInput => "sub_input",
             ModuleKind::SubOutput => "sub_output",
@@ -1037,6 +1043,7 @@ impl ModuleKind {
             | ModuleKind::Sequencer
             | ModuleKind::PianoRoll
             | ModuleKind::Pattern
+            | ModuleKind::Phrases
             | ModuleKind::Transcriber => ModuleCategory::Notes,
             ModuleKind::Oscillator
             | ModuleKind::Wavetable
@@ -1121,6 +1128,7 @@ impl ModuleKind {
             ModuleKind::MidiInput => "Entrée MIDI",
             ModuleKind::MidiOutput => "Sortie MIDI",
             ModuleKind::Transcriber => "Transcripteur",
+            ModuleKind::Phrases => "Phrases",
             ModuleKind::Tempo => "Tempo",
             ModuleKind::Curve => "Courbe",
         }
@@ -1136,6 +1144,7 @@ impl ModuleKind {
             | ModuleKind::Noise
             | ModuleKind::Tempo
             | ModuleKind::Microphone
+            | ModuleKind::Phrases
             | ModuleKind::SubPatch
             | ModuleKind::SubInput => &[],
             ModuleKind::SubOutput => BOUNDARY_INPUTS,
@@ -1208,6 +1217,7 @@ impl ModuleKind {
             | ModuleKind::Recorder
             | ModuleKind::SurroundRecorder
             | ModuleKind::MidiOutput
+            | ModuleKind::Phrases
             | ModuleKind::SubPatch => &[],
             ModuleKind::SubInput => BOUNDARY_OUTPUTS,
         }
@@ -1248,6 +1258,7 @@ impl ModuleKind {
             ModuleKind::SubPatch
             | ModuleKind::SubInput
             | ModuleKind::SubOutput
+            | ModuleKind::Phrases
             | ModuleKind::Meter => &[],
             ModuleKind::Scope => SCOPE_PARAMS,
             ModuleKind::Recorder | ModuleKind::SurroundRecorder => RECORDER_PARAMS,

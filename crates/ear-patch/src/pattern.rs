@@ -35,6 +35,9 @@
 //! - `:x0.5`, `:y-1`, `:z0.2` : trois réglages libres, de -1 à 1 (0 par
 //!   défaut), lus sur les sorties « X », « Y » et « Z » ; sur un groupe,
 //!   même règle que `:v` ;
+//! - `$theme` : la phrase « theme » d'un module « Phrases » (voir
+//!   [`crate::phrases`]), jouée comme un groupe écrit à cet endroit ;
+//!   `$theme+12` : transposée de douze demi-tons vers le haut ;
 //! - `//` : commentaire jusqu'à la fin de la ligne.
 //!
 //! Dans un morceau qui a une forme ([`crate::form`]), le motif dit ce qu'il
@@ -62,6 +65,7 @@ use std::ops::Range;
 
 use crate::ClipNote;
 use crate::form::{Form, is_name_char};
+use crate::phrases::Phrases;
 use crate::program::{BEATS_PER_BAR, ProgramError};
 
 /// Nombre maximal de cycles avant que le motif ne se répète.
@@ -82,6 +86,9 @@ const MAX_FACTOR: u64 = 64;
 const MAX_DEPTH: usize = 32;
 /// Travail maximal du calcul des notes : un motif plus dense est refusé.
 const MAX_WORK: usize = 1_000_000;
+/// Nombre maximal d'appels de phrases dans un motif, ceux des phrases
+/// appelées compris.
+const MAX_CALLS: usize = 1024;
 const EPSILON: f64 = 1e-9;
 /// Plus grand retard d'une note humanisée, en temps : 20 ms à 120 à la noire.
 pub const HUMAN_DELAY: f64 = 0.04;
@@ -228,6 +235,25 @@ pub fn parse_percussion_in(text: &str, seed: u64, form: &Form) -> Result<Pattern
     arrange(text, seed, true, Some(form))
 }
 
+/// Comme [`parse_pattern_in`], les phrases appelées restant muettes : ce que
+/// joue un motif dont une phrase manque ou ne se lit pas.
+pub(crate) fn parse_pattern_without_phrases(
+    text: &str,
+    seed: u64,
+    form: &Form,
+) -> Result<Pattern, ProgramError> {
+    arrange_with(text, seed, false, Some(form), None)
+}
+
+/// Comme [`parse_pattern_without_phrases`], pour des percussions.
+pub(crate) fn parse_percussion_without_phrases(
+    text: &str,
+    seed: u64,
+    form: &Form,
+) -> Result<Pattern, ProgramError> {
+    arrange_with(text, seed, true, Some(form), None)
+}
+
 /// Texte d'une section dans un motif.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SectionBlock {
@@ -300,13 +326,14 @@ fn parse_span(
     seed: u64,
     drums: bool,
     bar: f64,
+    phrases: Option<&Phrases>,
 ) -> Result<Pattern, ProgramError> {
     let shift = |range: Range<usize>| range.start + span.start..range.end + span.start;
-    let mut pattern =
-        parse(&text[span.clone()], seed, drums, bar).map_err(|error| ProgramError {
-            span: shift(error.span),
-            message: error.message,
-        })?;
+    let parsed = parse(&text[span.clone()], seed, drums, bar, phrases);
+    let mut pattern = parsed.map_err(|error| ProgramError {
+        span: shift(error.span),
+        message: error.message,
+    })?;
     for note in &mut pattern.notes {
         note.span = shift(note.span.clone());
     }
@@ -322,13 +349,26 @@ fn arrange(
     drums: bool,
     form: Option<&Form>,
 ) -> Result<Pattern, ProgramError> {
+    // Sans morceau, les phrases appelées restent muettes.
+    arrange_with(text, seed, drums, form, form.map(|form| &form.phrases))
+}
+
+/// [`arrange`], avec les phrases `phrases` (voir [`parse`]).
+fn arrange_with(
+    text: &str,
+    seed: u64,
+    drums: bool,
+    form: Option<&Form>,
+    phrases: Option<&Phrases>,
+) -> Result<Pattern, ProgramError> {
     // Un cycle dure une mesure du morceau.
     let bar = form.map_or(f64::from(BEATS_PER_BAR), Form::bar);
+    let parse_span = |span: Range<usize>| parse_span(text, span, seed, drums, bar, phrases);
     let sections = pattern_sections(text);
     if sections.blocks.is_empty() {
-        return parse(text, seed, drums, bar);
+        return parse(text, seed, drums, bar, phrases);
     }
-    let common = parse_span(text, sections.common.clone(), seed, drums, bar)?;
+    let common = parse_span(sections.common.clone())?;
     let mut blocks = Vec::with_capacity(sections.blocks.len());
     for (rank, block) in sections.blocks.iter().enumerate() {
         let earlier = &sections.blocks[..rank];
@@ -339,7 +379,7 @@ fn arrange(
                 message: format!("la section « {name} » est écrite deux fois"),
             });
         }
-        blocks.push(parse_span(text, block.body.clone(), seed, drums, bar)?);
+        blocks.push(parse_span(block.body.clone())?);
     }
     let Some(form) = form.filter(|form| !form.is_empty()) else {
         return Ok(if common.notes.is_empty() {
@@ -392,13 +432,30 @@ pub fn parse_percussion(text: &str, seed: u64) -> Result<Pattern, ProgramError> 
     arrange(text, seed, true, None)
 }
 
-fn parse(text: &str, seed: u64, drums: bool, bar: f64) -> Result<Pattern, ProgramError> {
+/// Vérifie que `text` se lit comme une phrase, de notes ou de percussions ;
+/// les phrases qu'elle appelle ne sont pas suivies.
+pub(crate) fn check_phrase(text: &str, drums: bool) -> Result<(), ProgramError> {
+    parse(text, 0, drums, f64::from(BEATS_PER_BAR), None).map(|_| ())
+}
+
+/// Lit et déroule un motif. Avec `phrases`, les appels `$nom` jouent leur
+/// phrase, et un nom inconnu est une erreur ; sans, ils restent muets.
+fn parse(
+    text: &str,
+    seed: u64,
+    drums: bool,
+    bar: f64,
+    phrases: Option<&Phrases>,
+) -> Result<Pattern, ProgramError> {
     let mut parser = Parser {
         text,
         position: 0,
         depth: 0,
         draws: 0,
         drums,
+        phrases,
+        calls: 0,
+        chain: Vec::new(),
     };
     let term = parser.group(None)?;
     let whole = || {
@@ -614,6 +671,27 @@ impl Term {
         }
     }
 
+    /// Donne à toutes les notes la place `span` dans le texte, et les
+    /// transpose de `shift` demi-tons. `false` si l'une sort des notes MIDI.
+    fn relocate(&mut self, span: &Range<usize>, shift: i32) -> bool {
+        match self {
+            Term::Rest => true,
+            Term::Note(note, at) => {
+                *at = span.clone();
+                let moved = i32::from(*note) + shift;
+                *note = moved.clamp(0, 127) as u8;
+                (0..=127).contains(&moved)
+            }
+            Term::Sequence(steps) => steps.iter_mut().all(|(t, _)| t.relocate(span, shift)),
+            Term::Stack(terms) | Term::Choice(terms, _) => {
+                terms.iter_mut().all(|t| t.relocate(span, shift))
+            }
+            Term::Speed(term, ..) | Term::Degrade(term, ..) | Term::Shape(term, ..) => {
+                term.relocate(span, shift)
+            }
+        }
+    }
+
     /// Ajoute les notes qui commencent dans `[begin, end)`. Renvoie
     /// `false` si le motif est trop dense.
     fn query(&self, begin: f64, end: f64, query: &mut Query) -> bool {
@@ -736,6 +814,12 @@ struct Parser<'a> {
     draws: u64,
     /// Le texte nomme des percussions, pas des notes.
     drums: bool,
+    /// Phrases du morceau ; `None` : les appels `$nom` restent muets.
+    phrases: Option<&'a Phrases>,
+    /// Nombre d'appels de phrases déjà suivis.
+    calls: usize,
+    /// Phrases en cours de lecture, de la première appelée à celle-ci.
+    chain: Vec<&'a str>,
 }
 
 /// Façon de jouer les pas d'un groupe, d'après ses délimiteurs.
@@ -1073,6 +1157,7 @@ impl<'a> Parser<'a> {
                 self.position += 1;
                 Ok(Term::Rest)
             }
+            Some('$') => self.phrase(),
             Some(c) if self.drums && c.is_ascii_alphanumeric() => self.drum(),
             Some(c) if c.is_ascii_digit() => {
                 let note = self.integer(0, 127)?;
@@ -1088,6 +1173,75 @@ impl<'a> Parser<'a> {
                 ),
             )),
         }
+    }
+
+    /// Appel d'une phrase, `$nom` ou `$nom+12` : son texte, lu comme un
+    /// groupe écrit ici. Ses notes prennent la place de l'appel dans le
+    /// texte, et la transposition demandée.
+    fn phrase(&mut self) -> Result<Term, ProgramError> {
+        let at = self.position;
+        self.position += 1;
+        let text = self.text;
+        let rest = self.rest();
+        let length = rest.find(|c: char| !is_name_char(c)).unwrap_or(rest.len());
+        if length == 0 {
+            let message = "« $ » appelle une phrase par son nom : « $theme »";
+            return Err(self.error(at..at + 1, message));
+        }
+        let name = &text[self.position..self.position + length];
+        self.position += length;
+        let mut shift = 0;
+        let sign = self.peek().filter(|c| matches!(c, '+' | '-'));
+        if let Some(sign) = sign
+            && self.rest()[1..].starts_with(|c: char| c.is_ascii_digit())
+        {
+            self.position += 1;
+            let amount = self.integer(0, 127)? as i32;
+            shift = if sign == '-' { -amount } else { amount };
+        }
+        let span = at..self.position;
+        if shift != 0 && self.drums {
+            return Err(self.error(span, "une percussion ne se transpose pas"));
+        }
+        let Some(phrases) = self.phrases else {
+            return Ok(Term::Rest);
+        };
+        let Some(body) = phrases.get(name) else {
+            return Err(self.error(span, format!("phrase « {name} » inconnue")));
+        };
+        if self.chain.contains(&name) {
+            let message = format!("la phrase « {name} » s'appelle elle-même");
+            return Err(self.error(span, message));
+        }
+        if self.calls == MAX_CALLS || self.depth == MAX_DEPTH {
+            return Err(self.error(span, "trop d'appels de phrases"));
+        }
+        let mut chain = self.chain.clone();
+        chain.push(name);
+        let mut inner = Parser {
+            text: body,
+            position: 0,
+            depth: self.depth + 1,
+            draws: self.draws,
+            drums: self.drums,
+            phrases: self.phrases,
+            calls: self.calls + 1,
+            chain,
+        };
+        let mut term = inner.group(None).map_err(|error| {
+            // L'erreur est dans la phrase : ici, on montre l'appel.
+            self.error(
+                span.clone(),
+                format!("phrase « {name} » : {}", error.message),
+            )
+        })?;
+        self.draws = inner.draws;
+        self.calls = inner.calls;
+        if !term.relocate(&span, shift) {
+            let message = format!("« {} » sort des notes MIDI (0 à 127)", &text[span.clone()]);
+            return Err(self.error(span, message));
+        }
+        Ok(term)
     }
 
     fn nested(
@@ -2060,6 +2214,125 @@ mod section_tests {
         let pattern = parse_pattern_in("A: c3*64, e3*64", 0, &form).unwrap();
         assert_eq!(pattern.notes.len(), MAX_SONG_NOTES);
         assert_eq!(pattern.cycles, 1024);
+    }
+}
+
+#[cfg(test)]
+mod phrase_tests {
+    use super::*;
+
+    fn form(phrases: &str) -> Form {
+        Form {
+            phrases: Phrases::from_texts([phrases]),
+            ..Form::default()
+        }
+    }
+
+    /// (début, durée, note) de chaque note de `text`, en temps.
+    fn notes(text: &str, form: &Form) -> Vec<(f64, f64, u8)> {
+        let pattern = parse_pattern_in(text, 0, form).unwrap();
+        let notes = pattern.notes.iter();
+        notes.map(|n| (n.start, n.length, n.note)).collect()
+    }
+
+    #[test]
+    fn a_phrase_plays_as_a_group_written_where_it_is_called() {
+        let form = form("theme: c4 e4\nlong: <c3 d3>\nbasse: c2");
+        // Seule, la phrase se joue telle qu'elle est écrite.
+        assert_eq!(notes("$theme", &form), notes("c4 e4", &Form::default()));
+        // Dans une suite, elle tient dans un pas ; les modificateurs d'un
+        // groupe valent pour elle.
+        assert_eq!(
+            notes("$theme g4", &form),
+            [(0.0, 1.0, 60), (1.0, 1.0, 64), (2.0, 2.0, 67)]
+        );
+        assert_eq!(notes("$theme*2", &form).len(), 4);
+        assert_eq!(notes("[$theme, $basse]", &form).len(), 3);
+        let soft = parse_pattern_in("$theme:v0.5", 0, &form).unwrap();
+        assert!(soft.notes.iter().all(|n| n.velocity == 0.5));
+        // Une phrase de plusieurs mesures garde sa longueur.
+        let long = parse_pattern_in("$long", 0, &form).unwrap();
+        assert_eq!(long.cycles, 2);
+        assert_eq!(long.notes[1].start, 4.0);
+        // Ses notes sont à la place de l'appel dans le texte.
+        let text = "g4 $theme";
+        let pattern = parse_pattern_in(text, 0, &form).unwrap();
+        assert_eq!(&text[pattern.notes[1].span.clone()], "$theme");
+        assert_eq!(pattern.playing(2.5), vec![3..9]);
+    }
+
+    #[test]
+    fn a_phrase_is_transposed_where_it_is_called() {
+        let form = form("theme: c4 e4");
+        let pitches =
+            |text: &str| -> Vec<u8> { notes(text, &form).into_iter().map(|n| n.2).collect() };
+        assert_eq!(pitches("$theme+12"), [72, 76]);
+        assert_eq!(pitches("$theme-5 $theme"), [55, 59, 60, 64]);
+        // Un « - » détaché de l'appel reste un silence.
+        assert_eq!(pitches("$theme - c3"), [60, 64, 48]);
+        let text = "c3 $theme+70";
+        let error = parse_pattern_in(text, 0, &form).unwrap_err();
+        assert_eq!(&text[error.span.clone()], "$theme+70");
+        assert!(error.message.contains("sort des notes MIDI"));
+    }
+
+    #[test]
+    fn phrases_call_each_other_but_not_themselves() {
+        let form = form("a: c4 $b\nb: e4 g4\nc: $d\nd: $c\nseule: $seule");
+        assert_eq!(notes("$a", &form).len(), 3);
+        for text in ["$c", "$seule"] {
+            let error = parse_pattern_in(text, 0, &form).unwrap_err();
+            assert_eq!(error.span, 0..text.len());
+            assert!(
+                error.message.contains("s'appelle elle-même"),
+                "{}",
+                error.message
+            );
+        }
+        // Des appels en cascade ne font pas exploser la lecture.
+        let mut doubling = String::new();
+        for rank in 0..40 {
+            doubling += &format!("p{rank}: $p{} $p{}\n", rank + 1, rank + 1);
+        }
+        doubling += "p40: c4";
+        let error = parse_pattern_in("$p0", 0, &super::phrase_tests::form(&doubling)).unwrap_err();
+        assert!(
+            error.message.contains("trop d'appels de phrases"),
+            "{}",
+            error.message
+        );
+    }
+
+    #[test]
+    fn a_missing_or_broken_phrase_is_pointed_at_where_it_is_called() {
+        let form = form("faux: c4 h4\nrythme: bd sd");
+        let text = "c3 $absente e3";
+        let error = parse_pattern_in(text, 0, &form).unwrap_err();
+        assert_eq!(&text[error.span.clone()], "$absente");
+        assert_eq!(error.message, "phrase « absente » inconnue");
+        let error = parse_pattern_in("$faux", 0, &form).unwrap_err();
+        assert_eq!(error.message, "phrase « faux » : « h4 » : note inconnue");
+        let error = parse_pattern_in("c3 $", 0, &form).unwrap_err();
+        assert_eq!(error.span, 3..4);
+        // Une phrase de percussions se lit dans un rythme, pas dans un motif.
+        assert!(parse_pattern_in("$rythme", 0, &form).is_err());
+        let drums = parse_percussion_in("$rythme hh", 0, &form).unwrap();
+        assert_eq!(drums.notes.len(), 3);
+        let error = parse_percussion_in("$rythme+2", 0, &form).unwrap_err();
+        assert_eq!(error.message, "une percussion ne se transpose pas");
+        // Sans morceau, l'appel se lit et reste muet.
+        assert_eq!(parse_pattern("c3 $absente+3", 0).unwrap().notes.len(), 1);
+        let silent = parse_pattern_without_phrases("c3 $absente", 0, &form).unwrap();
+        assert_eq!(silent.notes.len(), 1);
+    }
+
+    #[test]
+    fn a_phrase_plays_in_the_sections_of_a_song() {
+        let mut form = crate::parse_form("A@1 B@2").unwrap();
+        form.phrases = Phrases::from_texts(["theme: c4 e4"]);
+        let pattern = parse_pattern_in("A: $theme\nB: $theme+12", 0, &form).unwrap();
+        let pitches: Vec<u8> = pattern.notes.iter().map(|n| n.note).collect();
+        assert_eq!(pitches, [60, 64, 72, 76, 72, 76]);
     }
 }
 

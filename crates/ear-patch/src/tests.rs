@@ -1227,3 +1227,60 @@ fn the_time_signature_sets_the_length_of_bars_everywhere() {
     let played = patch.node(pattern).unwrap().pattern_in(&patch.form());
     assert_eq!(played.bar, 3.5);
 }
+
+#[test]
+fn the_phrases_of_a_module_are_played_by_the_patterns_that_call_them() {
+    let mut patch = Patch::new();
+    let phrases = patch.add_node(ModuleKind::Phrases, [0.0, 0.0]);
+    let pattern = patch.add_node(ModuleKind::Pattern, [0.0, 200.0]);
+    // Un module sans prise ni réglage, qui garde un texte.
+    assert!(ModuleKind::Phrases.has_program() && !ModuleKind::Phrases.plays_pattern());
+    assert!(ModuleKind::Phrases.inputs().is_empty() && ModuleKind::Phrases.outputs().is_empty());
+    assert_eq!(patch.node(phrases).unwrap().program(), "");
+    // L'appel se lit avant que la phrase existe : il reste muet.
+    patch
+        .set_program(pattern, "c3 $theme+12".to_owned())
+        .unwrap();
+    let played = |patch: &Patch| -> Vec<u8> {
+        let pattern = patch.node(pattern).unwrap().pattern_in(&patch.form());
+        pattern.notes.iter().map(|n| n.note).collect()
+    };
+    assert_eq!(played(&patch), [48]);
+    patch
+        .set_program(phrases, "theme: c4 e4".to_owned())
+        .unwrap();
+    assert_eq!(played(&patch), [48, 72, 76]);
+    assert_eq!(patch.phrases().names().collect::<Vec<_>>(), ["theme"]);
+    // Un texte illisible est refusé.
+    assert!(patch.set_program(phrases, "c4 e4".to_owned()).is_err());
+    assert!(
+        patch
+            .set_program(phrases, "theme: c4 [e4".to_owned())
+            .is_err()
+    );
+    assert_eq!(played(&patch), [48, 72, 76]);
+    // Les phrases d'un groupe valent pour tout le morceau, après celles du
+    // patch principal.
+    let group = patch.add_node(ModuleKind::SubPatch, [0.0, 400.0]);
+    let inner = patch.subpatch_mut(&[group]).unwrap();
+    let nested = inner.add_node(ModuleKind::Phrases, [0.0, 0.0]);
+    inner
+        .set_program(nested, "theme: a4\nbasse: c2".to_owned())
+        .unwrap();
+    let names: Vec<String> = patch.phrases().names().map(str::to_owned).collect();
+    assert_eq!(names, ["basse", "theme"]);
+    assert_eq!(patch.phrases().get("theme"), Some("c4 e4"));
+    // Un module coupé ne donne plus ses phrases : celles du groupe restent.
+    patch.set_muted(phrases, true).unwrap();
+    assert_eq!(patch.phrases().get("theme"), Some("a4"));
+    assert_eq!(played(&patch), [48, 81]);
+    patch.set_muted(phrases, false).unwrap();
+    // Le projet s'écrit et se relit, phrases comprises.
+    let read = Patch::from_json(&patch.to_json()).unwrap();
+    assert_eq!(read, patch);
+    assert_eq!(played(&read), [48, 72, 76]);
+    assert_eq!(
+        &from_script(&to_script(&patch)).unwrap().phrases(),
+        &patch.phrases()
+    );
+}
