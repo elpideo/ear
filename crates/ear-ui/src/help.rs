@@ -133,7 +133,9 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
              ce qui vaut pour un groupe vaut pour elle (« $nom*2 », « $nom:v0.5 »). Une \
              phrase peut en appeler une autre. Corriger une phrase la corrige partout où \
              elle est appelée. Le texte s'applique par Ctrl+Entrée (⌘+Entrée) ou en \
-             quittant le champ.",
+             quittant le champ. Sous le texte, un aperçu dessine la phrase où se trouve \
+             le curseur, ou celle dont on clique le nom : ses notes sur une grille, sa \
+             longueur et l'étendue de ses notes ; il ne se modifie pas.",
             "Aucun câble : le module ne joue rien lui-même. Posez-le près des motifs qui \
              s'en servent. Ses phrases valent pour tout le morceau, groupes compris ; un \
              nom écrit dans deux modules désigne la première phrase. Coupé, le module \

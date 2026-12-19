@@ -2642,3 +2642,55 @@ fn a_phrases_module_is_written_once_and_called_by_patterns() {
     let warning = "« theme » est déjà dans un autre module Phrases";
     assert_eq!(seen.iter().filter(|t| *t == warning).count(), 2, "{seen:?}");
 }
+
+#[test]
+fn a_phrases_module_shows_the_notes_of_a_phrase() {
+    let mut patch = Patch::new();
+    let phrases = patch.add_node(ModuleKind::Phrases, [0.0, 0.0]);
+    let text = "theme: <[c4 e4] [g4 c5]>\nhaut: $theme+12 $absente";
+    patch.set_program(phrases, text.to_owned()).unwrap();
+    let mut editor = editor(&patch);
+    let ctx = egui::Context::default();
+    let none = Modifiers::NONE;
+    frame_seen(&ctx, &mut editor, &mut patch, none, Vec::new());
+    let seen = frame_seen(&ctx, &mut editor, &mut patch, none, Vec::new());
+    let texts = |seen: &Seen| -> Vec<String> { seen.texts.iter().map(|t| t.0.clone()).collect() };
+    // Les notes dessinées dans le module, à pleine vélocité.
+    let notes = |seen: &Seen| {
+        let frame = seen.frames[&phrases];
+        let drawn = seen.rects.iter();
+        drawn
+            .filter(|(rect, fill)| *fill == crate::theme::ACCENT && frame.contains_rect(*rect))
+            .count()
+    };
+    // La première phrase : sa longueur, ses notes, leur étendue.
+    let summary = "theme · 2 mesures · 4 notes · c4–c5";
+    assert!(
+        texts(&seen).iter().any(|t| t == summary),
+        "{:?}",
+        texts(&seen)
+    );
+    assert_eq!(notes(&seen), 4);
+    // Un clic sur le nom d'une autre phrase la montre : ici, ce qui lui
+    // manque.
+    let (_, at, _) = seen.texts.iter().find(|t| t.0 == "haut").unwrap();
+    let at = *at + egui::vec2(2.0, 2.0);
+    let click = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: none,
+    };
+    let moved = vec![egui::Event::PointerMoved(at)];
+    frame_seen(&ctx, &mut editor, &mut patch, none, moved);
+    frame_seen(&ctx, &mut editor, &mut patch, none, vec![click(true)]);
+    frame_seen(&ctx, &mut editor, &mut patch, none, vec![click(false)]);
+    let seen = frame_seen(&ctx, &mut editor, &mut patch, none, Vec::new());
+    let missing = "haut : phrase « absente » inconnue";
+    assert!(
+        texts(&seen).iter().any(|t| t == missing),
+        "{:?}",
+        texts(&seen)
+    );
+    assert_eq!(notes(&seen), 0);
+}

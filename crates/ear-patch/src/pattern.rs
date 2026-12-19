@@ -438,6 +438,17 @@ pub(crate) fn check_phrase(text: &str, drums: bool) -> Result<(), ProgramError> 
     parse(text, 0, drums, f64::from(BEATS_PER_BAR), None).map(|_| ())
 }
 
+/// Déroule le texte d'une phrase jouée seule, les phrases qu'elle appelle
+/// étant suivies : ce qu'en montre l'aperçu de son module.
+pub(crate) fn unfold_phrase(
+    text: &str,
+    drums: bool,
+    bar: f64,
+    phrases: &Phrases,
+) -> Result<Pattern, ProgramError> {
+    parse(text, 0, drums, bar, Some(phrases))
+}
+
 /// Lit et déroule un motif. Avec `phrases`, les appels `$nom` jouent leur
 /// phrase, et un nom inconnu est une erreur ; sans, ils restent muets.
 fn parse(

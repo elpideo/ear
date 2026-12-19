@@ -318,7 +318,11 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   appeler une autre. Corriger une phrase la corrige partout où elle est
   appelée. Le module n'a pas de câble ; ses phrases valent pour tout le
   morceau, groupes compris, et l'on peut en poser plusieurs. Un motif qui
-  appelle une phrase absente le signale et la joue muette.
+  appelle une phrase absente le signale et la joue muette. Sous le texte,
+  le module dessine la phrase où se trouve le curseur, ou celle dont on
+  clique le nom : ses notes sur une grille, sa longueur en mesures et
+  l'étendue de ses notes, les phrases qu'elle appelle comprises. Cet aperçu
+  ne se modifie pas.
 - La **frise** montre le morceau dans le temps : en haut ses sections, puis
   une ligne par « Motif », « Percussions » ou « Piano roll » (ceux des
   groupes compris), avec ses notes là où elles jouent. Un clic dans la

@@ -18,7 +18,7 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use crate::pattern::{check_phrase, pattern_sections};
+use crate::pattern::{Pattern, check_phrase, pattern_sections, unfold_phrase};
 use crate::program::ProgramError;
 
 /// Phrases d'un morceau, par leur nom.
@@ -55,6 +55,23 @@ impl Phrases {
 
     pub fn is_empty(&self) -> bool {
         self.texts.is_empty()
+    }
+
+    /// Déroule `text`, le texte d'une phrase, comme si elle jouait seule :
+    /// ses notes sur sa longueur, les mesures faisant `bar` temps, et si ce
+    /// sont des percussions. Les phrases qu'elle appelle sont celles du
+    /// morceau ; une phrase absente ou illisible est une erreur.
+    pub fn unfold(&self, text: &str, bar: f64) -> Result<(Pattern, bool), ProgramError> {
+        let notes = match unfold_phrase(text, false, bar, self) {
+            Ok(pattern) => return Ok((pattern, false)),
+            Err(error) => error,
+        };
+        match unfold_phrase(text, true, bar, self) {
+            Ok(pattern) => Ok((pattern, true)),
+            // L'erreur de la lecture qui est allée le plus loin.
+            Err(drums) if drums.span.start > notes.span.start => Err(drums),
+            Err(_) => Err(notes),
+        }
     }
 }
 
@@ -151,6 +168,33 @@ mod tests {
         assert_eq!(phrases.get("absente"), None);
         assert_eq!(phrase_names(first), ["theme", "basse", "grave"]);
         assert!(Phrases::from_texts([""]).is_empty());
+    }
+
+    #[test]
+    fn a_phrase_is_unfolded_alone_with_the_phrases_it_calls() {
+        let phrases =
+            Phrases::from_texts(["theme: <[c4 e4] [g4 c5]>\nrythme: bd sd\nboucle: $boucle"]);
+        // Deux mesures de notes, la phrase appelée une octave plus haut.
+        let (pattern, drums) = phrases.unfold("$theme+12", 4.0).unwrap();
+        assert!(!drums);
+        assert_eq!(pattern.cycles, 2);
+        let notes: Vec<(f64, u8)> = pattern.notes.iter().map(|n| (n.start, n.note)).collect();
+        assert_eq!(notes, [(0.0, 72), (2.0, 76), (4.0, 79), (6.0, 84)]);
+        // Des percussions, écrites ou appelées, en mesures de trois temps.
+        let (pattern, drums) = phrases.unfold("$rythme hh", 3.0).unwrap();
+        assert!(drums);
+        assert_eq!(pattern.length(), 3.0);
+        assert_eq!(pattern.notes.len(), 3);
+        // Ce qui manque ou tourne en rond est dit.
+        let error = phrases.unfold("c4 $absente", 4.0).unwrap_err();
+        assert_eq!(error.message, "phrase « absente » inconnue");
+        assert_eq!(error.span, 3..11);
+        let error = phrases.unfold("$boucle", 4.0).unwrap_err();
+        assert!(
+            error.message.contains("s'appelle elle-même"),
+            "{}",
+            error.message
+        );
     }
 
     #[test]

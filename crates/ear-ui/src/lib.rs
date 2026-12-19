@@ -10,6 +10,7 @@ mod history;
 mod keys;
 mod knob;
 mod meter;
+mod phrase;
 mod presets;
 mod roll;
 mod scope;

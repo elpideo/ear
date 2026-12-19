@@ -1625,11 +1625,20 @@ impl Viewer<'_> {
                 let top = edit.galley_pos.y - ui.min_rect().top();
                 (top + row.top(), top + row.bottom())
             });
-            (edit.response, playing)
+            // Place du curseur dans le texte, en octets, pendant la saisie.
+            let cursor = edit.cursor_range.filter(|_| edit.response.has_focus());
+            let cursor = cursor.map(|range| {
+                let chars = draft.char_indices();
+                let mut starts = chars.map(|(at, _)| at).chain([draft.len()]);
+                starts
+                    .nth(range.primary.ccursor.index)
+                    .unwrap_or(draft.len())
+            });
+            (edit.response, playing, cursor)
         });
         ui.spacing_mut().scroll = style;
         ui.visuals_mut().clip_rect_margin = margin;
-        let (response, playing) = shown.inner;
+        let (response, playing, cursor) = shown.inner;
         // Le texte suit la lecture : quand la note jouée change de ligne, le
         // champ défile jusqu'à elle. Entre-temps, la molette reste libre ; et
         // pendant la saisie, rien ne bouge.
@@ -1694,6 +1703,13 @@ impl Viewer<'_> {
                 (false, _) => format!("Hors de la forme : {}", unknown.join(", ")),
             };
             ui.label(small(&text).color(ui.visuals().warn_fg_color));
+        }
+        if phrases {
+            let form = self.form.1;
+            let quiet = error.is_some();
+            crate::phrase::phrase_preview(
+                ui, memory, &draft, &sections, cursor, form, width, scale, quiet,
+            );
         }
         if (commit_key || response.lost_focus())
             && draft != applied
