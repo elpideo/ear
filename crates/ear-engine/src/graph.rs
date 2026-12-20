@@ -396,6 +396,7 @@ fn per_voice(kind: ModuleKind) -> bool {
         kind,
         ModuleKind::Output
             | ModuleKind::SurroundOutput
+            | ModuleKind::Soundtrack
             | ModuleKind::Tempo
             | ModuleKind::Delay
             | ModuleKind::Reverb
@@ -603,7 +604,14 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
             outputs.push((buffer_total, buffer_count));
         }
         // Un fichier illisible donne un échantillonneur muet, pas une erreur.
-        let sample = node.sample.as_deref().and_then(|path| samples.get(path));
+        let soundtrack = node.kind == ModuleKind::Soundtrack;
+        let file = node.sample.as_deref();
+        let sample = file
+            .filter(|_| !soundtrack)
+            .and_then(|path| samples.get(path));
+        let sound = file
+            .filter(|_| soundtrack)
+            .and_then(|path| samples.sound(path));
         let instrument = samples.instrument(node);
         let scope =
             (node.kind == ModuleKind::Scope && scope_total < SCOPE_SLOTS).then_some(scope_total);
@@ -652,6 +660,7 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
                     if let Some(instrument) = &instrument {
                         processor.set_instrument(instrument.clone());
                     }
+                    processor.set_sound(sound.clone());
                     processor.set_identity(flat_node.id);
                     processor.set_bar(form.bar());
                     processor.set_program(&segments);

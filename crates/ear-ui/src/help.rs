@@ -286,6 +286,26 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
              source. Choisissez le fichier avec « Parcourir… ». La note de référence est \
              le do central : le fichier y est lu à sa hauteur d'origine.",
         ),
+        ModuleKind::Soundtrack => (
+            "Joue un fichier son (WAV, MP3, Ogg Vorbis, FLAC) calé sur le morceau : une \
+             ambiance, une voix, une prise, un bruitage. Le son commence avec le morceau et \
+             suit la lecture quand on la déplace. « Début » dit où il commence dans le \
+             fichier ; négatif, c'est un silence laissé avant lui, d'une mesure au plus. \
+             « Durée » dit ce qui en est joué : d'office, jusqu'à la fin du fichier. Les \
+             deux fondus adoucissent son entrée et sa sortie. « ▶ » l'écoute seul, sans le \
+             reste du patch. « ✏ Éditer… » ouvre la bande : elle défile sous une tête de \
+             lecture fixe, on la glisse en l'écoutant, on la grossit à la molette, et \
+             « Placer le début » et « Placer la fin » retiennent l'endroit ; « Écouter le \
+             résultat » y joue ce que le morceau jouera. Avec « Attend », la bande ne joue \
+             plus d'elle-même : un départ la lance au début de la mesure suivante, elle \
+             joue une fois, et un départ encore donné après elle la relance au début d'une \
+             mesure. Le bouton ▶ / ⏸ donne le départ, comme sa prise, le champ « Départs » \
+             et la frise, où la bande a sa piste : on y voit son volume. « Boucle » la \
+             fait reprendre à sa fin. Le son ne change pas de vitesse avec le tempo.",
+            "« Gauche » et « Droite » vers un mixeur ou la sortie ; un fichier mono sort des \
+             deux côtés. « Horloge », facultative, reçoit la « Position » d'un module \
+             « Tempo » : sans câble, la bande suit la lecture du morceau.",
+        ),
         ModuleKind::Filter => (
             "Filtre passe-bas résonant : retire les aigus au-dessus de la fréquence de \
              coupure. C'est lui qui rend un son plus sombre ou plus brillant.",
@@ -942,6 +962,13 @@ pub(crate) fn port_help(kind: ModuleKind, port: &str, input: bool) -> Option<&'s
             "Sortie « Position » d'un module « Tempo » : il joue à ce tempo. Sans câble, \
              au tempo du patch."
         }
+        (ModuleKind::Soundtrack, "clock", true) => {
+            "Sortie « Position » d'un module « Tempo » : la bande se cale sur cette \
+             horloge, ses mesures et ses départs. Sans câble, sur la lecture du morceau. \
+             Le son, lui, garde sa vitesse."
+        }
+        (ModuleKind::Soundtrack, "out", false) => "Le son, côté gauche.",
+        (ModuleKind::Soundtrack, "right", false) => "Le son, côté droit.",
         (ModuleKind::Oscillator, "fm", true) => {
             "Modulation de phase : un second oscillateur, dosé par l'indice FM."
         }
@@ -1243,9 +1270,28 @@ pub(crate) fn param_help(kind: ModuleKind, param: &str) -> Option<&'static str> 
             | ModuleKind::DrumKit
             | ModuleKind::Instrument
             | ModuleKind::Sampler
+            | ModuleKind::Soundtrack
             | ModuleKind::Distortion,
             "level",
         ) => "Volume en sortie.",
+        (ModuleKind::Soundtrack, "offset") => {
+            "Où le son commence dans le fichier, en secondes. Négatif : le silence laissé \
+             avant le son, d'une mesure au plus."
+        }
+        (ModuleKind::Soundtrack, "length") => {
+            "Durée jouée du fichier, en secondes, à partir du début choisi. D'office, \
+             jusqu'à la fin du fichier."
+        }
+        (ModuleKind::Soundtrack, "fade_in") => {
+            "Temps que met le son à monter du silence à son niveau, en secondes."
+        }
+        (ModuleKind::Soundtrack, "fade_out") => {
+            "Temps que met le son à retomber au silence, à la fin, en secondes."
+        }
+        (ModuleKind::Soundtrack, "loop") => {
+            "Arrivé à la fin, le son reprend. Sans effet sur une bande qui attend son \
+             départ : c'est le départ, tenu, qui la relance."
+        }
         (ModuleKind::Sampler, "loop") => "Relit le fichier en boucle tant que la note est tenue.",
         (ModuleKind::Mixer, "master") => {
             "Niveau général : multiplie la somme des entrées. À 1, elle sort telle quelle ; \

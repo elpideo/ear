@@ -97,6 +97,11 @@ impl Cue {
         }
     }
 
+    /// Longueur d'une mesure, en temps.
+    pub fn bar(&self) -> f64 {
+        self.bar
+    }
+
     /// Le réglage « Départ ».
     pub fn set_live(&mut self, live: bool) {
         self.live = live;

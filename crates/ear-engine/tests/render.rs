@@ -1385,3 +1385,89 @@ fn percussions_that_wait_strike_only_on_their_cues() {
     // La mesure d'après, plus de coup : seulement la fin du dernier.
     assert!(peak(seconds(&sound, 7.0, 8.0)) < 1e-2);
 }
+
+#[test]
+fn a_soundtrack_plays_its_file_in_time_with_the_song() {
+    // Deux secondes : une rampe à gauche, du silence à droite.
+    let path = std::env::temp_dir().join(format!("ear-track-{}.wav", std::process::id()));
+    let spec = hound::WavSpec {
+        channels: 2,
+        sample_rate: 48_000,
+        bits_per_sample: 32,
+        sample_format: hound::SampleFormat::Float,
+    };
+    let mut writer = hound::WavWriter::create(&path, spec).unwrap();
+    for frame in 0..96_000 {
+        writer.write_sample(frame as f32 / 96_000.0).unwrap();
+        writer.write_sample(0.0f32).unwrap();
+    }
+    writer.finalize().unwrap();
+
+    let mut patch = Patch::new();
+    let track = patch.add_node(ModuleKind::Soundtrack, [0.0, 0.0]);
+    let out = patch.add_node(ModuleKind::Output, [300.0, 0.0]);
+    patch.set_param(out, "volume", 1.0).unwrap();
+    patch
+        .set_sample(track, Some(path.display().to_string()))
+        .unwrap();
+    for port in ["out", "right"] {
+        let to = if port == "out" { "in" } else { "right" };
+        patch
+            .connect(PortRef::new(track, port), PortRef::new(out, to))
+            .unwrap();
+    }
+    let playing = |beats: f64| Transport {
+        playing: true,
+        tempo: 120.0,
+        beats,
+    };
+    let stereo = |patch: &Patch, seconds: f64, transport: Transport| {
+        ear_engine::render_stereo(patch, 48_000, seconds, &[], transport).unwrap()
+    };
+    // À l'arrêt, rien ; en lecture, le fichier depuis son début, sur ses
+    // deux canaux.
+    let [left, _] = stereo(&patch, 0.5, Transport::default());
+    assert_eq!(peak(&left), 0.0);
+    let [left, right] = stereo(&patch, 3.0, playing(0.0));
+    assert!((left[48_000] - 0.5).abs() < 1e-3, "{}", left[48_000]);
+    assert_eq!(peak(&right), 0.0);
+    assert_eq!(peak(&left[97_000..]), 0.0, "le son est fini");
+    // La lecture placée au deuxième temps, à 120 : une demi-seconde plus loin.
+    let [left, _] = stereo(&patch, 0.5, playing(1.0));
+    assert!((left[4_800] - 0.3).abs() < 1e-3, "{}", left[4_800]);
+
+    // Une demi-seconde de silence, puis une seconde prise à 0,5 s du début,
+    // avec un fondu de sortie d'une demi-seconde, à mi-niveau.
+    for (param, value) in [
+        ("offset", 0.5),
+        ("length", 1.0),
+        ("fade_out", 0.5),
+        ("level", 0.5),
+    ] {
+        patch.set_param(track, param, value).unwrap();
+    }
+    let [left, _] = stereo(&patch, 2.0, playing(0.0));
+    assert!((left[24_000] - 0.25).abs() < 1e-3, "{}", left[24_000]);
+    assert!(
+        (left[36_000] - 0.3125 * 0.5).abs() < 1e-3,
+        "{}",
+        left[36_000]
+    );
+    assert_eq!(peak(&left[48_100..]), 0.0);
+    patch.set_param(track, "offset", -0.5).unwrap();
+    let [left, _] = stereo(&patch, 2.0, playing(0.0));
+    assert_eq!(peak(&left[..23_900]), 0.0, "le silence d'avant");
+    assert!((left[48_000] - 0.125).abs() < 1e-3, "{}", left[48_000]);
+
+    // En attente de son départ : il commence au début de la mesure où il
+    // est donné, la deuxième (deux secondes à 120).
+    patch.set_param(track, "offset", 0.0).unwrap();
+    patch.set_param(track, "fade_out", 0.0).unwrap();
+    patch.set_param(track, "cued", 1.0).unwrap();
+    patch.set_cues(track, "2").unwrap();
+    let [left, _] = stereo(&patch, 4.0, playing(0.0));
+    assert_eq!(peak(&left[..95_900]), 0.0, "rien avant le départ");
+    assert!((left[96_000 + 24_000] - 0.125).abs() < 1e-3);
+    assert_eq!(peak(&left[96_000 + 48_500..]), 0.0, "joué une fois");
+    std::fs::remove_file(&path).unwrap();
+}

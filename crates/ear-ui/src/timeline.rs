@@ -9,10 +9,11 @@ use std::sync::Arc;
 
 use ear_patch::{
     CueRun, CueText, Cues, Form, MAX_SONG_BARS, ModuleKind, Node, NodeId, PIANO_ROLL_BARS, Patch,
-    Pattern, PatternNote, PlaybackLoop, SEQUENCER_RATES, SEQUENCER_STEPS, parse_form,
+    Pattern, PatternNote, PlaybackLoop, SEQUENCER_RATES, SEQUENCER_STEPS, SoundRegion, parse_form,
 };
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
 
+use crate::sound::Sounds;
 use crate::viewer::default_title;
 use crate::{ACCENT, Change, PatchEditor};
 
@@ -124,6 +125,36 @@ struct Track {
     /// ceux que lancent les départs posés d'avance.
     texts: Vec<CueText>,
     runs: Vec<CueRun>,
+    /// Bande son : la piste montre son volume plutôt que des notes.
+    sound: Option<SoundCurve>,
+}
+
+/// Volume d'une bande son au fil de ce qu'elle joue.
+struct SoundCurve {
+    region: SoundRegion,
+    level: f32,
+    /// Le fichier, s'il est lu : la piste suit alors le son lui-même.
+    loaded: Option<Arc<ear_sound::Loaded>>,
+    /// Secondes par temps, au tempo du morceau.
+    beat: f64,
+}
+
+impl SoundCurve {
+    /// Volume entre deux instants comptés en temps depuis le départ de la
+    /// bande : ce que le fondu et le niveau laissent passer, et ce que le
+    /// fichier y fait entendre.
+    fn at(&self, from: f64, to: f64) -> (f32, f32) {
+        let (from, to) = (from * self.beat, to * self.beat);
+        let gain = self.region.gain((from + to) / 2.0) * self.level;
+        let heard = match &self.loaded {
+            Some(loaded) => {
+                let (a, b) = (self.region.file_time(from), self.region.file_time(to));
+                loaded.peaks.level(a, b)
+            }
+            None => 1.0,
+        };
+        (gain, gain * heard)
+    }
 }
 
 impl Track {
@@ -199,7 +230,7 @@ fn tracks(
     path: &[NodeId],
     prefix: &str,
     form: (&str, &Form),
-    cache: &mut PatternCache,
+    (cache, sounds, tempo): (&mut PatternCache, &Sounds, f32),
     out: &mut Vec<Track>,
 ) {
     let mut nodes: Vec<&Node> = patch.nodes().iter().collect();
@@ -213,18 +244,31 @@ fn tracks(
         if let Some(inner) = node.inner() {
             let mut path = path.to_vec();
             path.push(node.id);
-            tracks(inner, &path, &format!("{title} › "), form, cache, out);
+            let seen = (&mut *cache, sounds, tempo);
+            tracks(inner, &path, &format!("{title} › "), form, seen, out);
             continue;
         }
         let notes = match node.kind {
             kind if kind.plays_pattern() => cache.get(node, form.0, form.1),
             ModuleKind::PianoRoll => Arc::new(Unfolded::new(roll_pattern(node, form.1.bar()))),
             ModuleKind::Sequencer => Arc::new(Unfolded::new(sequencer_pattern(node, form.1.bar()))),
+            ModuleKind::Soundtrack => Arc::new(Unfolded::new(Pattern {
+                notes: Vec::new(),
+                cycles: 1,
+                bar: form.1.bar(),
+            })),
             _ => continue,
         };
-        let length = match node.kind.plays_pattern() {
-            true => notes.pattern.length(),
-            false => node.cue_length(form.1),
+        let sound = node.sound_region(None).map(|region| SoundCurve {
+            region,
+            level: node.param("level").unwrap_or(1.0),
+            loaded: sounds.of(node).cloned(),
+            beat: 60.0 / f64::from(tempo.max(1.0)),
+        });
+        let length = match (node.kind.plays_pattern(), &sound) {
+            (true, _) => notes.pattern.length(),
+            (false, Some(_)) => node.played_beats(form.1, tempo),
+            (false, None) => node.cue_length(form.1),
         };
         let cues = node.is_cued().then(|| node.cues());
         let texts = node.cue_texts(form.1);
@@ -242,6 +286,7 @@ fn tracks(
             cues,
             texts,
             runs,
+            sound,
         });
     }
 }
@@ -400,13 +445,13 @@ impl PatchEditor {
             &[],
             "",
             (&form_text, &form),
-            &mut self.patterns,
+            (&mut self.patterns, &self.sounds, patch.tempo()),
             &mut shown,
         );
         if shown.is_empty() {
             ui.weak(
-                "Aucune source de notes : ajoutez un module « Motif », « Percussions », \
-                 « Piano roll » ou « Séquenceur ».",
+                "Aucune piste : ajoutez un module « Motif », « Percussions », « Piano roll », \
+                 « Séquenceur » ou « Bande son ».",
             );
         }
         // L'ordre choisi d'abord ; les autres pistes suivent, de haut en bas.
@@ -564,10 +609,16 @@ impl PatchEditor {
                             .to_owned()
                     }
                     Spot::Name(row) => format!(
-                        "{} : {} notes. Double-clic : montrer le module sur le plan de \
+                        "{} : {}. Double-clic : montrer le module sur le plan de \
                          travail. Glisser : déplacer la piste parmi les autres.",
                         shown[*row].title,
-                        shown[*row].notes.pattern.notes.len()
+                        match &shown[*row].sound {
+                            Some(sound) => format!(
+                                "{} de son, dont on voit le volume",
+                                crate::sound::clock(sound.region.length)
+                            ),
+                            None => format!("{} notes", shown[*row].notes.pattern.notes.len()),
+                        }
                     ),
                 };
                 response.clone().on_hover_text_at_pointer(help);
@@ -805,7 +856,8 @@ impl PatchEditor {
             let pattern = &track.notes.pattern;
             let length = track.length.max(1e-3);
             let top = layout.row_top(row);
-            if pattern.notes.is_empty() || top > clip.bottom() || top + ROW < clip.top() {
+            let empty = pattern.notes.is_empty() && track.sound.is_none();
+            if empty || top > clip.bottom() || top + ROW < clip.top() {
                 continue;
             }
             let (low, high) = track.notes.range;
@@ -819,7 +871,14 @@ impl PatchEditor {
             // attend son départ ne joue que là où il est donné, et là où un
             // départ donné à la main la fait jouer en ce moment.
             let mut turns = Vec::new();
+            // Une bande son sans boucle ne joue qu'une fois.
+            let once = track.sound.as_ref().filter(|sound| !sound.region.looped);
             match &track.cues {
+                None if once.is_some() => turns.push(CueRun {
+                    start: 0.0,
+                    offset: 0.0,
+                    length,
+                }),
                 None => {
                     let mut turn = (first_beat.max(0.0) / length).floor() * length;
                     while turn < song.min(last_beat) {
@@ -868,6 +927,38 @@ impl PatchEditor {
                     color
                 };
                 let end = (turn.start + turn.length).min(song);
+                if let Some(sound) = &track.sound {
+                    // Le volume, colonne par colonne : le son en plein, et
+                    // au-dessus la courbe que dessinent le niveau et les
+                    // fondus.
+                    let middle = top + ROW / 2.0;
+                    let half = ROW / 2.0 - 3.0;
+                    let per_point = beats_per_bar / f64::from(layout.bar_width);
+                    let from = layout.x_of(turn.start.max(first_beat)).floor();
+                    let to = layout.x_of(end.min(last_beat)).ceil();
+                    let mut x = from;
+                    let mut curve = Vec::new();
+                    while x < to {
+                        let at = f64::from(x - layout.x_of(turn.start)) * per_point;
+                        let (gain, heard) = sound.at(at, at + per_point);
+                        let reach = (heard.min(1.0) * half).max(0.5);
+                        painter.rect_filled(
+                            Rect::from_min_max(
+                                pos2(x, middle - reach),
+                                pos2(x + 1.0, middle + reach),
+                            ),
+                            0.0,
+                            color.gamma_multiply(0.75),
+                        );
+                        curve.push(pos2(x + 0.5, middle - gain.min(1.0) * half));
+                        x += 1.0;
+                    }
+                    if sound.loaded.is_some() {
+                        let stroke = Stroke::new(1.0, color.gamma_multiply(0.9));
+                        painter.add(egui::Shape::line(curve, stroke));
+                    }
+                    continue;
+                }
                 // Les notes sont triées par début : on saute celles qui
                 // finissent avant le bord gauche, même la plus longue, et
                 // celles des textes rangés avant celui-ci.
@@ -1232,6 +1323,53 @@ mod tests {
         let rows = ["Basse", "Chant", "Percussions"].map(|title| drawn.find(title).y);
         assert!(rows[0] < rows[1] && rows[1] < rows[2], "{rows:?}");
         assert!((rows[1] - rows[0] - ROW).abs() < 0.5);
+    }
+
+    #[test]
+    fn a_soundtrack_has_a_track_that_shows_its_volume() {
+        let mut patch = Patch::new();
+        patch.set_tempo(120.0);
+        let track = patch.add_node(ModuleKind::Soundtrack, [0.0, 0.0]);
+        patch.set_label(track, Some("Ambiance".to_owned())).unwrap();
+        patch
+            .set_sample(track, Some("/sons/ambiance.ogg".to_owned()))
+            .unwrap();
+        // Six secondes après deux secondes de silence : seize temps.
+        patch.set_param(track, "offset", -2.0).unwrap();
+        patch.set_param(track, "length", 6.0).unwrap();
+        patch.set_param(track, "fade_in", 2.0).unwrap();
+        let mut editor = editor(&patch);
+        let mut shown = Vec::new();
+        let form = patch.form();
+        let seen = (&mut editor.patterns, &editor.sounds, patch.tempo());
+        tracks(&patch, &[], "", ("", &form), seen, &mut shown);
+        assert_eq!(shown.len(), 1);
+        assert_eq!(
+            (shown[0].title.as_str(), shown[0].length),
+            ("Ambiance", 16.0)
+        );
+        assert_eq!(shown[0].bars(form.bar()), 4);
+        // Le silence, la montée du fondu, puis le plein niveau.
+        let curve = shown[0].sound.as_ref().unwrap();
+        let gains = [1.0, 6.0, 12.0, 17.0].map(|beat| curve.at(beat, beat + 0.01).0);
+        assert_eq!(gains[0], 0.0);
+        assert!((gains[1] - 0.5).abs() < 0.01, "{gains:?}");
+        assert_eq!((gains[2], gains[3]), (1.0, 0.0));
+        // Elle attend son départ : il la lance pour des mesures entières.
+        patch.set_param(track, "length", 5.0).unwrap();
+        patch.set_param(track, "cued", 1.0).unwrap();
+        patch.set_cues(track, "3-4").unwrap();
+        let mut shown = Vec::new();
+        let seen = (&mut editor.patterns, &editor.sounds, patch.tempo());
+        tracks(&patch, &[], "", ("", &form), seen, &mut shown);
+        assert_eq!(shown[0].length, 16.0);
+        assert_eq!(shown[0].runs.len(), 1);
+        assert_eq!(shown[0].runs[0].start, 8.0);
+        // Et la frise la dessine.
+        let ctx = egui::Context::default();
+        draw(&ctx, &mut editor, &mut patch, Vec::new());
+        let drawn = draw(&ctx, &mut editor, &mut patch, Vec::new());
+        assert!(drawn.has("Ambiance"), "{:?}", drawn.texts);
     }
 
     #[test]

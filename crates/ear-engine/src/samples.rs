@@ -39,6 +39,8 @@ pub fn load_wav(path: &Path) -> Result<SampleData, hound::Error> {
 #[derive(Default)]
 pub struct SampleCache {
     loaded: HashMap<String, Arc<SampleData>>,
+    /// Fichiers des « Bandes son », par chemin.
+    sounds: HashMap<String, Arc<ear_sound::Loaded>>,
     /// Instruments et batteries du patch.
     instruments: HashMap<Sound, Arc<Instrument>>,
     /// Attendre que les instruments soient entièrement décompressés.
@@ -100,6 +102,17 @@ impl SampleCache {
         Some(data)
     }
 
+    /// Renvoie le son du fichier `path` d'une « Bande son », ou `None` s'il
+    /// est illisible. La première lecture d'un long fichier prend du temps.
+    pub fn sound(&mut self, path: &str) -> Option<Arc<ear_sound::Loaded>> {
+        if let Some(sound) = self.sounds.get(path) {
+            return Some(sound.clone());
+        }
+        let sound = ear_sound::load(Path::new(path)).ok()?;
+        self.sounds.insert(path.to_owned(), sound.clone());
+        Some(sound)
+    }
+
     /// Oublie les fichiers que le patch n'utilise plus.
     pub fn retain_used_by(&mut self, patch: &Patch) {
         self.loaded.retain(|path, _| {
@@ -108,6 +121,10 @@ impl SampleCache {
                 .iter()
                 .any(|n| n.kind == ModuleKind::Sampler && n.sample.as_deref() == Some(path))
         });
+        // Comme les instruments, une bande son peut être au fond d'un groupe :
+        // elle sert tant qu'un graphe la tient, en plus de ce cache et de
+        // celui des fichiers lus.
+        self.sounds.retain(|_, sound| Arc::strong_count(sound) > 2);
         // Un instrument sert tant qu'un graphe le tient, même au fond d'un
         // groupe.
         self.instruments

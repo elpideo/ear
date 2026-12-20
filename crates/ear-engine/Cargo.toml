@@ -13,6 +13,7 @@ hound = "3.5"
 rtrb = "0.3"
 ear-bank.workspace = true
 ear-patch.workspace = true
+ear-sound.workspace = true
 
 [lints]
 workspace = true

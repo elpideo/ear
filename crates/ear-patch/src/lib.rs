@@ -20,6 +20,7 @@ mod phrases;
 mod program;
 mod repeats;
 mod script;
+mod sound;
 
 use std::collections::BTreeMap;
 
@@ -37,8 +38,8 @@ pub use module::{
     CLOCK_WRAP, HARMONICS, KEYBOARD_OCTAVE_CENTER, KEYBOARD_OCTAVES, KEYBOARD_VOICES,
     MATH_OPERATIONS, MAX_VOICES, MUTE_PORT, ModuleCategory, ModuleKind, PARAM_PORT_PREFIX,
     PIANO_ROLL_BARS, Param, Port, SCOPE_DECIMATIONS, SEQUENCER_ACCENTS, SEQUENCER_CHORDS,
-    SEQUENCER_FIRST_STEP_PARAM, SEQUENCER_RATES, SEQUENCER_STEPS, Scale, SignalKind, TEMPO_RANGE,
-    ValueKind, WAVEFORMS, WAVETABLES,
+    SEQUENCER_FIRST_STEP_PARAM, SEQUENCER_RATES, SEQUENCER_STEPS, SOUNDTRACK_LEAD,
+    SOUNDTRACK_SECONDS, Scale, SignalKind, TEMPO_RANGE, ValueKind, WAVEFORMS, WAVETABLES,
 };
 pub use node_preset::NodePreset;
 pub use pattern::{
@@ -56,6 +57,7 @@ pub use program::{
     BEATS_PER_BAR, ProgramError, Segment, Unit, parse_program, parse_program_in, write_program,
 };
 pub use script::{ScriptError, from_script, to_script};
+pub use sound::SoundRegion;
 
 /// Version courante du format de patch sérialisé.
 ///
@@ -239,6 +241,7 @@ impl Node {
             K::PianoRoll => [200.0, 320.0],
             K::Curve | K::Tempo => [390.0, 180.0],
             K::Scope => [330.0, 210.0],
+            K::Soundtrack => [430.0, 240.0],
             K::Sampler | K::SurroundPan | K::MidiOutput => [410.0, 160.0],
             K::Instrument | K::Recorder | K::SurroundRecorder | K::Transcriber => [340.0, 170.0],
             K::Phrases => [430.0, 200.0],
@@ -372,7 +375,24 @@ impl Node {
                 let (_, per_beat) = SEQUENCER_RATES[choice.min(SEQUENCER_RATES.len() - 1)];
                 f64::from(self.param("steps").unwrap_or(1.0).round().max(1.0)) / per_beat
             }
+            // Une bande son se compte en secondes : voir `played_beats`.
+            ModuleKind::Soundtrack => 0.0,
             _ => self.pattern_in(form).length(),
+        }
+    }
+
+    /// Comme [`Node::cue_length`], au tempo `tempo` : une bande son dure ce
+    /// que durent son silence et son son.
+    pub fn played_beats(&self, form: &Form, tempo: f32) -> f64 {
+        let Some(region) = self.sound_region(None) else {
+            return self.cue_length(form);
+        };
+        let beats = region.total() * f64::from(tempo) / 60.0;
+        // Lancée par un départ, elle compte pour des mesures entières : un
+        // départ encore donné après elle la relance au début d'une mesure.
+        match self.is_cued() && beats > 0.0 {
+            true => (beats / form.bar() - 1e-9).ceil().max(1.0) * form.bar(),
+            false => beats,
         }
     }
 
@@ -881,22 +901,28 @@ impl Patch {
         if !form.is_empty() {
             return Some(form.bars());
         }
-        self.sources_bars(&form).map(|bars| bars.min(MAX_SONG_BARS))
+        self.sources_bars(&form, self.tempo())
+            .map(|bars| bars.min(MAX_SONG_BARS))
     }
 
     /// Mesures que prennent les sources de notes de ce patch et de ses
     /// groupes, sans forme.
-    fn sources_bars(&self, form: &Form) -> Option<u64> {
+    fn sources_bars(&self, form: &Form, tempo: f32) -> Option<u64> {
         let bar = form.bar();
         let bars = |beats: f64| (beats / bar - 1e-9).ceil().max(1.0) as u64;
         let of = |node: &Node| {
             if let Some(inner) = node.inner() {
-                return inner.sources_bars(form);
+                return inner.sources_bars(form, tempo);
             }
             if !node.kind.plays_pattern() && !node.kind.takes_cues() {
                 return None;
             }
-            let length = node.cue_length(form);
+            let length = node.played_beats(form, tempo);
+            // Une bande son sans fichier, ou dont la durée n'est pas encore
+            // connue, ne dit rien de la longueur du morceau.
+            if node.kind == ModuleKind::Soundtrack && length <= 0.0 {
+                return None;
+            }
             if !node.is_cued() {
                 return Some(bars(length));
             }

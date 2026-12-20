@@ -404,12 +404,9 @@ impl Parser {
         let name = self.word("un nom de réglage")?;
         self.symbol('=')?;
         match (kind, name.as_str()) {
-            (ModuleKind::Sampler, "sample") => {
+            (ModuleKind::Sampler | ModuleKind::Soundtrack, "sample") => {
                 let Some(Token::Text(path)) = self.next() else {
-                    return error(
-                        line,
-                        "le fichier d'un échantillonneur s'écrit entre guillemets",
-                    );
+                    return error(line, "le fichier d'un module s'écrit entre guillemets");
                 };
                 let _ = patch.set_sample(id, Some(path));
                 return Ok(());
@@ -1082,5 +1079,24 @@ mod tests {
         assert_eq!(from_script("").unwrap(), Patch::new());
         assert_eq!(from_script("# rien\n\n").unwrap(), Patch::new());
         assert_eq!(to_script(&Patch::new()), "# Patch Ear\n");
+    }
+
+    #[test]
+    fn a_soundtrack_is_written_with_its_file_and_its_times() {
+        let script = "bande = soundtrack(sample=\"/sons/pluie.mp3\", offset=-2, length=12.5, \
+                      fade_in=1)\nsortie = output()\nbande.out -> sortie.in";
+        let patch = crate::from_script(script).unwrap();
+        let node = &patch.nodes()[0];
+        assert_eq!(node.kind, ModuleKind::Soundtrack);
+        assert_eq!(node.sample.as_deref(), Some("/sons/pluie.mp3"));
+        let region = node.sound_region(None).unwrap();
+        assert_eq!(
+            (region.lead, region.length, region.fade_in),
+            (2.0, 12.5, 1.0)
+        );
+        // Et il se relit tel quel.
+        let again = crate::from_script(&crate::to_script(&patch)).unwrap();
+        assert_eq!(again.nodes()[0].sample, node.sample);
+        assert_eq!(again.nodes()[0].sound_region(None), Some(region));
     }
 }

@@ -340,6 +340,8 @@ pub enum ModuleKind {
     Sequencer,
     /// Mélodie dessinée sur une grille, jouée en boucle au tempo de l'hôte.
     PianoRoll,
+    /// Joue un fichier son (WAV, MP3, Ogg, FLAC), calé sur le morceau.
+    Soundtrack,
     /// Séquenceur écrit en texte, dans la mini-notation de Strudel.
     Pattern,
     /// Phrases du morceau : des suites de notes nommées, que les motifs
@@ -813,6 +815,34 @@ const PATTERN_PARAMS: &[Param] = &[
 const CUED: Param = Param::choice("cued", "Attend le départ", NO_YES, 0).structural();
 const START: Param = Param::choice("start", "Départ", NO_YES, 0);
 
+/// Plus longue partie d'un fichier que joue une « Bande son », en secondes.
+pub const SOUNDTRACK_SECONDS: f32 = 1800.0;
+/// Plus long silence qu'une « Bande son » laisse avant le son, en secondes :
+/// une mesure au tempo le plus lent, et de la marge.
+pub const SOUNDTRACK_LEAD: f32 = 60.0;
+/// Réglages de la « Bande son ». « Début » : où le son commence dans le
+/// fichier ; négatif, le silence laissé avant lui. « Durée » : ce qui est
+/// joué du fichier (0 : jusqu'à sa fin). Les fondus sont en secondes.
+const SOUNDTRACK_PARAMS: &[Param] = &[
+    Param::continuous("level", "Niveau", 0.0, 2.0, 1.0, "", Linear),
+    Param::continuous(
+        "offset",
+        "Début",
+        -SOUNDTRACK_LEAD,
+        SOUNDTRACK_SECONDS,
+        0.0,
+        "s",
+        Linear,
+    )
+    .structural(),
+    Param::continuous("length", "Durée", 0.0, SOUNDTRACK_SECONDS, 0.0, "s", Linear).structural(),
+    Param::continuous("fade_in", "Fondu d'entrée", 0.0, 60.0, 0.0, "s", Linear).structural(),
+    Param::continuous("fade_out", "Fondu de sortie", 0.0, 60.0, 0.0, "s", Linear).structural(),
+    Param::choice("loop", "Boucle", NO_YES, 0).structural(),
+    CUED,
+    START,
+];
+
 /// Nombre de sinusoïdes du module « Harmoniques », fondamentale comprise.
 /// Leurs niveaux sont ses premiers réglages.
 pub const HARMONICS: usize = 6;
@@ -917,7 +947,7 @@ impl ModuleKind {
     }
 
     /// Tous les modules, dans l'ordre du menu d'ajout.
-    pub const ALL: [ModuleKind; 40] = [
+    pub const ALL: [ModuleKind; 41] = [
         ModuleKind::Tempo,
         ModuleKind::Keyboard,
         ModuleKind::MidiInput,
@@ -935,6 +965,7 @@ impl ModuleKind {
         ModuleKind::DrumKit,
         ModuleKind::Instrument,
         ModuleKind::Sampler,
+        ModuleKind::Soundtrack,
         ModuleKind::Microphone,
         ModuleKind::Filter,
         ModuleKind::Envelope,
@@ -961,7 +992,7 @@ impl ModuleKind {
     ];
 
     /// Tous les types de module, y compris ceux des sous-patchs.
-    pub const EVERY: [ModuleKind; 43] = [
+    pub const EVERY: [ModuleKind; 44] = [
         ModuleKind::Tempo,
         ModuleKind::Keyboard,
         ModuleKind::MidiInput,
@@ -979,6 +1010,7 @@ impl ModuleKind {
         ModuleKind::DrumKit,
         ModuleKind::Instrument,
         ModuleKind::Sampler,
+        ModuleKind::Soundtrack,
         ModuleKind::Microphone,
         ModuleKind::Filter,
         ModuleKind::Envelope,
@@ -1025,6 +1057,7 @@ impl ModuleKind {
             ModuleKind::DrumKit => "drum_kit",
             ModuleKind::Instrument => "instrument",
             ModuleKind::Sampler => "sampler",
+            ModuleKind::Soundtrack => "soundtrack",
             ModuleKind::Wavetable => "wavetable",
             ModuleKind::Chorus => "chorus",
             ModuleKind::Phaser => "phaser",
@@ -1077,7 +1110,8 @@ impl ModuleKind {
             | ModuleKind::Percussion
             | ModuleKind::DrumKit
             | ModuleKind::Instrument
-            | ModuleKind::Sampler => ModuleCategory::Sound,
+            | ModuleKind::Sampler
+            | ModuleKind::Soundtrack => ModuleCategory::Sound,
             ModuleKind::Envelope | ModuleKind::Lfo | ModuleKind::Curve => {
                 ModuleCategory::Modulation
             }
@@ -1127,6 +1161,7 @@ impl ModuleKind {
             ModuleKind::DrumKit => "Batterie MIDI",
             ModuleKind::Instrument => "Instrument",
             ModuleKind::Sampler => "Échantillonneur",
+            ModuleKind::Soundtrack => "Bande son",
             ModuleKind::Wavetable => "Table d'ondes",
             ModuleKind::Chorus => "Chorus",
             ModuleKind::Phaser => "Phaser",
@@ -1175,7 +1210,8 @@ impl ModuleKind {
             ModuleKind::Sequencer
             | ModuleKind::PianoRoll
             | ModuleKind::Pattern
-            | ModuleKind::Percussion => CLOCK_INPUTS,
+            | ModuleKind::Percussion
+            | ModuleKind::Soundtrack => CLOCK_INPUTS,
             ModuleKind::Curve => CURVE_INPUTS,
             ModuleKind::Scope => SCOPE_INPUTS,
             ModuleKind::Instrument | ModuleKind::DrumKit | ModuleKind::MidiOutput => {
@@ -1230,7 +1266,9 @@ impl ModuleKind {
             | ModuleKind::Microphone
             | ModuleKind::Meter
             | ModuleKind::Math => AUDIO_OUTPUT,
-            ModuleKind::Reverb | ModuleKind::Pan | ModuleKind::Chorus => STEREO_OUTPUTS,
+            ModuleKind::Reverb | ModuleKind::Pan | ModuleKind::Chorus | ModuleKind::Soundtrack => {
+                STEREO_OUTPUTS
+            }
             ModuleKind::SurroundPan => SURROUND_OUTPUTS,
             ModuleKind::Envelope | ModuleKind::Lfo | ModuleKind::Curve => CONTROL_OUTPUT,
             ModuleKind::Tempo => TEMPO_OUTPUTS,
@@ -1265,6 +1303,7 @@ impl ModuleKind {
             ModuleKind::DrumKit => DRUM_KIT_PARAMS,
             ModuleKind::Instrument => INSTRUMENT_PARAMS,
             ModuleKind::Sampler => SAMPLER_PARAMS,
+            ModuleKind::Soundtrack => SOUNDTRACK_PARAMS,
             ModuleKind::Wavetable => WAVETABLE_PARAMS,
             ModuleKind::Chorus => CHORUS_PARAMS,
             ModuleKind::Phaser => PHASER_PARAMS,

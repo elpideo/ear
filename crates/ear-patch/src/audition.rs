@@ -17,6 +17,8 @@ pub enum AuditionSound {
     /// Module « Percussions », avec la boîte à rythmes de ce rang dans
     /// [`crate::DRUM_KITS`] : la phrase est écrite avec ses noms (`bd sd`).
     Percussion(usize),
+    /// Le fichier d'une « Bande son », écoutée seule.
+    File,
 }
 
 /// Batterie de General MIDI qui tient lieu de chaque boîte à rythmes du
@@ -126,6 +128,8 @@ impl Patch {
                 }
                 drums
             }
+            // Une phrase n'est pas un fichier.
+            AuditionSound::File => return None,
             AuditionSound::Kit(_) | AuditionSound::Instrument(_) => {
                 let player = patch.add_node(ModuleKind::Pattern, [0.0, 200.0]);
                 if patch.set_program(player, call).is_err() {
@@ -142,7 +146,7 @@ impl Patch {
                         patch.set_param(voice, "program", program as f32).ok()?;
                         voice
                     }
-                    AuditionSound::Percussion(_) => return None,
+                    AuditionSound::Percussion(_) | AuditionSound::File => return None,
                 };
                 for port in ["pitch", "gate", "velocity"] {
                     let (from, to) = (PortRef::new(player, port), PortRef::new(voice, port));

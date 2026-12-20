@@ -14,6 +14,7 @@ mod phrase;
 mod presets;
 mod roll;
 mod scope;
+mod sound;
 mod theme;
 mod timeline;
 mod viewer;
@@ -71,6 +72,8 @@ struct Listening {
     node: NodeId,
     name: String,
     audition: ear_patch::Audition,
+    /// Ce qui est joué d'une bande son, quand c'est elle qu'on écoute.
+    sound: Option<sound::SoundPlay>,
 }
 
 /// Écoute de la phrase `name`, avec l'instrument choisi sur le module
@@ -166,6 +169,11 @@ pub struct PatchEditor {
     audition_playhead: Option<f64>,
     /// L'hôte sait jouer une phrase seule.
     audition_available: bool,
+    /// L'écoute a changé depuis la dernière image, hors du plan de travail.
+    audition_dirty: bool,
+    /// Fichiers des bandes son, et la fenêtre où l'on en règle une.
+    sounds: sound::Sounds,
+    sound_window: Option<sound::SoundWindow>,
     /// Position de lecture de chaque motif du niveau affiché, en temps
     /// depuis le début de sa boucle.
     pattern_positions: HashMap<NodeId, f64>,
@@ -295,6 +303,8 @@ enum DialogPurpose {
     OpenPatch,
     /// Fichier MIDI dont le contenu remplace le patch courant.
     ImportMidi,
+    /// Fichier son de la bande son `node`, atteinte par `path`.
+    Sound { path: Vec<NodeId>, node: NodeId },
     /// Fichier où écrire le patch courant.
     SavePatch,
     /// Fichier WAV où écrire le morceau : en stéréo, ou en 5.1.
@@ -382,6 +392,9 @@ impl PatchEditor {
             audition_run: 0,
             audition_playhead: None,
             audition_available: false,
+            audition_dirty: false,
+            sounds: sound::Sounds::default(),
+            sound_window: None,
             pattern_positions: HashMap::new(),
             curve_segments: HashMap::new(),
             driven_params: HashMap::new(),
@@ -477,6 +490,7 @@ impl PatchEditor {
                     node,
                     name,
                     audition,
+                    sound: None,
                 });
             }
             None => self.status = Some(format!("La phrase « {name} » ne se lit pas.")),
@@ -489,7 +503,17 @@ impl PatchEditor {
         let Some(listening) = &mut self.listening else {
             return false;
         };
-        let fresh = audition_of(patch, &listening.path, listening.node, &listening.name);
+        let fresh = match listening.sound {
+            Some(play) => {
+                let level = patch.subpatch(&listening.path);
+                let node = level.and_then(|level| level.node(listening.node));
+                let seconds = node.and_then(|node| self.sounds.seconds(node));
+                seconds.and_then(|seconds| {
+                    sound::sound_audition(patch, &listening.path, listening.node, play, seconds)
+                })
+            }
+            None => audition_of(patch, &listening.path, listening.node, &listening.name),
+        };
         match fresh {
             Some(fresh) if fresh == listening.audition => false,
             Some(fresh) => {
@@ -689,6 +713,10 @@ impl PatchEditor {
                     .set_title("Choisir un échantillon")
                     .add_filter("Fichiers WAV", &["wav", "wave"])
                     .pick_file(),
+                DialogPurpose::Sound { .. } => rfd::FileDialog::new()
+                    .set_title("Choisir un fichier son")
+                    .add_filter("Fichiers son", ear_sound::EXTENSIONS)
+                    .pick_file(),
                 DialogPurpose::RecordFolder { .. } => rfd::FileDialog::new()
                     .set_title("Dossier des enregistrements")
                     .pick_folder(),
@@ -769,6 +797,20 @@ impl PatchEditor {
                 let set = patch
                     .subpatch_mut(&path)
                     .is_some_and(|level| level.set_sample(node, Some(file)).is_ok());
+                if set {
+                    return vec![Change::Structure];
+                }
+            }
+            DialogPurpose::Sound { path, node } => {
+                // Un autre fichier : la bande le joue en entier, depuis son
+                // début, jusqu'à ce qu'on en décide autrement.
+                let file = file.to_string_lossy().into_owned();
+                let set = patch.subpatch_mut(&path).is_some_and(|level| {
+                    let set = level.set_sample(node, Some(file)).is_ok();
+                    let _ = level.set_param(node, "offset", 0.0);
+                    let _ = level.set_param(node, "length", 0.0);
+                    set
+                });
                 if set {
                     return vec![Change::Structure];
                 }
@@ -1586,6 +1628,13 @@ impl PatchEditor {
         if *patch != self.mirror {
             self.rebuild(patch);
         }
+        // Les fichiers des bandes son arrivent en arrière-plan : une bande
+        // prend alors la durée de son fichier.
+        self.sounds.follow(patch, ui.ctx());
+        if self.adopt_sound_lengths(patch) {
+            self.mirror = patch.clone();
+            changes.push(Change::Structure);
+        }
         // Un module à montrer (double-clic sur sa piste, dans la frise) : son
         // niveau s'ouvre s'il est dans un groupe.
         let mut shown_node = None;
@@ -1663,6 +1712,7 @@ impl PatchEditor {
         }
         self.navigation(ui, patch, &selected, &mut changes);
         self.script_window(ui, patch, &mut changes);
+        self.sound_window(ui, patch, &mut changes);
         self.new_project_window(ui, patch, &mut changes);
         self.help_window(ui);
         ui.separator();
@@ -1674,6 +1724,12 @@ impl PatchEditor {
         let macros = patch.macros().to_vec();
         let mut macro_edit = None;
         let mut browse = None;
+        let mut sound_action = None;
+        let sound_played = self.listening.as_ref().and_then(|listening| {
+            let result = listening.sound == Some(sound::SoundPlay::Result);
+            (result && listening.path == self.path).then_some(listening.node)
+        });
+        let bar_seconds = patch.bar() * 60.0 / f64::from(patch.tempo());
         let mut help = None;
         let mut group_action = None;
         let mut pick_folder = None;
@@ -1729,7 +1785,7 @@ impl PatchEditor {
         // La phrase écoutée, si son module est à ce niveau.
         let listen = self.audition_available.then(|| {
             let here = self.listening.as_ref();
-            let here = here.filter(|listening| listening.path == self.path);
+            let here = here.filter(|l| l.path == self.path && l.sound.is_none());
             here.map(|listening| viewer::Listened {
                 node: listening.node,
                 name: listening.name.clone(),
@@ -1782,6 +1838,11 @@ impl PatchEditor {
                 inside,
                 open: &mut open,
                 browse: &mut browse,
+                sounds: &self.sounds,
+                sound_action: &mut sound_action,
+                sound_played,
+                bar_seconds,
+                audition_available: self.audition_available,
                 modules: &self.modules,
                 node_presets: &self.node_presets,
                 levels: &self.levels,
@@ -1856,10 +1917,23 @@ impl PatchEditor {
         }
         changes.extend(self.edit_macros(patch, macro_edit));
         if let Some(node) = browse {
-            self.open_dialog(DialogPurpose::Sample {
-                path: self.path.clone(),
-                node,
+            let path = self.path.clone();
+            let level = patch.subpatch(&path);
+            let kind = level
+                .and_then(|level| level.node(node))
+                .map(|node| node.kind);
+            self.open_dialog(match kind {
+                Some(ModuleKind::Soundtrack) => DialogPurpose::Sound { path, node },
+                _ => DialogPurpose::Sample { path, node },
             });
+        }
+        match sound_action {
+            Some(viewer::SoundAction::Play(node)) => {
+                let path = self.path.clone();
+                self.toggle_sound(&path, node, patch);
+            }
+            Some(viewer::SoundAction::Edit(node)) => self.edit_sound(node, patch),
+            None => {}
         }
         if let Some(node) = pick_folder {
             self.open_dialog(DialogPurpose::RecordFolder {
@@ -1901,18 +1975,23 @@ impl PatchEditor {
         // quand le patch change, et, sans boucle, arrêtée une demi-mesure
         // après sa fin, le temps que les dernières notes s'éteignent.
         let listened = self.listening.is_some();
-        let mut audition_changed = false;
+        let mut audition_changed = std::mem::take(&mut self.audition_dirty);
         if let Some((node, name)) = listen_request {
             self.toggle_audition(node, name, patch);
             audition_changed = true;
         } else if changes.contains(&Change::Structure) {
-            audition_changed = self.refresh_audition(patch);
+            audition_changed |= self.refresh_audition(patch);
         }
         let over = self.listening.as_ref().is_some_and(|listening| {
             if listening.audition.looping {
                 return false;
             }
-            let end = listening.audition.length + patch.bar() / 2.0;
+            // Une bande son s'arrête net ; une phrase laisse sonner ses
+            // dernières notes.
+            let end = match listening.sound {
+                Some(_) => listening.audition.length + 0.02,
+                None => listening.audition.length + patch.bar() / 2.0,
+            };
             self.audition_playhead.is_some_and(|beats| beats >= end)
         });
         if over {

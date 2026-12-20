@@ -252,7 +252,10 @@ fn has_presets(kind: ModuleKind) -> bool {
     kind != ModuleKind::SubPatch
         && (!kind.params().is_empty()
             || kind.has_program()
-            || matches!(kind, ModuleKind::PianoRoll | ModuleKind::Sampler))
+            || matches!(
+                kind,
+                ModuleKind::PianoRoll | ModuleKind::Sampler | ModuleKind::Soundtrack
+            ))
 }
 
 /// Indique si un module a quelque chose à afficher sous ses ports : des
@@ -746,6 +749,17 @@ pub(crate) struct Viewer<'a> {
     /// Échantillonneur dont le fichier est à choisir dans une boîte de
     /// dialogue, une fois le dessin terminé.
     pub browse: &'a mut Option<NodeId>,
+    /// Fichiers des bandes son déjà lus.
+    pub sounds: &'a crate::sound::Sounds,
+    /// Écoute ou édition d'une bande son, à faire une fois le dessin
+    /// terminé.
+    pub sound_action: &'a mut Option<SoundAction>,
+    /// Bande son dont on écoute la partie réglée, à ce niveau.
+    pub sound_played: Option<NodeId>,
+    /// Durée d'une mesure, en secondes, au tempo du morceau.
+    pub bar_seconds: f64,
+    /// L'hôte sait jouer une écoute à part.
+    pub audition_available: bool,
     /// Modules réutilisables enregistrés.
     pub modules: &'a PresetStore,
     /// Préréglages de modules, un dossier par type de module.
@@ -791,6 +805,15 @@ pub(crate) struct Viewer<'a> {
     pub selected: &'a [NodeId],
     /// Prise dont le menu (clic droit) est à ouvrir.
     pub pin_menu: &'a mut Option<PinMenu>,
+}
+
+/// Geste fait sur une bande son.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum SoundAction {
+    /// Écouter la partie réglée, ou arrêter.
+    Play(NodeId),
+    /// Ouvrir la fenêtre d'édition.
+    Edit(NodeId),
 }
 
 /// Menu ouvert d'un clic droit sur une prise.
@@ -1593,6 +1616,150 @@ impl Viewer<'_> {
         ui.set_max_width(SAMPLE_FIELD_WIDTH * scale * 1.6);
         if let Some(name) = renamed {
             let _ = self.patch.set_file_name(id, Some(name));
+        }
+    }
+
+    /// Corps d'une bande son : son fichier, l'écoute, la fenêtre d'édition
+    /// et, en secondes, le début, la durée et les fondus.
+    fn show_soundtrack(&mut self, id: NodeId, ui: &mut Ui, scale: f32) {
+        let Some(node) = self.patch.node(id) else {
+            return;
+        };
+        let kind = node.kind;
+        let file = node.sample.clone();
+        let sound = file.as_deref().and_then(|file| self.sounds.get(file));
+        let seconds = self.sounds.seconds(node);
+        let region = node.sound_region(seconds).unwrap_or_default();
+        let offset = f64::from(node.param("offset").unwrap_or(0.0));
+        let looped = node.param("loop").is_some_and(|value| value >= 0.5);
+        ui.horizontal(|ui| {
+            let shown = match &file {
+                Some(file) => std::path::Path::new(file)
+                    .file_name()
+                    .map_or(file.clone(), |name| name.to_string_lossy().into_owned()),
+                None => "Aucun fichier".to_owned(),
+            };
+            let label = egui::Label::new(shown).truncate();
+            let width = SAMPLE_FIELD_WIDTH * scale;
+            ui.add_sized([width, ui.spacing().interact_size.y], label)
+                .on_hover_text(file.as_deref().unwrap_or("WAV, MP3, Ogg Vorbis ou FLAC."));
+            if ui.button("Choisir…").clicked() {
+                *self.browse = Some(id);
+            }
+        });
+        match (sound, &file) {
+            (Some(Ok(loaded)), _) => {
+                let rate = loaded.sound.rate / 1000.0;
+                let text = format!(
+                    "{} · {rate:.1} kHz",
+                    crate::sound::clock(loaded.peaks.seconds)
+                );
+                ui.weak(egui::RichText::new(text).small());
+            }
+            (Some(Err(error)), _) => {
+                let text = egui::RichText::new(format!("Illisible : {error}")).small();
+                ui.colored_label(ui.visuals().warn_fg_color, text);
+            }
+            (None, Some(_)) => {
+                ui.weak(egui::RichText::new("Lecture du fichier…").small());
+            }
+            (None, None) => {}
+        }
+        let ready = seconds.is_some();
+        let mut looping = looped;
+        ui.horizontal(|ui| {
+            let playing = self.sound_played == Some(id);
+            let label = if playing { "■" } else { "▶" };
+            let play = ui
+                .add_enabled(ready && self.audition_available, egui::Button::new(label))
+                .on_hover_text(match playing {
+                    true => "Arrêter l'écoute.",
+                    false => "Écouter cette bande seule, sans le reste du patch.",
+                })
+                .on_disabled_hover_text(match self.audition_available {
+                    true => "Choisissez d'abord un fichier.",
+                    false => "L'écoute se fait dans l'application autonome.",
+                });
+            if play.clicked() {
+                *self.sound_action = Some(SoundAction::Play(id));
+            }
+            let edit = ui.button("✏ Éditer…").on_hover_text(
+                "Ouvre la bande : on y écoute le fichier, on y pose le début et la fin du \
+                 son joué, et on y règle ses fondus.",
+            );
+            if edit.clicked() {
+                *self.sound_action = Some(SoundAction::Edit(id));
+            }
+            ui.checkbox(&mut looping, egui::RichText::new("Boucle").small())
+                .on_hover_text(
+                    "Arrivé à la fin, le son reprend. Sans effet sur une bande qui attend \
+                     son départ : c'est le départ, tenu, qui la relance.",
+                );
+        });
+        // Les réglages en secondes : la plage dépend du fichier.
+        let file_seconds = seconds.unwrap_or(f64::from(ear_patch::SOUNDTRACK_SECONDS));
+        let left = (file_seconds - region.skip).max(0.0);
+        let fields = [
+            (
+                "offset",
+                "Début",
+                offset,
+                -self.bar_seconds..=file_seconds,
+                "Où le son commence dans le fichier. Négatif : le silence laissé avant le \
+                 son, d'une mesure au plus.",
+            ),
+            (
+                "length",
+                "Durée",
+                region.length,
+                0.0..=left,
+                "Ce qui est joué du fichier, à partir du début choisi. D'office, jusqu'à la \
+                 fin du fichier.",
+            ),
+            (
+                "fade_in",
+                "Fondu ↗",
+                region.fade_in,
+                0.0..=region.length,
+                "Fondu d'entrée : le temps que met le son à monter du silence à son niveau.",
+            ),
+            (
+                "fade_out",
+                "Fondu ↘",
+                region.fade_out,
+                0.0..=region.length,
+                "Fondu de sortie : le temps que met le son à retomber au silence, à la fin.",
+            ),
+        ];
+        let mut edited = Vec::new();
+        egui::Grid::new(("ear-soundtrack", id.0))
+            .num_columns(4)
+            .spacing([6.0 * scale, 3.0 * scale])
+            .show(ui, |ui| {
+                for (rank, (name, label, value, range, hint)) in fields.into_iter().enumerate() {
+                    ui.label(egui::RichText::new(label).small());
+                    let mut value = value;
+                    let field = egui::DragValue::new(&mut value)
+                        .speed(0.02)
+                        .range(range)
+                        .max_decimals(2)
+                        .suffix(" s");
+                    if ui.add(field).on_hover_text(hint).changed() {
+                        edited.push((name, value as f32));
+                    }
+                    if rank % 2 == 1 {
+                        ui.end_row();
+                    }
+                }
+            });
+        if looping != looped {
+            edited.push(("loop", f32::from(u8::from(looping))));
+        }
+        for (name, value) in edited {
+            let params = kind.params();
+            if let Some(index) = params.iter().position(|param| param.id == name) {
+                self.set_param(id, index, &params[index], value);
+            }
         }
     }
 
@@ -2747,6 +2914,7 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
                     self.show_take(id, ui);
                 }
                 ModuleKind::Sampler => self.show_sample(id, ui, scale),
+                ModuleKind::Soundtrack => self.show_soundtrack(id, ui, scale),
                 ModuleKind::Instrument => self.show_instruments(id, ui),
                 ModuleKind::MidiInput => {
                     self.show_device(id, kind, ui, scale);
@@ -2792,7 +2960,12 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
                     _ => usize::from(has_menu),
                 };
                 let last = cued.unwrap_or(kind.params().len());
-                self.show_params(id, kind, first..last, ui, scale);
+                if kind == ModuleKind::Soundtrack {
+                    // Début, durée et fondus se règlent en secondes, au-dessus.
+                    self.show_params(id, kind, 0..1, ui, scale);
+                } else {
+                    self.show_params(id, kind, first..last, ui, scale);
+                }
             }
             if kind.modulable_params().next().is_some() {
                 ui.add_space(BORDER_SPOT * scale);

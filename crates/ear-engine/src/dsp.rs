@@ -21,6 +21,7 @@ use crate::meters::MeterBank;
 use crate::midi::{DEFAULT_VELOCITY, MidiInput, MidiOutput};
 use crate::modules::{Chorus, Compressor, FilteredNoise, Harmonics, Phaser, Wavetable};
 use crate::percussion::Percussion;
+use crate::soundtrack::Soundtrack;
 use crate::surround::{CHANNELS, SurroundPan};
 use crate::timeline::Timeline;
 
@@ -958,6 +959,7 @@ pub(crate) enum Processor {
     Noise(Noise),
     Percussion(Box<Percussion>),
     Sampler(Sampler),
+    Soundtrack(Box<Soundtrack>),
     /// En boîte : il tient les notes qui s'éteignent.
     Instrument(Box<InstrumentVoice>),
     Delay(Delay),
@@ -983,6 +985,7 @@ macro_rules! with_module {
             Processor::Noise($module) => $action,
             Processor::Percussion($module) => $action,
             Processor::Sampler($module) => $action,
+            Processor::Soundtrack($module) => $action,
             Processor::Instrument($module) => $action,
             Processor::Delay($module) => $action,
             Processor::Reverb($module) => $action,
@@ -1106,6 +1109,7 @@ impl Processor {
             ModuleKind::Noise => Processor::Noise(Noise::new(voice)),
             ModuleKind::Percussion => Processor::Percussion(Box::new(Percussion::new(scope))),
             ModuleKind::Sampler => Processor::Sampler(Sampler::new(sample)),
+            ModuleKind::Soundtrack => Processor::Soundtrack(Box::new(Soundtrack::new())),
             ModuleKind::Instrument | ModuleKind::DrumKit => {
                 Processor::Instrument(Box::new(InstrumentVoice::new(kind == ModuleKind::DrumKit)))
             }
@@ -1142,6 +1146,13 @@ impl Processor {
     pub fn set_instrument(&mut self, instrument: std::sync::Arc<ear_bank::Instrument>) {
         if let Processor::Instrument(voice) = self {
             voice.set_instrument(instrument);
+        }
+    }
+
+    /// Donne son fichier à une « Bande son » ; sans effet ailleurs.
+    pub fn set_sound(&mut self, sound: Option<std::sync::Arc<ear_sound::Loaded>>) {
+        if let Processor::Soundtrack(soundtrack) = self {
+            soundtrack.set_sound(sound);
         }
     }
 
@@ -1204,6 +1215,7 @@ impl Processor {
             }
             Processor::Sequencer(sequencer) => sequencer.cue.set(cued, zones, texts, bar),
             Processor::Percussion(percussion) => percussion.cue.set(cued, zones, texts, bar),
+            Processor::Soundtrack(soundtrack) => soundtrack.cue.set(cued, zones, texts, bar),
             _ => {}
         }
     }
@@ -1442,6 +1454,9 @@ impl Processor {
             (Processor::Percussion(new), Processor::Percussion(old)) => {
                 new.clock = kept(&old.clock);
             }
+            (Processor::Soundtrack(new), Processor::Soundtrack(old)) => {
+                new.clock = kept(&old.clock);
+            }
             _ => {}
         }
     }
@@ -1462,6 +1477,7 @@ impl Processor {
                 }
                 Processor::Sequencer(sequencer) => sequencer.clock = ClockReader::default(),
                 Processor::Percussion(percussion) => percussion.clock = ClockReader::default(),
+                Processor::Soundtrack(soundtrack) => soundtrack.clock = ClockReader::default(),
                 _ => {}
             }
         }

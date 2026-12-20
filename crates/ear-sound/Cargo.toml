@@ -1,0 +1,18 @@
+[package]
+name = "ear-sound"
+description = "Lecture des fichiers son d'Ear : WAV, MP3, Ogg Vorbis, FLAC"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+symphonia = { version = "0.5", default-features = false, features = ["mp3", "ogg", "vorbis", "wav", "pcm", "flac"] }
+
+[dev-dependencies]
+hound = "3.5"
+
+[lints]
+workspace = true

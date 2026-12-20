@@ -24,6 +24,7 @@ mod modules;
 mod percussion;
 mod render;
 mod samples;
+mod soundtrack;
 mod surround;
 mod timeline;
 

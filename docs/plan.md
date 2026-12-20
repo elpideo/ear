@@ -311,6 +311,12 @@ autonome »).
   coupé sépare du reste
 - [x] Voix endormies : une voix silencieuse sans note tenue cesse d'être
   calculée, toute sa chaîne avec elle, jusqu'à la note suivante
+- [x] Module « Bande son » : un fichier WAV, MP3, Ogg Vorbis ou FLAC joué
+  calé sur le morceau (crate `ear-sound`, décodage par symphonia),
+  avec début, durée, fondus, boucle et départs comme un motif ; écoute
+  seule, fenêtre d'édition (bande qui défile sous la tête de lecture,
+  glisser sonore, placer le début et la fin) et piste de volume dans la
+  frise
 
 État du jalon 5 : tout est couvert par des tests automatiques, sauf ce qui
 demande un écran ou un périphérique : l'application a été lancée sans

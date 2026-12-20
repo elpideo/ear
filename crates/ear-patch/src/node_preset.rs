@@ -72,7 +72,7 @@ impl Patch {
         if kind == ModuleKind::PianoRoll {
             self.set_notes(id, preset.notes.clone())?;
         }
-        if kind == ModuleKind::Sampler {
+        if matches!(kind, ModuleKind::Sampler | ModuleKind::Soundtrack) {
             self.set_sample(id, preset.sample.clone())?;
         }
         for param in kind.params() {

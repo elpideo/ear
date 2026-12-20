@@ -425,6 +425,26 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   ligne de l'enregistreur, sans module à poser. « Exporter en 5.1… » fait
   de même, sur six canaux, pour la « Sortie 5.1 ». Sans forme ni source de
   notes, l'export dure trente secondes. Application autonome seulement.
+- Le module « Bande son » joue un fichier son (WAV, MP3, Ogg Vorbis, FLAC)
+  calé sur le morceau : une ambiance, une voix, une prise. « Choisir… »
+  ouvre le sélecteur de fichiers. « Début » dit où le son commence dans le
+  fichier, en secondes ; négatif, c'est un silence laissé avant lui, d'une
+  mesure au plus. « Durée » dit ce qui en est joué : d'office, tout le
+  fichier. « Fondu ↗ » et « Fondu ↘ » adoucissent son entrée et sa sortie,
+  « Boucle » le fait reprendre à sa fin. Le son garde sa vitesse quel que
+  soit le tempo. Dans l'application, **▶** écoute la bande seule, et
+  « ✏ Éditer… » ouvre sa fenêtre : la bande y défile sous une tête de
+  lecture fixe, au milieu ; ▶ / ⏸ la joue, on la glisse à la souris en
+  l'entendant, on la grossit à la molette ou avec − et +. « Placer le
+  début » et « Placer la fin » retiennent l'endroit sous la tête de
+  lecture, les deux fondus se règlent à côté, et « Écouter le résultat »
+  joue ce que le morceau jouera. Avec « Attend », la bande se lance comme
+  un motif : bouton ▶ / ⏸, prise « Départ », champ « Départs » et frise ;
+  elle joue une fois par départ et compte pour des mesures entières. Dans
+  la frise, sa piste montre son volume (le son, et la courbe que dessinent
+  le niveau et les fondus) plutôt que des notes. En script :
+  `soundtrack(sample="/chemin/son.mp3", offset=-2, length=12.5, fade_in=1)`.
+  Un fichier de plus de trente minutes est coupé.
 - « Fichier › Nouveau projet » propose de partir d'un preset, ou de garder
   le synthé de départ.
 - Le menu « Presets » propose des presets fournis ; les vôtres sont des

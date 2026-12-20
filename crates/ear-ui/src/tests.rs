@@ -99,6 +99,11 @@ fn act(
         listen: None,
         listen_request: &mut None,
         clipboard: &mut None,
+        sounds: &crate::sound::Sounds::default(),
+        sound_action: &mut None,
+        sound_played: None,
+        bar_seconds: 2.0,
+        audition_available: false,
     };
     gesture(&mut viewer, &mut editor.snarl);
     viewer.apply_removal(&mut editor.snarl);
@@ -2844,4 +2849,122 @@ fn a_phrase_is_listened_to_alone_until_its_end() {
     let name = |editor: &PatchEditor| editor.listening.as_ref().map(|l| l.name.clone());
     assert_eq!(name(&editor).as_deref(), Some("theme"));
     assert!(frame(&ctx, &mut editor, &mut patch).is_empty());
+}
+
+/// Patch d'une bande son de dix secondes, à 120 à la noire : vingt temps.
+fn soundtrack_patch() -> (Patch, NodeId, PatchEditor) {
+    let mut patch = Patch::new();
+    patch.set_tempo(120.0);
+    let track = patch.add_node(ModuleKind::Soundtrack, [0.0, 0.0]);
+    patch
+        .set_sample(track, Some("/sons/ambiance.ogg".to_owned()))
+        .unwrap();
+    let mut editor = editor(&patch);
+    let silence = vec![0.25; 10 * 8000];
+    editor.sounds.insert(
+        "/sons/ambiance.ogg",
+        ear_sound::Sound {
+            left: silence.clone(),
+            right: silence,
+            rate: 8000.0,
+        },
+    );
+    (patch, track, editor)
+}
+
+#[test]
+fn a_soundtrack_takes_the_length_of_its_file_once_read() {
+    let (mut patch, track, mut editor) = soundtrack_patch();
+    let ctx = egui::Context::default();
+    frame(&ctx, &mut editor, &mut patch);
+    assert_eq!(patch.node(track).unwrap().param("length"), Some(10.0));
+    // Une durée choisie est gardée.
+    patch.set_param(track, "length", 4.0).unwrap();
+    frame(&ctx, &mut editor, &mut patch);
+    assert_eq!(patch.node(track).unwrap().param("length"), Some(4.0));
+}
+
+#[test]
+fn a_soundtrack_is_listened_to_alone_as_the_song_will_play_it() {
+    let (mut patch, track, mut editor) = soundtrack_patch();
+    editor.set_audition_available(true);
+    patch.set_param(track, "offset", 2.0).unwrap();
+    patch.set_param(track, "length", 4.0).unwrap();
+    patch.set_param(track, "fade_in", 1.0).unwrap();
+    assert!(editor.audition().is_none());
+    editor.toggle_sound(&[], track, &patch);
+    let (played, run) = editor.audition().expect("la bande est écoutée");
+    // Seule, vers une sortie : la partie réglée, sans silence devant.
+    assert_eq!(played.nodes().len(), 2);
+    let alone = &played.nodes()[0];
+    assert_eq!(alone.sample.as_deref(), Some("/sons/ambiance.ogg"));
+    assert_eq!(alone.param("offset"), Some(2.0));
+    assert_eq!(alone.param("length"), Some(4.0));
+    assert_eq!(alone.param("fade_in"), Some(1.0));
+    assert_eq!(played.cables().len(), 2);
+    // Quatre secondes à 120 : huit temps, puis l'écoute s'arrête d'elle-même.
+    let ctx = egui::Context::default();
+    editor.set_audition_playhead(Some(7.0));
+    frame(&ctx, &mut editor, &mut patch);
+    assert!(editor.audition().is_some());
+    editor.set_audition_playhead(Some(8.5));
+    let changes = frame(&ctx, &mut editor, &mut patch);
+    assert!(editor.audition().is_none());
+    assert!(changes.contains(&Change::Audition));
+    // Depuis un instant du fichier, pour la fenêtre d'édition : sans fondu,
+    // jusqu'au bout ; et une autre écoute à chaque fois.
+    let from = sound::SoundPlay::From(3.0);
+    assert!(editor.play_sound(&[], track, from, &patch));
+    let (played, other) = editor.audition().unwrap();
+    assert_ne!(run, other);
+    assert_eq!(played.nodes()[0].param("offset"), Some(3.0));
+    assert_eq!(played.nodes()[0].param("length"), Some(7.0));
+    assert_eq!(played.nodes()[0].param("fade_in"), Some(0.0));
+    assert_eq!(editor.sound_played(&[], track), Some(from));
+    // Sans fichier lu, rien à écouter.
+    let empty = patch.add_node(ModuleKind::Soundtrack, [0.0, 300.0]);
+    assert!(!editor.play_sound(&[], empty, sound::SoundPlay::Result, &patch));
+}
+
+#[test]
+fn the_soundtrack_window_places_the_start_and_the_end_under_the_playhead() {
+    let (mut patch, track, mut editor) = soundtrack_patch();
+    let ctx = egui::Context::default();
+    frame(&ctx, &mut editor, &mut patch);
+    editor.edit_sound(track, &patch);
+    let none = Modifiers::NONE;
+    let click = |ctx: &egui::Context, editor: &mut PatchEditor, patch: &mut Patch, label: &str| {
+        for _ in 0..2 {
+            frame_seen(ctx, editor, patch, none, Vec::new());
+        }
+        let seen = frame_seen(ctx, editor, patch, none, Vec::new());
+        let found = seen.texts.iter().find(|(text, ..)| text == label);
+        let at = found.expect("le bouton est dessiné").1 + egui::vec2(4.0, 4.0);
+        frame_seen(
+            ctx,
+            editor,
+            patch,
+            none,
+            vec![egui::Event::PointerMoved(at)],
+        );
+        frame_seen(ctx, editor, patch, none, vec![button(at, true, none)]);
+        frame_seen(ctx, editor, patch, none, vec![button(at, false, none)]);
+    };
+    // La tête de lecture à la troisième seconde : le début s'y pose, la fin
+    // reste à la dixième.
+    editor.sound_window.as_mut().unwrap().set_center(3.0);
+    click(&ctx, &mut editor, &mut patch, "Placer le début");
+    let node = patch.node(track).unwrap().clone();
+    assert_eq!(node.param("offset"), Some(3.0));
+    assert_eq!(node.param("length"), Some(7.0));
+    // À la huitième : la fin s'y pose.
+    editor.sound_window.as_mut().unwrap().set_center(8.0);
+    click(&ctx, &mut editor, &mut patch, "Placer la fin");
+    assert_eq!(patch.node(track).unwrap().param("length"), Some(5.0));
+    // Avant le fichier : un silence précède le son, d'une mesure au plus.
+    editor.sound_window.as_mut().unwrap().set_center(-9.0);
+    click(&ctx, &mut editor, &mut patch, "Placer le début");
+    let node = patch.node(track).unwrap().clone();
+    assert_eq!(node.param("offset"), Some(-2.0));
+    assert_eq!(node.param("length"), Some(8.0));
 }

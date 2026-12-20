@@ -14,6 +14,7 @@ publish = false
 ear-bank = { path = "crates/ear-bank" }
 ear-patch = { path = "crates/ear-patch" }
 ear-engine = { path = "crates/ear-engine" }
+ear-sound = { path = "crates/ear-sound" }
 ear-ui = { path = "crates/ear-ui" }
 ear-host = { path = "crates/ear-host" }
 egui = { version = "0.31.1", default-features = false }
@@ -42,4 +43,21 @@ all = { level = "warn", priority = -1 }
 [profile.dev.package.lewton]
 opt-level = 3
 [profile.dev.package.ear-bank]
+opt-level = 3
+# De même pour la lecture des fichiers son.
+[profile.dev.package.ear-sound]
+opt-level = 3
+[profile.dev.package.symphonia-core]
+opt-level = 3
+[profile.dev.package.symphonia-bundle-mp3]
+opt-level = 3
+[profile.dev.package.symphonia-codec-vorbis]
+opt-level = 3
+[profile.dev.package.symphonia-format-ogg]
+opt-level = 3
+[profile.dev.package.symphonia-bundle-flac]
+opt-level = 3
+[profile.dev.package.symphonia-codec-pcm]
+opt-level = 3
+[profile.dev.package.symphonia-format-riff]
 opt-level = 3
