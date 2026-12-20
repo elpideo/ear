@@ -331,7 +331,8 @@ impl PatchEditor {
         }
         window.center = window.center.clamp(-lead, seconds.max(0.0));
 
-        let title = node.label.clone().unwrap_or_else(|| "Bande son".to_owned());
+        let title = node.label.clone();
+        let title = title.unwrap_or_else(|| crate::viewer::default_title(&node));
         let mut open = true;
         let mut actions = Vec::new();
         egui::Window::new(format!("{title} : début, fin et fondus"))

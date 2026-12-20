@@ -182,13 +182,21 @@ pub(crate) fn wire_color(color: Color32, level: f32) -> Color32 {
 }
 
 /// Nom d'un module qu'on n'a pas renommé : celui de son type, ou, pour un
-/// instrument, celui de l'instrument choisi.
+/// instrument, celui de l'instrument choisi, et pour une bande son, celui
+/// de son fichier, sans son extension.
 pub(crate) fn default_title(node: &ear_patch::Node) -> String {
     if node.kind == ModuleKind::Instrument {
         let program = node.param("program").unwrap_or(0.0) as usize;
         if let Some(name) = ear_patch::INSTRUMENTS.get(program) {
             return (*name).to_owned();
         }
+    }
+    if node.kind == ModuleKind::Soundtrack
+        && let Some(name) = node.sample.as_deref().map(std::path::Path::new)
+        && let Some(name) = name.file_stem().map(|name| name.to_string_lossy())
+        && !name.trim().is_empty()
+    {
+        return name.trim().to_owned();
     }
     node.kind.label().to_owned()
 }

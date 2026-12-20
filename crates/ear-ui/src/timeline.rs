@@ -1330,10 +1330,13 @@ mod tests {
         let mut patch = Patch::new();
         patch.set_tempo(120.0);
         let track = patch.add_node(ModuleKind::Soundtrack, [0.0, 0.0]);
-        patch.set_label(track, Some("Ambiance".to_owned())).unwrap();
+        // Sans nom donné, elle porte celui de son fichier.
+        assert_eq!(default_title(patch.node(track).unwrap()), "Bande son");
         patch
-            .set_sample(track, Some("/sons/ambiance.ogg".to_owned()))
+            .set_sample(track, Some("/sons/Pluie d'été.ogg".to_owned()))
             .unwrap();
+        assert_eq!(default_title(patch.node(track).unwrap()), "Pluie d'été");
+        patch.set_label(track, Some("Ambiance".to_owned())).unwrap();
         // Six secondes après deux secondes de silence : seize temps.
         patch.set_param(track, "offset", -2.0).unwrap();
         patch.set_param(track, "length", 6.0).unwrap();
