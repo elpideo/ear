@@ -691,6 +691,16 @@ impl PatchEditor {
                         import.sections
                     ));
                 }
+                match import.phrases {
+                    0 => {}
+                    1 => status.push_str(
+                        " Un passage répété est écrit une fois, dans le module « Phrases ».",
+                    ),
+                    phrases => status.push_str(&format!(
+                        " {phrases} passages répétés sont écrits une fois, dans le module \
+                         « Phrases »."
+                    )),
+                }
                 if import.signature_changes {
                     status.push_str(
                         " Le chiffrage change en cours de morceau : seul le premier est repris.",

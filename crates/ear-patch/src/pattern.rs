@@ -37,7 +37,9 @@
 //!   même règle que `:v` ;
 //! - `$theme` : la phrase « theme » d'un module « Phrases » (voir
 //!   [`crate::phrases`]), jouée comme un groupe écrit à cet endroit ;
-//!   `$theme+12` : transposée de douze demi-tons vers le haut ;
+//!   `$theme+12` : transposée de douze demi-tons vers le haut. Dans une
+//!   alternance, elle tient toutes ses mesures : `<$couplet $refrain>` les
+//!   enchaîne ;
 //! - `//` : commentaire jusqu'à la fin de la ligne.
 //!
 //! Dans un morceau qui a une forme ([`crate::form`]), le motif dit ce qu'il
@@ -467,8 +469,17 @@ fn parse(
         phrases,
         calls: 0,
         chain: Vec::new(),
+        unknown: false,
     };
     let term = parser.group(None)?;
+    // Des phrases restées muettes, dont la longueur n'est pas connue : le
+    // texte se lit, mais ses couches ne tombent plus forcément ensemble.
+    let unknown = parser.unknown;
+    let silent = Pattern {
+        notes: Vec::new(),
+        cycles: 1,
+        bar,
+    };
     let whole = || {
         let start = text.len() - text.trim_start().len();
         start..text.trim_end().len().max(start)
@@ -476,6 +487,9 @@ fn parse(
     let mut cycles = term.period();
     if term.is_random() {
         cycles = lcm(cycles, RANDOM_CYCLES);
+    }
+    if cycles > MAX_CYCLES && unknown {
+        return Ok(silent);
     }
     if cycles > MAX_CYCLES {
         return Err(ProgramError {
@@ -491,6 +505,9 @@ fn parse(
         seed,
     };
     if !term.query(0.0, cycles as f64, &mut query) {
+        if unknown {
+            return Ok(silent);
+        }
         return Err(ProgramError {
             span: whole(),
             message: format!("motif trop dense : plus de {MAX_NOTES} notes par boucle"),
@@ -831,6 +848,9 @@ struct Parser<'a> {
     calls: usize,
     /// Phrases en cours de lecture, de la première appelée à celle-ci.
     chain: Vec<&'a str>,
+    /// Un appel est resté muet faute de phrases : sa longueur n'est pas
+    /// connue.
+    unknown: bool,
 }
 
 /// Façon de jouer les pas d'un groupe, d'après ses délimiteurs.
@@ -1012,7 +1032,7 @@ impl<'a> Parser<'a> {
                     steps.push(last);
                 }
                 Some(_) => {
-                    let (term, weight, count) = self.step()?;
+                    let (term, weight, count) = self.step(close == Some('>'))?;
                     if steps.len() + count > MAX_NOTES {
                         return Err(self.error(at..self.position, "trop de pas"));
                     }
@@ -1027,9 +1047,19 @@ impl<'a> Parser<'a> {
     }
 
     /// Un pas et ses modificateurs : élément, poids, nombre de répétitions.
-    fn step(&mut self) -> Result<(Term, f64, usize), ProgramError> {
+    /// `alternated` : le pas est celui d'une alternance `< >`, où une phrase
+    /// appelée tient toutes ses mesures au lieu d'un seul cycle.
+    fn step(&mut self, alternated: bool) -> Result<(Term, f64, usize), ProgramError> {
+        let called = self.peek() == Some('$');
         let mut term = self.term()?;
         let mut weight = 1.0;
+        if alternated && called {
+            let cycles = term.period();
+            if (2..=MAX_CYCLES).contains(&cycles) {
+                term = Term::Speed(Box::new(term), cycles, 1);
+                weight = cycles as f64;
+            }
+        }
         let mut count = 1;
         loop {
             let at = self.position;
@@ -1215,6 +1245,7 @@ impl<'a> Parser<'a> {
             return Err(self.error(span, "une percussion ne se transpose pas"));
         }
         let Some(phrases) = self.phrases else {
+            self.unknown = true;
             return Ok(Term::Rest);
         };
         let Some(body) = phrases.get(name) else {
@@ -1238,6 +1269,7 @@ impl<'a> Parser<'a> {
             phrases: self.phrases,
             calls: self.calls + 1,
             chain,
+            unknown: false,
         };
         let mut term = inner.group(None).map_err(|error| {
             // L'erreur est dans la phrase : ici, on montre l'appel.
@@ -1499,6 +1531,37 @@ pub fn write_pattern(notes: &[ClipNote]) -> String {
 
 /// Comme [`write_pattern`], écrit selon `options`.
 pub fn write_pattern_with(notes: &[ClipNote], options: WriteOptions) -> String {
+    let layers = write_measures(notes, options);
+    if layers.is_empty() {
+        return "~".to_owned();
+    }
+    let layers = layers.into_iter();
+    let texts: Vec<String> = layers
+        .map(|measures| write_layer(measures, options.lines))
+        .collect();
+    texts.join(",\n")
+}
+
+/// Texte d'une couche de [`write_pattern_with`] à partir de ses mesures :
+/// une alternance, ou la mesure même quand il n'y en a qu'une. `lines` :
+/// une mesure par ligne, celles qui se suivent et se ressemblent réunies.
+pub(crate) fn write_layer(measures: Vec<String>, lines: bool) -> String {
+    let alone = measures.len() == 1;
+    let measures = if lines {
+        join_rests(measures)
+    } else {
+        measures
+    };
+    match measures.as_slice() {
+        [only] if alone => only.clone(),
+        _ if lines => format!("<\n{}\n>", measures.join("\n")),
+        _ => format!("<{}>", measures.join(" ")),
+    }
+}
+
+/// Les notes de [`write_pattern_with`], mesure par mesure : pour chaque
+/// couche, le texte de chacune de ses mesures. Sans note, aucune couche.
+pub(crate) fn write_measures(notes: &[ClipNote], options: WriteOptions) -> Vec<Vec<String>> {
     let grid = f64::from(options.steps_per_beat.max(1));
     // Pas par mesure : entier pour les chiffrages et les grilles d'Ear.
     let bar = ((grid * options.signature.bar()).round() as i64).max(1);
@@ -1545,26 +1608,14 @@ pub fn write_pattern_with(notes: &[ClipNote], options: WriteOptions) -> String {
         .max()
         .unwrap_or(1);
     let bars = limit.map_or(((last_end + bar - 1) / bar).max(1), |limit| limit / bar);
-    if layers.is_empty() {
-        return "~".to_owned();
-    }
-    let texts: Vec<String> = layers
-        .iter()
+    let layers = layers.iter();
+    layers
         .map(|layer| {
-            let mut measures: Vec<String> = (0..bars)
+            (0..bars)
                 .map(|index| write_bar(layer, index * bar, bar, options.numbers))
-                .collect();
-            if options.lines {
-                measures = join_rests(measures);
-            }
-            match measures.as_slice() {
-                [only] if bars == 1 => only.clone(),
-                _ if options.lines => format!("<\n{}\n>", measures.join("\n")),
-                _ => format!("<{}>", measures.join(" ")),
-            }
+                .collect()
         })
-        .collect();
-    texts.join(",\n")
+        .collect()
 }
 
 /// Réunit les mesures qui se suivent et se ressemblent : `~@3` pour trois
@@ -1582,6 +1633,8 @@ fn join_rests(measures: Vec<String>) -> Vec<String> {
         joined.push(match (measure.as_str(), count) {
             (_, 1) => measure,
             ("~", _) => format!("~@{count}"),
+            // Une phrase appelée : chaque fois, toutes ses mesures.
+            _ if measure.starts_with('$') => format!("{measure}!{count}"),
             // Une note seule porterait le `!` sur sa durée ou sa vélocité.
             _ if measure.starts_with('[') => format!("{measure}!{count}"),
             _ => format!("[{measure}]!{count}"),
@@ -2270,6 +2323,37 @@ mod phrase_tests {
         let pattern = parse_pattern_in(text, 0, &form).unwrap();
         assert_eq!(&text[pattern.notes[1].span.clone()], "$theme");
         assert_eq!(pattern.playing(2.5), vec![3..9]);
+    }
+
+    #[test]
+    fn in_an_alternation_a_phrase_holds_all_its_bars() {
+        let form = form("couplet: <c4 d4 e4>\nrefrain: <g4 a4>\ncourt: c2 d2");
+        let pitches = |text: &str| -> Vec<(f64, u8)> {
+            let notes = notes(text, &form);
+            // Au millième de temps : les poids ne tombent pas tous juste.
+            let rounded = |beats: f64| (beats * 1000.0).round() / 1000.0;
+            notes.iter().map(|n| (rounded(n.0), n.2)).collect()
+        };
+        // Les phrases s'enchaînent, chacune sur sa longueur.
+        assert_eq!(
+            pitches("<$couplet $refrain>"),
+            [(0.0, 60), (4.0, 62), (8.0, 64), (12.0, 67), (16.0, 69)]
+        );
+        // Une note ou une phrase d'une mesure y tiennent une mesure.
+        let mixed = pitches("<b3 $refrain+12!2 $court>");
+        let starts: Vec<f64> = mixed.iter().map(|n| n.0).collect();
+        assert_eq!(starts, [0.0, 4.0, 8.0, 12.0, 16.0, 20.0, 22.0]);
+        assert_eq!(mixed[1].1, 79);
+        // Sans les phrases, leur longueur n'est pas connue : le texte se
+        // lit quand même, quitte à rester muet.
+        let layers = "<$couplet!60>, <c3!61>";
+        assert!(parse_pattern_in(layers, 0, &form).is_err());
+        assert!(parse_pattern(layers, 0).unwrap().notes.is_empty());
+        // « @ » lui donne une autre durée : tout le refrain en une mesure.
+        assert_eq!(
+            pitches("<$refrain@1 b3>"),
+            [(0.0, 67), (2.0, 69), (4.0, 59)]
+        );
     }
 
     #[test]

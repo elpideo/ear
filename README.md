@@ -236,7 +236,12 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   niveau de la somme. Les notes sont calées sur la double croche (ou
   sur une grille plus fine quand la piste a des triolets), les mesures
   pareilles réunies (`[…]!4`), et les changements de tempo écrits dans le
-  programme d'un module « Tempo ». L'import reprend aussi :
+  programme d'un module « Tempo ». Les passages qui reviennent, dans une
+  partie ou d'une partie à l'autre, sont écrits une fois dans un module
+  « Phrases », à gauche des motifs, qui les appellent (`$Basse_1`) : deux
+  passages sont les mêmes quand leurs mesures s'écrivent pareil, notes,
+  durées et vélocités comprises ; un passage transposé n'est pas reconnu.
+  L'import reprend aussi :
   - le chiffrage de mesure du fichier, qui devient celui du morceau ;
   - les changements d'instrument en cours de piste : un « Motif » et un
     « Instrument » par instrument joué ;
@@ -314,7 +319,9 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   un groupe écrit à cet endroit : seule, elle garde sa longueur (deux
   mesures ici) ; `$theme+12` la transpose de douze demi-tons vers le haut,
   `$theme-5` de cinq vers le bas, et `$theme*2`, `$theme:v0.5` ou
-  `[$theme, $basse]` valent comme pour tout groupe. Une phrase peut en
+  `[$theme, $basse]` valent comme pour tout groupe. Dans une alternance,
+  une phrase tient toutes ses mesures : `<$couplet $refrain $couplet>` les
+  enchaîne, et `$couplet!2` la joue deux fois. Une phrase peut en
   appeler une autre. Corriger une phrase la corrige partout où elle est
   appelée. Le module n'a pas de câble ; ses phrases valent pour tout le
   morceau, groupes compris, et l'on peut en poser plusieurs. Un motif qui

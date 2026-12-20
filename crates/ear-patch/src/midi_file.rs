@@ -9,9 +9,13 @@
 
 use std::collections::HashSet;
 
-use crate::pattern::{MAX_NOTES, WriteOptions, parse_pattern, write_pattern_with};
+use crate::pattern::{
+    MAX_NOTES, Pattern, WriteOptions, parse_pattern, unfold_phrase, write_layer, write_measures,
+    write_pattern_with,
+};
+use crate::repeats::{Piece, fold};
 use crate::{
-    ClipNote, INSTRUMENTS, MAX_CYCLES, MAX_SONG_BARS, ModuleKind, NodeId, Patch, PortRef,
+    ClipNote, INSTRUMENTS, MAX_CYCLES, MAX_SONG_BARS, ModuleKind, NodeId, Patch, Phrases, PortRef,
     TEMPO_RANGE, TimeSignature,
 };
 
@@ -49,6 +53,10 @@ const MAX_SECTIONS: usize = 256;
 /// Lettres du nom d'une partie reprises sur son VCA, et largeur de la
 /// colonne qui les loge.
 const FADER_NAME: usize = 20;
+/// Longueur du titre d'une partie gardée dans le nom de ses phrases.
+const PHRASE_NAME: usize = 12;
+/// Écart entre le module « Phrases » et les motifs, à sa droite.
+const PHRASES_COLUMN: f32 = 460.0;
 const FADER_COLUMN: f32 = 480.0;
 /// Largeur de la colonne des vu-mètres, devant la sortie.
 const METER_COLUMN: f32 = 330.0;
@@ -680,6 +688,9 @@ pub struct MidiImport {
     pub sections: usize,
     /// Le chiffrage change en cours de morceau : seul le premier est repris.
     pub signature_changes: bool,
+    /// Nombre de passages répétés écrits une fois, dans un module
+    /// « Phrases », et appelés par les motifs ; 0 : pas de module.
+    pub phrases: usize,
 }
 
 /// Morceau de la forme d'un morceau importé, en mesures.
@@ -699,9 +710,9 @@ struct Writer<'a> {
 }
 
 impl Writer<'_> {
-    /// Texte de Motif de la partie dans `section` : vide si elle s'y tait,
-    /// `None` si un motif ne peut pas tenir autant de notes.
-    fn text(&self, section: &Section) -> Option<String> {
+    /// Notes de la partie dans `section`, comptées depuis son début, et la
+    /// façon de les écrire ; `None` si un motif ne peut pas en tenir autant.
+    fn written(&self, section: &Section) -> Option<(Vec<ClipNote>, WriteOptions)> {
         let bar = self.signature.bar();
         let (from, to) = (
             section.start as f64 * bar,
@@ -729,12 +740,165 @@ impl Writer<'_> {
             lines: true,
             signature: self.signature,
         };
-        let text = write_pattern_with(&shifted, options);
+        Some((shifted, options))
+    }
+
+    /// Texte de Motif de la partie dans `section` : vide si elle s'y tait,
+    /// `None` si un motif ne peut pas tenir autant de notes.
+    fn text(&self, section: &Section) -> Option<String> {
+        let (notes, options) = self.written(section)?;
+        let text = write_pattern_with(&notes, options);
         if text == "~" {
             return Some(String::new());
         }
         parse_pattern(&text, 0).is_ok().then_some(text)
     }
+
+    /// Les mêmes notes mesure par mesure : pour chaque couche du texte, le
+    /// texte de chacune de ses mesures.
+    fn measures(&self, section: &Section) -> Vec<Vec<String>> {
+        let written = self.written(section);
+        written.map_or_else(Vec::new, |(notes, options)| write_measures(&notes, options))
+    }
+}
+
+/// Début du nom des phrases d'une partie, d'après son titre.
+fn phrase_base(title: &str) -> String {
+    let name: String = section_name(title).chars().take(PHRASE_NAME).collect();
+    match name.trim_end_matches('_') {
+        "" => "phrase".to_owned(),
+        name => name.to_owned(),
+    }
+}
+
+/// Les deux motifs jouent les mêmes notes, au millionième de temps.
+fn same_notes(a: &Pattern, b: &Pattern) -> bool {
+    let rounded = |value: f64| (value * 1e6).round() as i64;
+    let notes = |pattern: &Pattern| {
+        let notes = pattern.notes.iter();
+        let mut notes: Vec<(i64, u8, i64, i64)> = notes
+            .map(|n| {
+                let velocity = rounded(f64::from(n.velocity));
+                (rounded(n.start), n.note, rounded(n.length), velocity)
+            })
+            .collect();
+        notes.sort_unstable();
+        notes
+    };
+    a.cycles == b.cycles && notes(a) == notes(b)
+}
+
+/// Écrit une fois les passages qui reviennent dans le morceau : ils
+/// deviennent des phrases, que les textes de `blocks` (par section, puis par
+/// partie) appellent là où ils étaient. Renvoie le texte du module
+/// « Phrases » et le nombre de phrases ; rien ne change si rien ne revient.
+/// `titles` : le titre de chaque partie, qui nomme ses phrases.
+fn share_phrases(
+    writers: &[Writer],
+    sections: &[Section],
+    blocks: &mut [Vec<String>],
+    titles: &[String],
+) -> (String, usize) {
+    // Les voix : chaque couche de chaque partie, section après section.
+    let mut owners: Vec<(usize, usize)> = Vec::new();
+    let mut voices: Vec<Vec<String>> = Vec::new();
+    for (part, writer) in writers.iter().enumerate() {
+        for (index, section) in sections.iter().enumerate() {
+            if blocks[index][part].is_empty() {
+                continue;
+            }
+            for layer in writer.measures(section) {
+                owners.push((index, part));
+                voices.push(layer);
+            }
+        }
+    }
+    let folded = fold(&voices);
+    if folded.phrases.is_empty() {
+        return (String::new(), 0);
+    }
+    let calls = |pieces: &[Piece]| -> Vec<usize> {
+        let pieces = pieces.iter().rev();
+        pieces
+            .filter_map(|piece| match piece {
+                Piece::Call(rank) => Some(*rank),
+                Piece::Bar(_) => None,
+            })
+            .collect()
+    };
+    // Chaque phrase porte le nom de la première partie qui l'appelle, dans
+    // l'ordre où le morceau les fait entendre.
+    let mut names: Vec<String> = vec![String::new(); folded.phrases.len()];
+    let mut order: Vec<usize> = Vec::new();
+    let mut counts: std::collections::HashMap<String, usize> = Default::default();
+    for (voice, pieces) in folded.voices.iter().enumerate() {
+        let base = phrase_base(&titles[owners[voice].1]);
+        let mut stack = calls(pieces);
+        while let Some(rank) = stack.pop() {
+            if !names[rank].is_empty() {
+                continue;
+            }
+            let count = counts.entry(base.clone()).or_default();
+            *count += 1;
+            names[rank] = format!("{base}_{count}");
+            order.push(rank);
+            stack.extend(calls(&folded.phrases[rank]));
+        }
+    }
+    let layer = |pieces: &[Piece]| {
+        let pieces = pieces.iter();
+        let measures = pieces.map(|piece| match piece {
+            Piece::Bar(text) => text.clone(),
+            Piece::Call(rank) => format!("${}", names[*rank]),
+        });
+        write_layer(measures.collect(), true)
+    };
+    let module = |kept: &[bool]| {
+        let kept = order.iter().filter(|&&rank| kept[rank]);
+        let phrases =
+            kept.map(|&rank| format!("{}:\n{}", names[rank], layer(&folded.phrases[rank])));
+        phrases.collect::<Vec<_>>().join("\n")
+    };
+    let phrases = Phrases::from_texts([module(&vec![true; names.len()]).as_str()]);
+    // Chaque texte est relu : il n'est remplacé que s'il joue les mêmes
+    // notes qu'avant.
+    let mut used = vec![false; names.len()];
+    let mut voice = 0;
+    while voice < voices.len() {
+        let (index, part) = owners[voice];
+        let until = (voice..voices.len())
+            .find(|&next| owners[next] != (index, part))
+            .unwrap_or(voices.len());
+        let layers: Vec<String> = folded.voices[voice..until]
+            .iter()
+            .map(|pieces| layer(pieces))
+            .collect();
+        let text = layers.join(",\n");
+        let before = parse_pattern(&blocks[index][part], 0);
+        let after = unfold_phrase(
+            &text,
+            false,
+            before.as_ref().map_or(4.0, |p| p.bar),
+            &phrases,
+        );
+        if let (Ok(before), Ok(after)) = (before, after)
+            && same_notes(&before, &after)
+        {
+            blocks[index][part] = text;
+            let mut stack: Vec<usize> = folded.voices[voice..until]
+                .iter()
+                .flat_map(|pieces| calls(pieces))
+                .collect();
+            while let Some(rank) = stack.pop() {
+                if !std::mem::replace(&mut used[rank], true) {
+                    stack.extend(calls(&folded.phrases[rank]));
+                }
+            }
+        }
+        voice = until;
+    }
+    let count = used.iter().filter(|used| **used).count();
+    (module(&used), count)
 }
 
 /// Garde d'un marqueur ce qui fait un nom de section : lettres, chiffres,
@@ -1008,9 +1172,12 @@ struct Strip {
 /// Traduit un fichier MIDI en patch : pour chaque partie, un « Motif » qui
 /// joue un « Instrument » (ou une « Batterie MIDI » pour le canal 10), puis
 /// un « VCA » à son nom, pour doser la partie à la main, tous vers une même
-/// « Sortie », qu'un « Vu-mètre » précède sur chaque entrée câblée. Les motifs ont tous la longueur du morceau, pour
-/// boucler ensemble ; un morceau à marqueurs, ou trop long pour un seul
-/// motif, est découpé en sections, et sa forme les enchaîne.
+/// « Sortie », qu'un « Vu-mètre » précède sur chaque entrée câblée. Les
+/// motifs ont tous la longueur du morceau, pour boucler ensemble ; un
+/// morceau à marqueurs, ou trop long pour un seul motif, est découpé en
+/// sections, et sa forme les enchaîne. Les passages qui reviennent, dans
+/// une partie ou d'une partie à l'autre, sont écrits une fois dans un
+/// module « Phrases » que les motifs appellent.
 pub fn patch_from_midi(bytes: &[u8]) -> Result<MidiImport, String> {
     let song = read_midi(bytes)?;
     let signature = song
@@ -1052,8 +1219,18 @@ pub fn patch_from_midi(bytes: &[u8]) -> Result<MidiImport, String> {
         truncated = true;
     }
     let bars = fitted.iter().map(|(section, _)| section.bars).sum::<u64>();
-    let (sections, blocks): (Vec<Section>, Vec<Vec<String>>) = fitted.into_iter().unzip();
+    let (sections, mut blocks): (Vec<Section>, Vec<Vec<String>>) = fitted.into_iter().unzip();
     let names = name_sections(&sections);
+    let title = |part: &MidiPart| -> String {
+        let instrument = INSTRUMENTS.get(usize::from(part.program)).copied();
+        match (part.name.as_str(), part.is_drums()) {
+            ("", true) => "Batterie".to_owned(),
+            ("", false) => instrument.unwrap_or("Piste").to_owned(),
+            (name, _) => name.chars().take(40).collect(),
+        }
+    };
+    let titles: Vec<String> = song.parts.iter().map(title).collect();
+    let (phrases, phrase_count) = share_phrases(&writers, &sections, &mut blocks, &titles);
     // Un seul morceau sans nom : pas de forme, le motif s'écrit d'un trait.
     let plain = sections.len() == 1 && sections[0].base.is_none();
     let texts: Vec<String> = (0..song.parts.len())
@@ -1095,6 +1272,15 @@ pub fn patch_from_midi(bytes: &[u8]) -> Result<MidiImport, String> {
         patch
             .set_form(form.join(" "))
             .map_err(|error| error.to_string())?;
+    }
+
+    // Les passages qui reviennent, écrits une fois : à gauche des motifs.
+    if phrase_count > 0 {
+        let module = patch.add_node(ModuleKind::Phrases, [-PHRASES_COLUMN, 0.0]);
+        patch.set_program(module, phrases).map_err(failed)?;
+        patch
+            .set_program_size(module, Some([300.0, 148.0]))
+            .map_err(failed)?;
     }
 
     let beats = bars as f64 * bar;
@@ -1221,12 +1407,7 @@ pub fn patch_from_midi(bytes: &[u8]) -> Result<MidiImport, String> {
         patch
             .set_param(sound, "level", level * mix.level[0].1)
             .map_err(failed)?;
-        let instrument = INSTRUMENTS.get(usize::from(part.program)).copied();
-        let name = match (part.name.as_str(), part.is_drums()) {
-            ("", true) => "Batterie".to_owned(),
-            ("", false) => instrument.unwrap_or("Piste").to_owned(),
-            (name, _) => name.chars().take(40).collect(),
-        };
+        let name = title(part);
         patch
             .set_label(pattern, Some(name.clone()))
             .map_err(failed)?;
@@ -1342,6 +1523,7 @@ pub fn patch_from_midi(bytes: &[u8]) -> Result<MidiImport, String> {
         tempo_changes,
         sections: if plain { 0 } else { sections.len() },
         signature_changes: song.signatures.len() > 1,
+        phrases: phrase_count,
     })
 }
 
@@ -1942,6 +2124,57 @@ mod tests {
         assert_eq!(patterns[0].pattern_in(&form).notes.len(), 6);
         let bass = patterns[1].pattern_in(&form);
         assert_eq!((bass.notes.len(), bass.notes[0].start), (1, 12.0));
+    }
+
+    #[test]
+    fn passages_that_come_back_are_written_once_as_phrases() {
+        // Quatre mesures jouées trois fois, une mesure à part après chacune ;
+        // une seconde piste les double, plus tard.
+        let riff = [
+            60u8, 64, 67, 72, 71, 67, 64, 62, 60, 65, 69, 72, 67, 65, 64, 62,
+        ];
+        let passage = |channel: u8, start: f64| {
+            let riff = riff.iter().enumerate();
+            riff.flat_map(move |(step, &pitch)| note(channel, start + step as f64, 1.0, pitch, 127))
+        };
+        let mut theme = vec![name("Thème")];
+        for (pass, start) in [0.0, 20.0, 40.0].into_iter().enumerate() {
+            theme.extend(passage(0, start));
+            theme.extend(note(0, start + 16.0, 4.0, 48 + pass as u8, 127));
+        }
+        let mut second = vec![name("Doublure")];
+        second.extend(passage(1, 40.0));
+        let import = patch_from_midi(&file(&[track(theme), track(second)])).unwrap();
+        assert_eq!(import.phrases, 1);
+        let patch = &import.patch;
+        // La phrase porte le nom de la première partie qui la joue.
+        let phrases = kinds(patch, ModuleKind::Phrases);
+        assert_eq!(
+            phrases[0].program(),
+            "Thème_1:\n<\n[c4 e4 g4 c5]\n[b4 g4 e4 d4]\n[c4 f4 a4 c5]\n[g4 f4 e4 d4]\n>"
+        );
+        let patterns = kinds(patch, ModuleKind::Pattern);
+        assert_eq!(
+            patterns[0].program(),
+            "<\n$Thème_1\nc3\n$Thème_1\nc#3\n$Thème_1\nd3\n>"
+        );
+        assert_eq!(patterns[1].program(), "<\n~@10\n$Thème_1\n~\n>");
+        // Les motifs jouent toujours toutes les notes, à leur place.
+        let form = patch.form();
+        let played = patterns[0].pattern_in(&form);
+        assert_eq!((played.cycles, played.notes.len()), (15, 51));
+        let at = |beats: f64| {
+            let mut notes = played.notes.iter();
+            notes.find(|n| (n.start - beats).abs() < 1e-6).unwrap().note
+        };
+        assert_eq!((at(20.0), at(35.0), at(36.0), at(55.0)), (60, 62, 49, 62));
+        let doubled = patterns[1].pattern_in(&form);
+        assert_eq!(doubled.notes.len(), 16);
+        assert!((doubled.notes[0].start - 40.0).abs() < 1e-6);
+        // Rien ne revient : pas de module « Phrases ».
+        let import = patch_from_midi(&song()).unwrap();
+        assert_eq!(import.phrases, 0);
+        assert!(kinds(&import.patch, ModuleKind::Phrases).is_empty());
     }
 
     #[test]

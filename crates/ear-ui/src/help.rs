@@ -130,8 +130,9 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
              ouvre une phrase, jusqu'à la suivante ; son texte s'écrit comme un motif, ou \
              comme un rythme pour une phrase de percussions. Dans un motif, « $nom » joue \
              la phrase, « $nom+12 » la transpose de douze demi-tons vers le haut, et tout \
-             ce qui vaut pour un groupe vaut pour elle (« $nom*2 », « $nom:v0.5 »). Une \
-             phrase peut en appeler une autre. Corriger une phrase la corrige partout où \
+             ce qui vaut pour un groupe vaut pour elle (« $nom*2 », « $nom:v0.5 »). Dans \
+             une alternance, elle tient toutes ses mesures : « <$couplet $refrain> » les \
+             enchaîne. Une phrase peut en appeler une autre. Corriger une phrase la corrige partout où \
              elle est appelée. Le texte s'applique par Ctrl+Entrée (⌘+Entrée) ou en \
              quittant le champ. Sous le texte, un aperçu dessine la phrase où se trouve \
              le curseur, ou celle dont on clique le nom : ses notes sur une grille, sa \
@@ -658,6 +659,11 @@ const PATTERN_RULES: Rules = &[
             (
                 "$theme*2  [$theme, $basse]  $theme:v0.5",
                 "Tout ce qui vaut pour un groupe vaut pour une phrase.",
+            ),
+            (
+                "<$couplet $refrain!2>",
+                "Dans une alternance, chaque phrase tient toutes ses mesures : elles \
+                 s'enchaînent.",
             ),
         ],
     ),
@@ -1528,7 +1534,8 @@ pub(crate) fn show_general_help(ui: &mut Ui) {
          Volume, expression, panoramique, pitch bend et réverbération des canaux sont \
          repris : en réglages, ou en modules Courbe quand ils bougent. Les marqueurs du \
          fichier, ou la longueur d'un morceau trop long pour un seul motif, en font les \
-         sections de la forme. « Annuler » rend le projet d'avant.",
+         sections de la forme. Les passages qui reviennent sont écrits une fois dans un \
+         module Phrases, et les motifs les appellent. « Annuler » rend le projet d'avant.",
         "« ? » en haut d'un module : son aide. « − » / « + » : masquer ou afficher ses \
          réglages. « × » : le supprimer.",
     ] {

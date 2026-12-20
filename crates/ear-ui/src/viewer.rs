@@ -2791,6 +2791,7 @@ const PHRASES_SYNTAX: &str = "Des suites de notes nommées, que les motifs appel
     theme: c4 e4 g4 c5 : une ligne « nom: » ouvre une phrase, jusqu'à la suivante\n\
     le texte d'une phrase s'écrit comme un motif, ou comme un rythme\n\
     dans un Motif : $theme la joue, $theme+12 la transpose, $theme*2 l'accélère\n\
+    <$couplet $refrain> : dans une alternance, chaque phrase tient toutes ses mesures\n\
     basse: $theme-24 : une phrase peut en appeler une autre\n\
     // commentaire\n\
     Ctrl+Entrée (⌘+Entrée) ou un clic ailleurs : appliquer";

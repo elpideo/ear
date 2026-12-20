@@ -16,6 +16,7 @@ mod pattern;
 mod percussion;
 mod phrases;
 mod program;
+mod repeats;
 mod script;
 
 use std::collections::BTreeMap;

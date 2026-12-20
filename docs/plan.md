@@ -214,8 +214,12 @@ autonome »).
   que les motifs et les percussions appellent (`$theme`, `$theme+12`)
 - [x] Phrases : aperçu de la phrase dans son module (grille de ses notes,
   longueur, étendue), en lecture seule
-- [ ] Phrases : import MIDI qui repère les passages identiques et en fait
-  des phrases
+- [x] Phrases : dans une alternance, une phrase tient toutes ses mesures
+  (`<$couplet $refrain>`)
+- [x] Import MIDI : les passages qui reviennent deviennent des phrases,
+  écrites une fois et appelées par les motifs
+- [ ] Import MIDI : reconnaître un passage transposé ou joué à une autre
+  vélocité (`$theme+12`, `$theme:v0.6`)
 - [ ] Segment joué allumé dans le texte des courbes et des horloges autres
   que le tempo du patch
 - [x] Module « Sortie » : choix de la sortie audio, ouverte à sa fréquence
