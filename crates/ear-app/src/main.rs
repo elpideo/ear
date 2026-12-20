@@ -14,7 +14,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use ear_engine::{EngineHandle, engine};
-use ear_host::{Recorders, forward_changes, read_meters};
+use ear_host::{Auditioner, Recorders, forward_changes, read_meters};
 use ear_patch::{ModuleKind, Node, Patch, PlaybackLoop, TEMPO_RANGE};
 use ear_ui::{Devices, PatchEditor};
 use eframe::egui;
@@ -218,6 +218,8 @@ struct EarApp {
     /// Télécommande du moteur qui joue, partagée avec les claviers MIDI.
     handle: Arc<Mutex<EngineHandle>>,
     output: Option<AudioOutput>,
+    /// Joue une phrase seule, par-dessus le patch, sur la sortie ouverte.
+    audition: Option<Auditioner>,
     /// Sortie demandée lors de la dernière ouverture.
     opened_for: Option<Option<String>>,
     /// Problème de sortie audio à signaler.
@@ -264,6 +266,7 @@ impl EarApp {
             .and_then(|json| Patch::from_json(&json).ok())
             .unwrap_or_else(Patch::default_synth);
         let mut editor = PatchEditor::new(&patch, data_dir().join("Presets"));
+        editor.set_audition_available(true);
         // La barre d'outils va au-dessus de celle de lecture, qui prend les
         // boutons d'édition.
         editor.set_separate_toolbar(true);
@@ -281,6 +284,7 @@ impl EarApp {
             patch,
             handle: Arc::new(Mutex::new(handle)),
             output: None,
+            audition: None,
             opened_for: None,
             audio_problem: None,
             input: None,
@@ -327,6 +331,8 @@ impl EarApp {
         }
         // L'ancienne sortie se ferme avant d'ouvrir la nouvelle.
         self.output = None;
+        self.audition = None;
+        self.editor.stop_audition();
         self.opened_for = Some(wanted.clone());
         let opened = match audio::open_output(wanted.as_deref(), surround, &self.patch, &self.feed)
         {
@@ -342,7 +348,9 @@ impl EarApp {
             Err(error) => Err(error),
         };
         match opened {
-            Ok((output, handle)) => {
+            Ok((output, engines)) => {
+                let handle = engines.patch;
+                self.audition = Some(Auditioner::new(engines.audition));
                 self.recorders
                     .set_engine(handle.shared_meters(), output.sample_rate);
                 let mut shared = self.handle.lock();
@@ -905,6 +913,11 @@ impl eframe::App for EarApp {
             &changes,
             &mut self.resync,
         );
+        match &mut self.audition {
+            Some(audition) => audition.follow(&mut self.editor, &changes),
+            // Pas de sortie : rien ne peut jouer la phrase.
+            None => self.editor.stop_audition(),
+        }
         if changes.contains(&ear_ui::Change::AllNotesOff) {
             self.midi_out.silence();
         }

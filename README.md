@@ -329,7 +329,16 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   le module dessine la phrase où se trouve le curseur, ou celle dont on
   clique le nom : ses notes sur une grille, sa longueur en mesures et
   l'étendue de ses notes, les phrases qu'elle appelle comprises. Cet aperçu
-  ne se modifie pas.
+  ne se modifie pas. Dans l'application, **▶** joue cette phrase seule, sans
+  lancer la lecture ni toucher au reste du patch, et **■** l'arrête ;
+  « Boucle », cochée d'office, la fait reprendre sans fin, sinon elle joue
+  une fois. Le menu d'à côté choisit ce qui la joue : un instrument de
+  General MIDI, ou une boîte à rythmes du module « Percussions » (808, 909).
+  Une phrase écrite en `bd sd` est toujours jouée par une boîte à rythmes ;
+  une phrase en notes qu'une « Batterie MIDI » joue dans le morceau garde sa
+  batterie, et une boîte à rythmes joue des notes par la batterie de General
+  MIDI qui lui ressemble. L'écoute suit le tempo et la mesure du morceau. Le
+  plugin ne l'a pas encore.
 - La **frise** montre le morceau dans le temps : en haut ses sections, puis
   une ligne par « Motif », « Percussions » ou « Piano roll » (ceux des
   groupes compris), avec ses notes là où elles jouent. Un clic dans la

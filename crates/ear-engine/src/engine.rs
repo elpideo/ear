@@ -145,6 +145,14 @@ impl EngineHandle {
             .map_err(|_| EngineError::QueueFull)
     }
 
+    /// Attend désormais, à chaque patch reçu, que ses instruments soient
+    /// entièrement prêts, au lieu de les laisser arriver pendant la lecture :
+    /// pour un moteur qui joue aussitôt un passage court, dont les premières
+    /// notes ne doivent pas manquer.
+    pub fn wait_for_instruments(&mut self) {
+        self.samples = SampleCache::complete();
+    }
+
     /// Change un paramètre sans recompiler. `param` est le rang du paramètre
     /// dans [`ear_patch::ModuleKind::params`].
     pub fn set_param(&mut self, node: NodeId, param: usize, value: f32) -> Result<(), EngineError> {

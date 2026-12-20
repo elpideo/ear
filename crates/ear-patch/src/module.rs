@@ -850,6 +850,13 @@ const DRUM_KIT_PARAMS: &[Param] = &[
     Param::continuous("level", "Niveau", 0.0, 2.0, 1.0, "", Linear),
     Param::continuous("tune", "Accord", -24.0, 24.0, 0.0, "dt", Linear),
 ];
+/// Ce qui joue une phrase qu'on écoute seule (voir
+/// [`crate::Patch::audition`]), et si elle tourne en boucle : rien de cela ne
+/// change le son du morceau.
+const PHRASES_PARAMS: &[Param] = &[
+    Param::choice("program", "Instrument", crate::PHRASE_SOUNDS, 0).structural(),
+    Param::choice("loop", "Boucle", NO_YES, 1).structural(),
+];
 const INSTRUMENT_PARAMS: &[Param] = &[
     Param::choice("program", "Instrument", crate::INSTRUMENTS, 0).structural(),
     Param::continuous("level", "Niveau", 0.0, 2.0, 1.0, "", Linear),
@@ -1255,10 +1262,10 @@ impl ModuleKind {
             ModuleKind::Sequencer => SEQUENCER_PARAMS,
             ModuleKind::PianoRoll => PIANO_ROLL_PARAMS,
             ModuleKind::Pattern => PATTERN_PARAMS,
+            ModuleKind::Phrases => PHRASES_PARAMS,
             ModuleKind::SubPatch
             | ModuleKind::SubInput
             | ModuleKind::SubOutput
-            | ModuleKind::Phrases
             | ModuleKind::Meter => &[],
             ModuleKind::Scope => SCOPE_PARAMS,
             ModuleKind::Recorder | ModuleKind::SurroundRecorder => RECORDER_PARAMS,

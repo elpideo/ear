@@ -3,6 +3,7 @@
 //! Le patch sérialisé est la seule source de vérité du projet : le moteur
 //! audio ne connaît que lui, l'interface ne fait que le lire et le modifier.
 
+mod audition;
 mod connector;
 mod error;
 mod factory;
@@ -23,11 +24,12 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+pub use audition::{Audition, AuditionSound};
 pub use connector::{Connector, PortInfo};
 pub use error::PatchError;
 pub use factory::factory_presets;
 pub use form::{DEFAULT_SECTION_BARS, Form, FormPart, MAX_SONG_BARS, TimeSignature, parse_form};
-pub use instrument::{INSTRUMENT_FAMILIES, INSTRUMENTS, instrument_family};
+pub use instrument::{INSTRUMENT_FAMILIES, INSTRUMENTS, PHRASE_SOUNDS, instrument_family};
 pub use midi_file::{MidiImport, MidiPart, MidiSong, patch_from_midi, read_midi};
 pub use module::{
     CLOCK_WRAP, HARMONICS, KEYBOARD_OCTAVE_CENTER, KEYBOARD_OCTAVES, KEYBOARD_VOICES,

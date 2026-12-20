@@ -136,7 +136,15 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
              elle est appelée. Le texte s'applique par Ctrl+Entrée (⌘+Entrée) ou en \
              quittant le champ. Sous le texte, un aperçu dessine la phrase où se trouve \
              le curseur, ou celle dont on clique le nom : ses notes sur une grille, sa \
-             longueur et l'étendue de ses notes ; il ne se modifie pas.",
+             longueur et l'étendue de ses notes ; il ne se modifie pas. Dans \
+             l'application, « ▶ » joue cette phrase seule, sans lancer la lecture ni \
+             toucher au reste du patch ; « ■ » l'arrête. « Boucle », cochée d'office, la \
+             fait reprendre sans fin ; décochée, elle joue une fois. Le menu d'à côté \
+             choisit ce qui la joue : un instrument de General MIDI, ou une boîte à \
+             rythmes du module « Percussions » (808, 909). Une phrase écrite pour ce \
+             module (« bd sd ») est toujours jouée par une boîte à rythmes ; une phrase \
+             en notes qu'une « Batterie MIDI » joue dans le morceau garde sa batterie, et \
+             une boîte à rythmes joue des notes par la batterie qui lui ressemble.",
             "Aucun câble : le module ne joue rien lui-même. Posez-le près des motifs qui \
              s'en servent. Ses phrases valent pour tout le morceau, groupes compris ; un \
              nom écrit dans deux modules désigne la première phrase. Coupé, le module \
@@ -1125,6 +1133,15 @@ pub(crate) fn param_help(kind: ModuleKind, param: &str) -> Option<&'static str> 
         (ModuleKind::FilteredNoise, "tracking") => {
             "Part de la hauteur suivie par les deux bandes : à 1, elles sont centrées sur \
              la note ; à 0, elles restent calées sur le do central."
+        }
+        (ModuleKind::Phrases, "program") => {
+            "Ce qui joue une phrase écoutée seule (« ▶ » sous le texte) : un instrument de \
+             General MIDI, ou une boîte à rythmes du module « Percussions ». Il ne change \
+             rien au son du morceau."
+        }
+        (ModuleKind::Phrases, "loop") => {
+            "Cochée, la phrase écoutée seule reprend jusqu'à « ■ » ; sinon, elle joue une \
+             fois."
         }
         (ModuleKind::Instrument, "program") => {
             "Instrument joué, dans l'ordre de General MIDI : le rang 0 est le programme 1."

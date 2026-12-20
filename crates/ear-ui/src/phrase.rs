@@ -1,14 +1,40 @@
 //! Aperçu d'une phrase dans son module « Phrases » : ses notes sur une
 //! grille, le temps de gauche à droite et la hauteur de bas en haut. Il ne
-//! se modifie pas : la phrase s'écrit dans le texte.
+//! se modifie pas : la phrase s'écrit dans le texte. Quand l'hôte sait la
+//! jouer, un bouton la fait entendre seule, avec l'instrument choisi à côté.
 
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use ear_patch::{DRUMS, Form, Pattern, ProgramError, SectionBlock, note_name};
+use ear_patch::{
+    AuditionSound, DRUMS, Form, MIDI_KITS, Pattern, ProgramError, SectionBlock, note_name,
+};
 use egui::{Align, Align2, Color32, FontId, Layout, Sense, Stroke, Ui, pos2, vec2};
 
 use crate::theme::ACCENT;
+use crate::viewer::{Listened, instrument_menu};
+
+/// De quoi écouter une phrase seule, depuis son module.
+pub(crate) struct Listen<'a> {
+    /// Son choisi sur le module, par son rang dans
+    /// [`ear_patch::PHRASE_SOUNDS`], et si l'écoute tourne en boucle.
+    pub program: usize,
+    pub looping: bool,
+    /// Le texte affiché est celui du patch : il peut être joué.
+    pub ready: bool,
+    /// Phrase de ce module qu'on écoute en ce moment.
+    pub listened: Option<&'a Listened>,
+}
+
+/// Ce que demande un geste sur l'aperçu.
+pub(crate) enum PreviewAction {
+    /// Lancer l'écoute de cette phrase, ou l'arrêter.
+    Toggle(String),
+    /// Changer d'instrument.
+    Program(usize),
+    /// Écouter en boucle, ou une seule fois.
+    Loop(bool),
+}
 
 /// Hauteur de la grille, avant mise à l'échelle.
 const HEIGHT: f32 = 64.0;
@@ -92,7 +118,8 @@ fn rows(pattern: &Pattern, drums: bool) -> (Vec<u8>, usize) {
 /// champ : la phrase où se trouve le curseur (`cursor`, en octets), ou celle
 /// choisie d'un clic sur son nom. Les phrases qu'elle appelle sont celles du
 /// morceau. `quiet` : le texte a déjà une erreur affichée, celle de l'aperçu
-/// ferait double emploi.
+/// ferait double emploi. Avec `listen`, un bouton joue la phrase seule, à côté
+/// du choix de son instrument ; le geste fait est renvoyé.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn phrase_preview(
     ui: &mut Ui,
@@ -104,9 +131,10 @@ pub(crate) fn phrase_preview(
     width: f32,
     scale: f32,
     quiet: bool,
-) {
+    listen: Option<Listen>,
+) -> Option<PreviewAction> {
     if blocks.is_empty() {
-        return;
+        return None;
     }
     let chosen_id = memory.with("chosen");
     let mut chosen = ui.data(|d| d.get_temp::<usize>(chosen_id)).unwrap_or(0);
@@ -141,9 +169,60 @@ pub(crate) fn phrase_preview(
                 let text = format!("{name} : {}", error.message);
                 ui.label(small(&text).color(ui.visuals().warn_fg_color));
             }
-            return;
+            return None;
         }
     };
+    let playing = listen.as_ref().and_then(|listen| listen.listened);
+    let playing = playing.filter(|listened| listened.name == name);
+    let mut action = None;
+    if let Some(listen) = &listen {
+        ui.horizontal_wrapped(|ui| {
+            let (label, hint) = match playing {
+                Some(_) => ("■", "Arrêter l'écoute."),
+                None => ("▶", "Écouter cette phrase seule, sans le reste du patch."),
+            };
+            let button =
+                ui.add_enabled(listen.ready || playing.is_some(), egui::Button::new(label));
+            let unready = "Appliquez d'abord le texte (Ctrl+Entrée) ; un module coupé ne joue pas.";
+            if button
+                .on_hover_text(hint)
+                .on_disabled_hover_text(unready)
+                .clicked()
+            {
+                action = Some(PreviewAction::Toggle(name.to_owned()));
+            }
+            // Une phrase écrite pour le module « Percussions » est jouée par
+            // lui : sans boîte à rythmes choisie, par la première.
+            let sets = ear_patch::INSTRUMENTS.len();
+            let shown = match drums && listen.program < sets {
+                true => sets,
+                false => listen.program,
+            };
+            let hint = "Ce qui joue la phrase à l'écoute, sans rien changer au morceau : un \
+                        instrument de General MIDI, ou une boîte à rythmes du module \
+                        « Percussions ». Une phrase écrite pour ce module (bd sd…) est \
+                        toujours jouée par une boîte à rythmes ; une phrase en notes qu'une \
+                        batterie joue dans le morceau garde sa batterie.";
+            let chosen = instrument_menu(ui, shown, hint, true);
+            action = chosen.map(PreviewAction::Program).or(action.take());
+            let mut looping = listen.looping;
+            let tick = ui.checkbox(&mut looping, small("Boucle"));
+            tick.on_hover_text(
+                "Cochée : la phrase reprend jusqu'à « ■ ». Sinon, elle joue une fois.",
+            );
+            if looping != listen.looping {
+                action = Some(PreviewAction::Loop(looping));
+            }
+            // La batterie du morceau l'emporte sur le son choisi.
+            if let Some(AuditionSound::Kit(kit)) = playing.map(|listened| listened.sound)
+                && listen.program < sets
+            {
+                let kit = MIDI_KITS.get(kit).copied().unwrap_or("?");
+                ui.label(small(&format!("Batterie : {kit}")).weak())
+                    .on_hover_text("Une batterie joue cette phrase dans le morceau.");
+            }
+        });
+    }
     ui.label(small(&summary(name, pattern, drums)).weak());
 
     let (rect, response) = ui.allocate_exact_size(vec2(width, HEIGHT * scale), Sense::hover());
@@ -205,6 +284,12 @@ pub(crate) fn phrase_preview(
         let fill = Color32::from_gray(38).lerp_to_gamma(ACCENT, 0.3 + 0.7 * note.velocity);
         painter.rect_filled(bar, scale, fill);
     }
+    // L'écoute en cours : là où elle en est.
+    let playhead = playing.and_then(|listened| listened.playhead);
+    if let Some(beats) = playhead.filter(|beats| *beats < length) {
+        let line = Stroke::new(1.5 * scale, Color32::from_gray(230));
+        painter.vline(x_of(beats), rect.y_range(), line);
+    }
     // Sous le pointeur : la hauteur de la rangée, et le temps.
     if let Some(at) = response.hover_pos() {
         let row = ((rect.bottom() - at.y) / row_height) as usize;
@@ -222,4 +307,5 @@ pub(crate) fn phrase_preview(
         let text = pitch.map_or(place.clone(), |pitch| format!("{pitch} · {place}"));
         response.on_hover_text_at_pointer(text);
     }
+    action
 }

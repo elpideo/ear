@@ -56,6 +56,32 @@ pub enum Change {
     /// La lecture se place à tant de temps du début du morceau, et c'est de
     /// là qu'elle partira.
     Seek(f64),
+    /// L'écoute d'une phrase seule commence, change ou s'arrête : voir
+    /// [`PatchEditor::audition`].
+    Audition,
+}
+
+/// Phrase qu'on écoute seule, depuis son module « Phrases ».
+struct Listening {
+    /// Niveau du module, puis le module, et le nom de la phrase.
+    path: Vec<NodeId>,
+    node: NodeId,
+    name: String,
+    audition: ear_patch::Audition,
+}
+
+/// Écoute de la phrase `name`, avec l'instrument choisi sur le module
+/// « Phrases » `node` du niveau `path`.
+fn audition_of(
+    patch: &Patch,
+    path: &[NodeId],
+    node: NodeId,
+    name: &str,
+) -> Option<ear_patch::Audition> {
+    let node = patch.subpatch(path)?.node(node)?;
+    let sound = node.param("program").unwrap_or(0.0).max(0.0) as usize;
+    let looping = node.param("loop").is_none_or(|value| value >= 0.5);
+    patch.audition(name, sound, looping)
 }
 
 const UNDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Z);
@@ -124,6 +150,13 @@ pub struct PatchEditor {
     takes: Vec<(Vec<NodeId>, NodeId, String)>,
     /// Programme de tempo en cours : tempo joué et segment joué.
     program_reading: Option<(f64, usize)>,
+    /// Phrase écoutée seule, et le numéro de cette écoute.
+    listening: Option<Listening>,
+    audition_run: u64,
+    /// Position de l'écoute, donnée par l'hôte.
+    audition_playhead: Option<f64>,
+    /// L'hôte sait jouer une phrase seule.
+    audition_available: bool,
     /// Position de lecture de chaque motif du niveau affiché, en temps
     /// depuis le début de sa boucle.
     pattern_positions: HashMap<NodeId, f64>,
@@ -315,6 +348,10 @@ impl PatchEditor {
             heard: HashMap::new(),
             takes: Vec::new(),
             program_reading: None,
+            listening: None,
+            audition_run: 0,
+            audition_playhead: None,
+            audition_available: false,
             pattern_positions: HashMap::new(),
             curve_segments: HashMap::new(),
             driven_params: HashMap::new(),
@@ -362,6 +399,78 @@ impl PatchEditor {
     /// et son identifiant (absent s'il n'entend rien).
     pub fn set_heard(&mut self, heard: HashMap<(Vec<NodeId>, NodeId), u8>) {
         self.heard = heard;
+    }
+
+    /// L'hôte sait jouer une phrase seule, à part du patch (voir
+    /// [`PatchEditor::audition`]) : les modules « Phrases » montrent alors de
+    /// quoi l'écouter.
+    pub fn set_audition_available(&mut self, available: bool) {
+        self.audition_available = available;
+    }
+
+    /// Patch à jouer à part pour écouter une phrase seule, et le numéro de
+    /// cette écoute : il change quand elle doit reprendre au début. `None` :
+    /// rien à jouer. [`Change::Audition`] signale chaque changement.
+    pub fn audition(&self) -> Option<(&Patch, u64)> {
+        let listening = self.listening.as_ref()?;
+        Some((&listening.audition.patch, self.audition_run))
+    }
+
+    /// Donne la position de l'écoute en cours, en temps depuis son début
+    /// (`None` : pas encore lancée). Arrivée au bout de la phrase, elle
+    /// s'arrête.
+    pub fn set_audition_playhead(&mut self, beats: Option<f64>) {
+        self.audition_playhead = beats;
+    }
+
+    /// Arrête l'écoute d'une phrase : l'hôte ne peut plus la jouer.
+    pub fn stop_audition(&mut self) {
+        self.listening = None;
+        self.audition_playhead = None;
+    }
+
+    /// Lance l'écoute de la phrase `name` du module `node` du niveau
+    /// affiché, ou l'arrête si c'est elle qu'on écoute.
+    pub fn toggle_audition(&mut self, node: NodeId, name: String, patch: &Patch) {
+        let same = |l: &Listening| l.path == self.path && l.node == node && l.name == name;
+        if self.listening.as_ref().is_some_and(same) {
+            self.stop_audition();
+            return;
+        }
+        self.stop_audition();
+        let path = self.path.clone();
+        match audition_of(patch, &path, node, &name) {
+            Some(audition) => {
+                self.audition_run += 1;
+                self.listening = Some(Listening {
+                    path,
+                    node,
+                    name,
+                    audition,
+                });
+            }
+            None => self.status = Some(format!("La phrase « {name} » ne se lit pas.")),
+        }
+    }
+
+    /// Suit le patch pendant l'écoute d'une phrase : le texte ou
+    /// l'instrument a pu changer. Renvoie `true` si l'écoute change.
+    fn refresh_audition(&mut self, patch: &Patch) -> bool {
+        let Some(listening) = &mut self.listening else {
+            return false;
+        };
+        let fresh = audition_of(patch, &listening.path, listening.node, &listening.name);
+        match fresh {
+            Some(fresh) if fresh == listening.audition => false,
+            Some(fresh) => {
+                listening.audition = fresh;
+                true
+            }
+            None => {
+                self.stop_audition();
+                true
+            }
+        }
     }
 
     /// Donne la position de lecture du patch, en temps (`None` à l'arrêt) :
@@ -1457,6 +1566,25 @@ impl PatchEditor {
         // affiché.
         let form_text = patch.form_text().to_owned();
         let form = patch.form();
+        // La phrase écoutée, si son module est à ce niveau.
+        let listen = self.audition_available.then(|| {
+            let here = self.listening.as_ref();
+            let here = here.filter(|listening| listening.path == self.path);
+            here.map(|listening| viewer::Listened {
+                node: listening.node,
+                name: listening.name.clone(),
+                sound: listening.audition.sound,
+                // En boucle, la position revient au début avec la phrase.
+                playhead: self.audition_playhead.map(|beats| {
+                    let length = listening.audition.length;
+                    match listening.audition.looping && length > 0.0 {
+                        true => beats % length,
+                        false => beats,
+                    }
+                }),
+            })
+        });
+        let mut listen_request = None;
         if let Some(current) = patch.subpatch_mut(&self.path) {
             let mut removal = None;
             let view = self.view_id();
@@ -1505,6 +1633,8 @@ impl PatchEditor {
                 takes: &takes,
                 heard: &heard,
                 key_action: &mut key_action,
+                listen,
+                listen_request: &mut listen_request,
             };
             let style = SnarlStyle {
                 collapsible: Some(false),
@@ -1599,6 +1729,34 @@ impl PatchEditor {
             None => {}
         }
         changes.extend(self.receive_dialog(patch));
+        // L'écoute d'une phrase : lancée ou arrêtée d'un clic, tenue à jour
+        // quand le patch change, et, sans boucle, arrêtée une demi-mesure
+        // après sa fin, le temps que les dernières notes s'éteignent.
+        let listened = self.listening.is_some();
+        let mut audition_changed = false;
+        if let Some((node, name)) = listen_request {
+            self.toggle_audition(node, name, patch);
+            audition_changed = true;
+        } else if changes.contains(&Change::Structure) {
+            audition_changed = self.refresh_audition(patch);
+        }
+        let over = self.listening.as_ref().is_some_and(|listening| {
+            if listening.audition.looping {
+                return false;
+            }
+            let end = listening.audition.length + patch.bar() / 2.0;
+            self.audition_playhead.is_some_and(|beats| beats >= end)
+        });
+        if over {
+            self.stop_audition();
+            audition_changed = true;
+        }
+        if audition_changed && (listened || self.listening.is_some()) {
+            changes.push(Change::Audition);
+        }
+        if self.listening.is_some() {
+            ui.ctx().request_repaint();
+        }
         // Un module supprimé ou regroupé dans un sous-patch emporte ses
         // macros : le patch principal, qui les porte, ne l'a pas vu passer.
         // De même, une prise intérieure disparue emporte son connecteur et

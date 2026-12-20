@@ -85,14 +85,14 @@ fn surround_config(
 /// Ouvre la sortie `name` (`None` : celle du système) à sa fréquence
 /// actuelle, et y fait jouer un moteur neuf chargé de `patch`. Avec
 /// `surround`, la sortie s'ouvre en 5.1 si elle le peut. Renvoie la sortie
-/// et la télécommande du moteur ; `feed` reçoit de quoi lui donner le son du
-/// micro.
+/// et les télécommandes de ses moteurs ; `feed` reçoit de quoi donner au
+/// premier le son du micro.
 pub fn open_output(
     name: Option<&str>,
     surround: bool,
     patch: &Patch,
     feed: &SharedFeed,
-) -> Result<(AudioOutput, EngineHandle), String> {
+) -> Result<(AudioOutput, Engines), String> {
     let host = cpal::default_host();
     let device = match name {
         Some(name) => host
@@ -113,9 +113,9 @@ pub fn open_output(
     if let Some(wide) = wide {
         let config = if surround { &wide } else { &current };
         match start(&device, &device_name, config, patch, feed) {
-            Ok((mut output, handle)) => {
+            Ok((mut output, engines)) => {
                 output.surround_capable = true;
-                return Ok((output, handle));
+                return Ok((output, engines));
             }
             // Six canaux annoncés mais refusés : on se contente du réglage
             // actuel.
@@ -126,19 +126,31 @@ pub fn open_output(
     start(&device, &device_name, &current, patch, feed)
 }
 
-/// Fait jouer un moteur neuf sur `device`, réglé par `config`.
+/// Télécommandes des moteurs d'une sortie.
+pub struct Engines {
+    /// Le moteur qui joue le patch.
+    pub patch: EngineHandle,
+    /// Celui qui joue une phrase seule, par-dessus (voir
+    /// [`ear_host::Auditioner`]).
+    pub audition: EngineHandle,
+}
+
+/// Fait jouer un moteur neuf sur `device`, réglé par `config`, et un second
+/// pour l'écoute d'une phrase seule.
 fn start(
     device: &cpal::Device,
     name: &str,
     config: &SupportedStreamConfig,
     patch: &Patch,
     feed: &SharedFeed,
-) -> Result<(AudioOutput, EngineHandle), String> {
+) -> Result<(AudioOutput, Engines), String> {
     let sample_rate = config.sample_rate().0;
+    let (audition, extra) = engine(sample_rate as f32);
     let (handle, mut engine) = engine(sample_rate as f32);
     engine.install(compile(patch).map_err(|e| e.to_string())?);
     let (input, tap) = audio_input(sample_rate as f32);
     engine.set_input(tap);
+    let engine = (engine, extra);
     let failed = Arc::new(AtomicBool::new(false));
     let format = config.sample_format();
     let config = config.config();
@@ -160,17 +172,21 @@ fn start(
             surround_capable: usize::from(config.channels) >= SURROUND_CHANNELS,
             failed,
         },
-        handle,
+        Engines {
+            patch: handle,
+            audition,
+        },
     ))
 }
 
 /// Crée le flux. Sur une sortie d'au moins six canaux, le moteur calcule les
 /// canaux du 5.1, recopiés dans l'ordre sur les six premiers ; ailleurs, la
-/// gauche et la droite, sur les deux premiers. Les autres restent muets.
+/// gauche et la droite, sur les deux premiers. Les autres restent muets. Le
+/// second moteur, celui de l'écoute, s'ajoute à la gauche et à la droite.
 fn build<T>(
     device: &cpal::Device,
     config: &cpal::StreamConfig,
-    mut engine: Engine,
+    (mut engine, mut audition): (Engine, Engine),
     failed: Arc<AtomicBool>,
 ) -> Result<cpal::Stream, String>
 where
@@ -179,6 +195,7 @@ where
     let channels = usize::from(config.channels.max(1));
     // Alloués ici : le fil audio n'alloue jamais.
     let mut buffers: [Vec<f32>; SURROUND_CHANNELS] = std::array::from_fn(|_| vec![0.0; CHUNK]);
+    let mut extra: [Vec<f32>; 2] = std::array::from_fn(|_| vec![0.0; CHUNK]);
     device
         .build_output_stream(
             config,
@@ -191,6 +208,13 @@ where
                     } else {
                         let [left, right, ..] = &mut buffers;
                         engine.process_stereo(&mut left[..count], &mut right[..count]);
+                    }
+                    let [left, right] = &mut extra;
+                    audition.process_stereo(&mut left[..count], &mut right[..count]);
+                    for (buffer, added) in buffers.iter_mut().zip(&extra) {
+                        for (sample, added) in buffer.iter_mut().zip(&added[..count]) {
+                            *sample += added;
+                        }
                     }
                     for (i, frame) in frames.chunks_mut(channels).enumerate() {
                         for (channel, sample) in frame.iter_mut().enumerate() {

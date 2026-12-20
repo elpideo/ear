@@ -96,6 +96,8 @@ fn act(
         takes: &[],
         heard: &heard,
         key_action: &mut None,
+        listen: None,
+        listen_request: &mut None,
     };
     gesture(&mut viewer, &mut editor.snarl);
     viewer.apply_removal(&mut editor.snarl);
@@ -2693,4 +2695,64 @@ fn a_phrases_module_shows_the_notes_of_a_phrase() {
         texts(&seen)
     );
     assert_eq!(notes(&seen), 0);
+}
+
+#[test]
+fn a_phrase_is_listened_to_alone_until_its_end() {
+    let ctx = egui::Context::default();
+    let mut patch = Patch::new();
+    let phrases = patch.add_node(ModuleKind::Phrases, [0.0, 0.0]);
+    patch
+        .set_program(phrases, "theme: c4 e4 g4 c5\nrythme: bd sd".to_owned())
+        .unwrap();
+    let mut editor = editor(&patch);
+    // Sans hôte pour la jouer, puis avec : rien ne change au patch.
+    assert!(frame(&ctx, &mut editor, &mut patch).is_empty());
+    editor.set_audition_available(true);
+    assert!(frame(&ctx, &mut editor, &mut patch).is_empty());
+    assert!(editor.audition().is_none());
+
+    // En boucle, comme un module neuf, l'écoute ne s'arrête pas d'elle-même.
+    editor.toggle_audition(phrases, "theme".to_owned(), &patch);
+    editor.set_audition_playhead(Some(100.0));
+    assert!(frame(&ctx, &mut editor, &mut patch).is_empty());
+    assert!(editor.audition().is_some());
+    editor.toggle_audition(phrases, "theme".to_owned(), &patch);
+    editor.set_audition_playhead(None);
+    patch.set_param(phrases, "loop", 0.0).unwrap();
+    editor.rebuild(&patch);
+
+    editor.toggle_audition(phrases, "theme".to_owned(), &patch);
+    let (played, run) = editor.audition().unwrap();
+    let instrument = |patch: &Patch| {
+        let mut nodes = patch.nodes().iter();
+        let node = nodes.find(|node| node.kind == ModuleKind::Instrument);
+        node.and_then(|node| node.param("program"))
+    };
+    assert_eq!(instrument(played), Some(0.0));
+    assert!(frame(&ctx, &mut editor, &mut patch).is_empty());
+    // L'instrument choisi sur le module change celui de l'écoute, qui ne
+    // repart pas du début.
+    patch.set_param(phrases, "program", 40.0).unwrap();
+    assert!(editor.refresh_audition(&patch));
+    assert!(!editor.refresh_audition(&patch));
+    let (played, again) = editor.audition().unwrap();
+    assert_eq!((instrument(played), again), (Some(40.0), run));
+    // Une mesure de quatre temps : l'écoute tient jusqu'à sa fin, et une
+    // demi-mesure de plus.
+    editor.set_audition_playhead(Some(5.9));
+    assert!(frame(&ctx, &mut editor, &mut patch).is_empty());
+    editor.set_audition_playhead(Some(6.0));
+    assert_eq!(frame(&ctx, &mut editor, &mut patch), [Change::Audition]);
+    assert!(editor.audition().is_none());
+
+    // Une autre phrase : une autre écoute. La même : elle s'arrête.
+    editor.toggle_audition(phrases, "rythme".to_owned(), &patch);
+    let (played, next) = editor.audition().unwrap();
+    assert!(next != run && instrument(played).is_none());
+    editor.toggle_audition(phrases, "rythme".to_owned(), &patch);
+    assert!(editor.audition().is_none());
+    // Une phrase qui n'existe pas : rien à jouer, et on le dit.
+    editor.toggle_audition(phrases, "absente".to_owned(), &patch);
+    assert!(editor.audition().is_none() && editor.status.is_some());
 }

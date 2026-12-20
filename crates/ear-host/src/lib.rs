@@ -48,6 +48,75 @@ pub fn forward_changes(
     handle.collect_garbage();
 }
 
+/// Écoute d'une phrase seule : un second moteur, mêlé à la sortie, joue le
+/// petit patch que l'éditeur prépare (voir [`PatchEditor::audition`]) sans
+/// toucher à celui du morceau, ni à sa lecture.
+pub struct Auditioner {
+    handle: EngineHandle,
+    /// Numéro de l'écoute en cours.
+    run: Option<u64>,
+    /// Position lue au lancement de l'écoute, celle de la précédente : tant
+    /// que le moteur n'est pas revenu en deçà, il n'a pas encore relancé.
+    stale: Option<f64>,
+}
+
+impl Auditioner {
+    /// `handle` : la télécommande du moteur qui joue l'écoute.
+    pub fn new(mut handle: EngineHandle) -> Self {
+        // Une phrase est courte : ses premières notes ne doivent pas
+        // attendre leurs échantillons.
+        handle.wait_for_instruments();
+        Self {
+            handle,
+            run: None,
+            stale: None,
+        }
+    }
+
+    /// Suit ce que demande l'éditeur : lance l'écoute, la met à jour quand
+    /// la phrase ou l'instrument change, l'arrête ; et lui donne sa
+    /// position.
+    pub fn follow(&mut self, editor: &mut PatchEditor, changes: &[Change]) {
+        let Some((patch, run)) = editor.audition() else {
+            if self.run.take().is_some() {
+                let _ = self.handle.set_playback(false, 120.0);
+            }
+            self.handle.collect_garbage();
+            return;
+        };
+        let fresh = self.run != Some(run);
+        if fresh || changes.contains(&Change::Audition) {
+            let tempo = f64::from(patch.tempo());
+            let mut sent = self.handle.set_patch(patch).is_ok();
+            if fresh {
+                self.stale = self.handle.meters().beats();
+                sent &= self.handle.seek(0.0).is_ok();
+            }
+            sent &= self.handle.set_playback(true, tempo).is_ok();
+            if !sent {
+                // Moteur à l'arrêt, ou file pleine : pas d'écoute.
+                let _ = self.handle.set_playback(false, tempo);
+                self.run = None;
+                editor.stop_audition();
+                return;
+            }
+            self.run = Some(run);
+        }
+        let beats = self.handle.meters().beats();
+        // Encore la position de l'écoute d'avant : celle-ci n'est pas partie.
+        if self
+            .stale
+            .is_some_and(|stale| beats.is_some_and(|beats| beats >= stale))
+        {
+            editor.set_audition_playhead(None);
+        } else {
+            self.stale = None;
+            editor.set_audition_playhead(beats);
+        }
+        self.handle.collect_garbage();
+    }
+}
+
 /// Lit les mesures du moteur pour le niveau que l'éditeur affiche : le
 /// niveau de chaque sortie, la trace de chaque oscilloscope, la position
 /// de chaque motif et de chaque courbe, la valeur des réglages pilotés par un
@@ -184,6 +253,46 @@ mod tests {
         engine.process(&mut block);
         engine.process(&mut block);
         assert!(block.iter().any(|&x| x != 0.0));
+    }
+
+    #[test]
+    fn a_phrase_is_played_alone_by_its_own_engine() {
+        let mut patch = Patch::new();
+        let phrases = patch.add_node(ModuleKind::Phrases, [0.0, 0.0]);
+        patch
+            .set_program(phrases, "theme: c4 e4 g4 c5".to_owned())
+            .unwrap();
+        patch.set_param(phrases, "loop", 0.0).unwrap();
+        let mut editor = PatchEditor::new(&patch, std::env::temp_dir().join("ear-test-presets"));
+        let (handle, mut engine) = engine(48_000.0);
+        let mut audition = Auditioner::new(handle);
+        let run = |engine: &mut ear_engine::Engine, seconds: f32| {
+            let mut out = vec![0.0; (48_000.0 * seconds) as usize];
+            engine.process(&mut out);
+            out.iter().fold(0.0f32, |peak, x| peak.max(x.abs()))
+        };
+        audition.follow(&mut editor, &[]);
+        assert_eq!(run(&mut engine, 0.5), 0.0);
+
+        // Quatre temps à 120 à la minute : deux secondes de notes.
+        editor.toggle_audition(phrases, "theme".to_owned(), &patch);
+        audition.follow(&mut editor, &[Change::Audition]);
+        assert!(run(&mut engine, 1.0) > 0.01, "la phrase s'entend");
+        audition.follow(&mut editor, &[]);
+        assert!(editor.audition().is_some());
+        // Arrivée une demi-mesure après sa fin, l'éditeur l'arrête. Lui seul
+        // le décide, en se dessinant : ici, on le fait à sa place.
+        run(&mut engine, 2.2);
+        audition.follow(&mut editor, &[]);
+        editor.toggle_audition(phrases, "theme".to_owned(), &patch);
+        assert!(editor.audition().is_none());
+        audition.follow(&mut editor, &[Change::Audition]);
+        run(&mut engine, 3.0);
+        assert!(run(&mut engine, 0.5) < 1e-3, "plus rien ne joue");
+        // Relancée, elle repart du début.
+        editor.toggle_audition(phrases, "theme".to_owned(), &patch);
+        audition.follow(&mut editor, &[Change::Audition]);
+        assert!(run(&mut engine, 1.0) > 0.01);
     }
 
     #[test]

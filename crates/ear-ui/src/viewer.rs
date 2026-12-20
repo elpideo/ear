@@ -78,6 +78,59 @@ pub(crate) fn default_title(node: &ear_patch::Node) -> String {
     node.kind.label().to_owned()
 }
 
+/// Phrase qu'on écoute seule, à part du patch.
+#[derive(Clone, Debug)]
+pub(crate) struct Listened {
+    pub node: NodeId,
+    pub name: String,
+    /// Ce qui la joue.
+    pub sound: ear_patch::AuditionSound,
+    /// Temps écoulés depuis son début ; `None` : pas encore lancée.
+    pub playhead: Option<f64>,
+}
+
+/// Menu des instruments de General MIDI, rangés par familles, sous le nom de
+/// celui de rang `current`. Avec `sets`, les boîtes à rythmes du module
+/// « Percussions » les suivent (voir [`ear_patch::PHRASE_SOUNDS`]). Renvoie
+/// le rang du son choisi.
+pub(crate) fn instrument_menu(
+    ui: &mut Ui,
+    current: usize,
+    hint: &str,
+    sets: bool,
+) -> Option<usize> {
+    let name = ear_patch::PHRASE_SOUNDS
+        .get(current)
+        .copied()
+        .unwrap_or("?");
+    let mut choice = None;
+    ui.menu_button(format!("{name} ⏷"), |ui| {
+        for (family, title) in ear_patch::INSTRUMENT_FAMILIES.iter().enumerate() {
+            ui.menu_button(*title, |ui| {
+                for (program, name) in ear_patch::instrument_family(family) {
+                    if ui.selectable_label(program == current, name).clicked() {
+                        choice = Some(program);
+                        ui.close_menu();
+                    }
+                }
+            });
+        }
+        if sets {
+            ui.separator();
+            let first = ear_patch::INSTRUMENTS.len();
+            for (set, name) in ear_patch::PHRASE_SOUNDS.iter().enumerate().skip(first) {
+                if ui.selectable_label(set == current, *name).clicked() {
+                    choice = Some(set);
+                    ui.close_menu();
+                }
+            }
+        }
+    })
+    .response
+    .on_hover_text(hint);
+    choice.filter(|choice| *choice != current)
+}
+
 /// Indique si un module a des préréglages : des réglages ou un contenu à
 /// garder. Un groupe s'enregistre plutôt dans « Mes modules ».
 fn has_presets(kind: ModuleKind) -> bool {
@@ -608,6 +661,11 @@ pub(crate) struct Viewer<'a> {
     pub takes: &'a [(NodeId, String)],
     /// Note qu'entend chaque transcripteur.
     pub heard: &'a HashMap<NodeId, u8>,
+    /// Écoute d'une phrase seule : `None` quand l'hôte ne sait pas la
+    /// jouer ; sinon, la phrase écoutée à ce niveau.
+    pub listen: Option<Option<Listened>>,
+    /// Phrase dont l'écoute est à lancer ou à arrêter : son module, son nom.
+    pub listen_request: &'a mut Option<(NodeId, String)>,
     /// Geste sur une prise, à faire une fois le dessin terminé.
     pub key_action: &'a mut Option<KeyAction>,
     /// Place des prises de réglage.
@@ -1462,6 +1520,11 @@ impl Viewer<'_> {
             .unwrap_or_else(|| applied.clone());
         let error = read_program(node.kind, &draft).err();
         let phrases = node.kind == ModuleKind::Phrases;
+        // De quoi écouter une phrase : l'instrument choisi, et si le module
+        // donne ses phrases au morceau.
+        let program = node.param("program").unwrap_or(0.0).max(0.0) as usize;
+        let looping = node.param("loop").is_none_or(|value| value >= 0.5);
+        let muted = node.muted;
         // Une phrase appelée que le morceau n'a pas, ou qui ne se lit pas
         // ici : le texte s'applique quand même, elle reste muette.
         let missing = (error.is_none() && node.kind.plays_pattern() && draft.contains('$'))
@@ -1707,9 +1770,30 @@ impl Viewer<'_> {
         if phrases {
             let form = self.form.1;
             let quiet = error.is_some();
-            crate::phrase::phrase_preview(
-                ui, memory, &draft, &sections, cursor, form, width, scale, quiet,
+            // L'écoute joue le texte appliqué, pas celui en cours de saisie.
+            let listen = self.listen.as_ref().map(|listened| crate::phrase::Listen {
+                program,
+                looping,
+                ready: draft == applied && !muted,
+                listened: listened.as_ref().filter(|listened| listened.node == id),
+            });
+            let action = crate::phrase::phrase_preview(
+                ui, memory, &draft, &sections, cursor, form, width, scale, quiet, listen,
             );
+            match action {
+                Some(crate::phrase::PreviewAction::Toggle(name)) => {
+                    *self.listen_request = Some((id, name));
+                }
+                Some(crate::phrase::PreviewAction::Program(program)) => {
+                    let param = &ModuleKind::Phrases.params()[0];
+                    self.set_param(id, 0, param, program as f32);
+                }
+                Some(crate::phrase::PreviewAction::Loop(looping)) => {
+                    let param = &ModuleKind::Phrases.params()[1];
+                    self.set_param(id, 1, param, f32::from(u8::from(looping)));
+                }
+                None => {}
+            }
         }
         if (commit_key || response.lost_focus())
             && draft != applied
@@ -1830,26 +1914,11 @@ impl Viewer<'_> {
             return;
         };
         let current = node.param("program").unwrap_or(0.0) as usize;
-        let name = ear_patch::INSTRUMENTS.get(current).copied().unwrap_or("?");
-        let mut choice = current;
-        ui.menu_button(format!("{name} ⏷"), |ui| {
-            for (family, title) in ear_patch::INSTRUMENT_FAMILIES.iter().enumerate() {
-                ui.menu_button(*title, |ui| {
-                    for (program, name) in ear_patch::instrument_family(family) {
-                        if ui.selectable_label(program == current, name).clicked() {
-                            choice = program;
-                            ui.close_menu();
-                        }
-                    }
-                });
-            }
-        })
-        .response
-        .on_hover_text(format!(
+        let hint = format!(
             "Instrument n° {} de General MIDI : cliquer pour en changer",
             current + 1
-        ));
-        if choice != current {
+        );
+        if let Some(choice) = instrument_menu(ui, current, &hint, false) {
             // Premier réglage du module « Instrument » et de la sortie MIDI.
             let param = &node.kind.params()[0];
             self.set_param(id, 0, param, choice as f32);
@@ -2481,8 +2550,12 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
                 });
             } else {
                 // Le choix de l'instrument a son menu, au-dessus.
+                // Les réglages d'un module « Phrases » sont près de son aperçu.
                 let has_menu = matches!(kind, ModuleKind::Instrument | ModuleKind::MidiOutput);
-                let first = usize::from(has_menu);
+                let first = match kind {
+                    ModuleKind::Phrases => kind.params().len(),
+                    _ => usize::from(has_menu),
+                };
                 self.show_params(id, kind, first..kind.params().len(), ui, scale);
             }
             if kind.modulable_params().next().is_some() {

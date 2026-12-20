@@ -216,6 +216,10 @@ autonome »).
   longueur, étendue), en lecture seule
 - [x] Phrases : dans une alternance, une phrase tient toutes ses mesures
   (`<$couplet $refrain>`)
+- [x] Phrases : écoute d'une phrase seule depuis son module (▶, en boucle ou
+  une fois, et le choix de l'instrument ou d'une boîte à rythmes), jouée par
+  un second moteur dans l'application
+- [ ] Phrases : écoute d'une phrase seule dans le plugin
 - [x] Import MIDI : les passages qui reviennent deviennent des phrases,
   écrites une fois et appelées par les motifs
 - [ ] Import MIDI : reconnaître un passage transposé ou joué à une autre

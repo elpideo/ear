@@ -170,6 +170,21 @@ pub const INSTRUMENT_FAMILIES: &[&str] = &[
     "Bruitages",
 ];
 
+/// Sons qui jouent une phrase écoutée seule (voir
+/// [`crate::Patch::audition`]) : les instruments, puis les boîtes à rythmes
+/// du module « Percussions », dans l'ordre de [`crate::DRUM_KITS`].
+pub const PHRASE_SOUNDS: &[&str] = &{
+    let mut sounds = [""; 130];
+    let mut rank = 0;
+    while rank < INSTRUMENTS.len() {
+        sounds[rank] = INSTRUMENTS[rank];
+        rank += 1;
+    }
+    sounds[128] = "Percussions 808";
+    sounds[129] = "Percussions 909";
+    sounds
+};
+
 /// Instruments d'une famille : leur rang et leur nom.
 pub fn instrument_family(family: usize) -> impl Iterator<Item = (usize, &'static str)> {
     INSTRUMENTS
@@ -193,5 +208,13 @@ mod tests {
             INSTRUMENTS.iter().map(|name| name.to_lowercase()).collect();
         assert_eq!(names.len(), 128);
         assert_eq!(instrument_family(5).next(), Some((40, "Violon")));
+        // Les sons d'une phrase écoutée : les mêmes, puis une boîte à
+        // rythmes par choix du module « Percussions ».
+        assert_eq!(PHRASE_SOUNDS[..128], *INSTRUMENTS);
+        let kits: Vec<String> = crate::DRUM_KITS
+            .iter()
+            .map(|kit| format!("Percussions {kit}"))
+            .collect();
+        assert_eq!(PHRASE_SOUNDS[128..], kits);
     }
 }
