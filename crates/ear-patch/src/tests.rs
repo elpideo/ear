@@ -846,6 +846,83 @@ fn any_module_can_be_renamed_saved_and_scripted() {
 }
 
 #[test]
+fn a_copied_module_is_pasted_with_its_settings_and_without_its_cables() {
+    let mut patch = Patch::default_synth();
+    let pattern = patch.add_node(ModuleKind::Pattern, [10.0, 20.0]);
+    patch.set_program(pattern, "c3 e3".to_owned()).unwrap();
+    patch.set_param(pattern, "transpose", 7.0).unwrap();
+    patch.set_param(pattern, "cued", 1.0).unwrap();
+    patch.set_cues(pattern, "2 4-5").unwrap();
+    let clip = patch.node(pattern).unwrap().to_clip();
+    let cables = patch.cables().len();
+    let copy = patch.paste(&clip, Some([50.0, 60.0])).unwrap();
+    assert_ne!(copy, pattern);
+    let (original, pasted) = (patch.node(pattern).unwrap(), patch.node(copy).unwrap());
+    assert_eq!(pasted.position, [50.0, 60.0]);
+    assert_eq!(pasted.program(), "c3 e3");
+    assert_eq!(pasted.param("transpose"), Some(7.0));
+    assert_eq!(pasted.cues(), original.cues());
+    assert_eq!(patch.cables().len(), cables);
+    assert!(patch.validate().is_ok());
+    // Sans position : à côté de l'original.
+    let beside = patch.paste(&clip, None).unwrap();
+    assert_eq!(patch.node(beside).unwrap().position, [50.0, 60.0]);
+    // Un autre texte, ou un module qui ne se lit pas : rien n'est posé.
+    let nodes = patch.nodes().len();
+    for text in ["c3 e3", "{}", r#"{"ear-node": {"id": 1, "kind": "rien"}}"#] {
+        assert_eq!(patch.paste(text, None), None, "{text}");
+    }
+    assert_eq!(patch.nodes().len(), nodes);
+    assert_eq!(Patch::from_json(&patch.to_json()).unwrap(), patch);
+}
+
+#[test]
+fn a_recorder_names_its_files() {
+    let mut patch = Patch::new();
+    let recorder = patch.add_node(ModuleKind::Recorder, [0.0, 0.0]);
+    let name = |patch: &Patch| patch.node(recorder).unwrap().file_name.clone();
+    // Ni dossier ni extension dans le nom.
+    patch
+        .set_file_name(recorder, Some(" ../Mon morceau.WAV ".to_owned()))
+        .unwrap();
+    assert_eq!(name(&patch).as_deref(), Some("Mon morceau"));
+    // Gardé avec le projet, et dans le script.
+    assert_eq!(Patch::from_json(&patch.to_json()).unwrap(), patch);
+    let script = crate::to_script(&patch);
+    assert!(script.contains("file=\"Mon morceau\""), "{script}");
+    assert_eq!(name(&crate::from_script(&script).unwrap()), name(&patch));
+    patch
+        .set_file_name(recorder, Some("  ".to_owned()))
+        .unwrap();
+    assert_eq!(name(&patch), None);
+}
+
+#[test]
+fn a_song_without_a_form_is_as_long_as_its_longest_source() {
+    let mut patch = Patch::new();
+    assert_eq!(patch.song_bars(), None);
+    let pattern = patch.add_node(ModuleKind::Pattern, [0.0, 0.0]);
+    patch.set_program(pattern, "<c3 e3 g3>".to_owned()).unwrap();
+    patch.add_node(ModuleKind::Sequencer, [0.0, 0.0]);
+    assert_eq!(patch.song_bars(), Some(3));
+    // Une source qui attend son départ compte jusqu'à la fin de son dernier.
+    patch.set_param(pattern, "cued", 1.0).unwrap();
+    patch.set_cues(pattern, "7").unwrap();
+    assert_eq!(patch.song_bars(), Some(9));
+    // Une forme donne sa longueur.
+    patch.set_form("A@4 B@2".to_owned()).unwrap();
+    assert_eq!(patch.song_bars(), Some(6));
+    // « Tout » se garde avec la boucle.
+    patch.set_playback_loop(crate::PlaybackLoop {
+        enabled: true,
+        whole: true,
+        ..Default::default()
+    });
+    let restored = Patch::from_json(&patch.to_json()).unwrap();
+    assert!(restored.playback_loop().whole);
+}
+
+#[test]
 fn the_playback_loop_is_saved_with_the_patch() {
     let mut patch = Patch::new();
     assert_eq!(patch.playback_loop().beats(patch.bar()), None);
@@ -857,6 +934,7 @@ fn the_playback_loop_is_saved_with_the_patch() {
         enabled: true,
         start: 5,
         end: 8,
+        whole: false,
     });
     // De la mesure 5 à la fin de la mesure 8 : quatre mesures.
     assert_eq!(patch.playback_loop().beats(patch.bar()), Some((16.0, 32.0)));
@@ -867,6 +945,7 @@ fn the_playback_loop_is_saved_with_the_patch() {
         enabled: true,
         start: 0,
         end: 0,
+        whole: false,
     });
     assert_eq!(patch.playback_loop().beats(patch.bar()), Some((0.0, 4.0)));
 }
@@ -1202,6 +1281,7 @@ fn the_time_signature_sets_the_length_of_bars_everywhere() {
         enabled: true,
         start: 2,
         end: 3,
+        whole: false,
     });
     assert_eq!(patch.playback_loop().beats(patch.bar()), Some((3.0, 9.0)));
     patch.set_form("A@2 B@4".to_owned()).unwrap();

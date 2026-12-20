@@ -174,7 +174,15 @@ pub(crate) fn phrase_preview(
     };
     let playing = listen.as_ref().and_then(|listen| listen.listened);
     let playing = playing.filter(|listened| listened.name == name);
-    let mut action = None;
+    // Une autre phrase du module est à l'écoute : celle qu'on vient de
+    // choisir prend sa place aussitôt.
+    let other = listen.as_ref().is_some_and(|listen| {
+        listen.ready
+            && listen
+                .listened
+                .is_some_and(|listened| listened.name != name)
+    });
+    let mut action = other.then(|| PreviewAction::Toggle(name.to_owned()));
     if let Some(listen) = &listen {
         ui.horizontal_wrapped(|ui| {
             let (label, hint) = match playing {

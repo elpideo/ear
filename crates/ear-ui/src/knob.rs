@@ -51,8 +51,34 @@ fn angle(t: f32) -> f32 {
 /// Diamètre d'un potentiomètre, avant mise à l'échelle.
 pub(crate) const KNOB_DIAMETER: f32 = 34.0;
 
-/// Dessine un potentiomètre. Glisser verticalement pour régler (Maj pour un
-/// réglage fin), double-clic pour revenir à la valeur par défaut ; la
+/// Course de molette qui fait un pas d'un réglage à valeurs entières, en
+/// points : un cran de molette.
+const WHEEL_STEP: f32 = 40.0;
+
+/// La molette sur un potentiomètre survolé : vers le haut, la valeur monte.
+/// Un réglage à valeurs entières avance d'un pas par cran ; les autres de
+/// 2 % de leur course, dix fois moins avec Maj.
+fn wheel(ui: &Ui, response: &egui::Response, param: &Param, value: &mut f32) {
+    let (turned, fine) = ui.input(|i| (i.raw_scroll_delta.y, i.modifiers.shift));
+    let memory = response.id.with("wheel");
+    if turned == 0.0 {
+        return;
+    }
+    if !param.integer {
+        let speed = if fine { 0.000_05 } else { 0.000_5 };
+        *value = param.denormalize(param.normalize(*value) + turned * speed);
+        return;
+    }
+    // Les petits mouvements d'un pavé tactile s'ajoutent jusqu'à un pas.
+    let travel = ui.data(|d| d.get_temp::<f32>(memory)).unwrap_or(0.0) + turned;
+    let steps = (travel / WHEEL_STEP).trunc();
+    ui.data_mut(|d| d.insert_temp(memory, travel - steps * WHEEL_STEP));
+    *value = param.clamp(*value + steps);
+}
+
+/// Dessine un potentiomètre. Glisser verticalement ou tourner la molette
+/// pour régler (Maj pour un réglage fin), double-clic pour revenir à la
+/// valeur par défaut ; la
 /// valeur se saisit au clavier sous le potentiomètre (voir [`value_field`]). Renvoie
 /// `true` si la valeur a changé, et la réponse du contrôle.
 ///
@@ -88,6 +114,8 @@ pub(crate) fn knob(
         *value = param.denormalize(travel);
     } else if response.drag_stopped() {
         ui.data_mut(|d| d.remove::<f32>(response.id));
+    } else if response.hovered() {
+        wheel(ui, &response, param, value);
     }
 
     if ui.is_rect_visible(rect) {
@@ -145,8 +173,8 @@ pub(crate) fn knob(
         None => String::new(),
     };
     let response = response.on_hover_text(format!(
-        "{} : {}{received}\nGlisser pour régler (Maj : réglage fin), double-clic pour \
-         réinitialiser.",
+        "{} : {}{received}\nGlisser ou tourner la molette pour régler (Maj : réglage fin), \
+         double-clic pour réinitialiser.",
         param.label,
         format_value(param, *value)
     ));

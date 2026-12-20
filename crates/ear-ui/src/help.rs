@@ -100,7 +100,13 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
         ModuleKind::Sequencer => (
             "Joue en boucle une suite de huit pas, au tempo. Chaque pas a sa note et peut \
              être éteint ; un accord peut être joué sur chaque pas. « Vélocité » règle la \
-             force des pas, et « Accent » ceux qui jouent à pleine force.",
+             force des pas, et « Accent » ceux qui jouent à pleine force. Avec « Attend », il ne joue plus de lui-même : un départ le lance au \
+             début de la mesure suivante, il joue ses pas une fois, et ne reprend que si \
+             le départ est encore donné à sa fin. Le bouton ▶ donne le départ et ⏸ le \
+             retire, comme sa prise, dessous (un câble, une macro, la commande à \
+             distance) : retiré avant la fin, le module ne joue qu'une fois. Le départ \
+             se donne aussi d'avance, mesure par mesure, dans le champ « Départs » et \
+             dans la frise.",
             "Se branche comme un clavier : « Hauteur » vers un oscillateur, « Gate » vers \
              une enveloppe. Il ne joue que pendant la lecture (bouton ▶ de la version \
              autonome, ou lecture de l'hôte).",
@@ -109,7 +115,13 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
             "Mélodie dessinée sur une grille et jouée en boucle au tempo : une ligne par \
              demi-ton, une case par double croche. La grille montre deux octaves ; la \
              ligne du do 3 (C3) est colorée. ⌥ + glisser une note vers le haut ou le bas \
-             règle sa vélocité : plus elle est claire, plus elle est forte.",
+             règle sa vélocité : plus elle est claire, plus elle est forte. Avec « Attend », il ne joue plus de lui-même : un départ le lance au \
+             début de la mesure suivante, il joue sa boucle une fois, et ne reprend que si \
+             le départ est encore donné à sa fin. Le bouton ▶ donne le départ et ⏸ le \
+             retire, comme sa prise, dessous (un câble, une macro, la commande à \
+             distance) : retiré avant la fin, le module ne joue qu'une fois. Le départ \
+             se donne aussi d'avance, mesure par mesure, dans le champ « Départs » et \
+             dans la frise.",
             "Se branche comme un clavier : « Hauteur » vers un oscillateur, « Gate » vers \
              une enveloppe. Il ne joue que pendant la lecture.",
         ),
@@ -118,13 +130,13 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
              s'applique par Ctrl+Entrée (⌘+Entrée) ou en quittant le champ. Pendant la \
              lecture, les notes jouées s'allument dans le texte. Le motif boucle dès \
              qu'il se répète, et il a autant de voix que de notes jouées ensemble. Les \
-             règles d'écriture sont listées plus bas. Avec « Attend le départ », il ne joue plus de lui-même : un départ le lance au \
-             début de la mesure suivante, il joue son texte une fois, et ne le reprend que \
-             si le départ est encore donné à sa fin. Le départ se donne par la coche \
-             « Départ » ou sa prise, tant qu'elle tient (un câble, une macro, la commande \
-             à distance) : décochée avant la fin, le texte ne joue qu'une fois. Il se \
-             donne aussi d'avance, mesure par mesure, dans le champ « Départs » et dans \
-             la frise.",
+             règles d'écriture sont listées plus bas. Avec « Attend », il ne joue plus de lui-même : un départ le lance au \
+             début de la mesure suivante, il joue son texte une fois, et ne reprend que si \
+             le départ est encore donné à sa fin. Le bouton ▶ donne le départ et ⏸ le \
+             retire, comme sa prise, dessous (un câble, une macro, la commande à \
+             distance) : retiré avant la fin, le module ne joue qu'une fois. Le départ \
+             se donne aussi d'avance, mesure par mesure, dans le champ « Départs » et \
+             dans la frise. Écrit par sections, il joue la section où le départ est donné.",
             "Se branche comme un clavier : « Hauteur » vers un oscillateur, « Gate » vers \
              une enveloppe. Pour les nuances, « Vélocité » vers l'entrée de même nom de \
              l'enveloppe. Il ne joue que pendant la lecture ; branché sur la sortie \
@@ -163,13 +175,13 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
              tout prêts, à modifier ensuite. Le texte s'applique par Ctrl+Entrée \
              (⌘+Entrée) ou en quittant le champ ; pendant la lecture, les coups joués \
              s'allument. Un charleston fermé étouffe l'ouvert. Les noms et les règles \
-             d'écriture sont listés plus bas. Avec « Attend le départ », il ne joue plus de lui-même : un départ le lance au \
-             début de la mesure suivante, il joue son texte une fois, et ne le reprend que \
-             si le départ est encore donné à sa fin. Le départ se donne par la coche \
-             « Départ » ou sa prise, tant qu'elle tient (un câble, une macro, la commande \
-             à distance) : décochée avant la fin, le texte ne joue qu'une fois. Il se \
-             donne aussi d'avance, mesure par mesure, dans le champ « Départs » et dans \
-             la frise.",
+             d'écriture sont listés plus bas. Avec « Attend », le module ne joue plus de lui-même : un départ le lance au \
+             début de la mesure suivante, il joue son texte une fois, et ne reprend que si \
+             le départ est encore donné à sa fin. Le bouton ▶ donne le départ et ⏸ le \
+             retire, comme sa prise, dessous (un câble, une macro, la commande à \
+             distance) : retiré avant la fin, le module ne joue qu'une fois. Le départ \
+             se donne aussi d'avance, mesure par mesure, dans le champ « Départs » et \
+             dans la frise. Écrit par sections, il joue la section où le départ est donné.",
             "Sa sortie est un son : branchez-la directement sur la sortie générale, un \
              mixeur ou un effet, sans oscillateur ni enveloppe. Il ne joue que pendant la \
              lecture ; branché sur la sortie « Position » d'un module « Tempo », il joue à \
@@ -372,18 +384,33 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
         ),
         ModuleKind::Recorder => (
             "Enregistre sur disque, en fichier WAV stéréo, ce qui lui arrive. « ● Enregistrer » \
-             capte en direct ce que vous jouez ; « Rendre hors ligne » calcule d'un coup la \
-             durée réglée, lecture lancée (pour les patchs qui jouent seuls : séquenceur, \
-             piano roll). Il ne produit aucun son.",
+             capte en direct : le son sort des haut-parleurs, ce que vous jouez au clavier \
+             est pris, et trois minutes de musique prennent trois minutes. « Rendre hors \
+             ligne » fabrique le fichier par le calcul, sans passer par la carte son : le \
+             morceau entier est joué du début à la fin, quelle que soit la boucle de \
+             lecture, puis ce qu'il faut aux dernières notes et à la réverbération pour \
+             s'éteindre (huit secondes au plus), et écrit en quelques secondes sans qu'on \
+             l'entende. Sans forme ni source de notes, rien ne dit où le morceau finit : \
+             le rendu dure alors la « Durée » réglée. Il ne contient que ce que le patch \
+             joue de lui-même (motifs, percussions, piano rolls, séquenceurs, courbes), \
+             pas le clavier : c'est l'export d'un morceau fini, d'une demi-heure au plus. \
+             Le module ne produit aucun son.",
             "Branchez sur « Gauche » (et « Droite ») ce que vous voulez enregistrer, en plus \
              de la sortie générale : par exemple les deux sorties d'une réverbe. Une sortie \
              peut alimenter plusieurs entrées. Les fichiers vont dans le dossier choisi \
-             (Musique/Ear par défaut).",
+             (Musique/Ear par défaut), sous le « Nom » donné : « nom.wav », puis \
+             « nom 2.wav » s'il existe déjà, rien n'est écrasé. Sans nom : « Ear – prise \
+             1 », « Ear – rendu 1 »…",
         ),
         ModuleKind::SurroundRecorder => (
             "Enregistre sur disque ce qui lui arrive en 5.1 : un fichier WAV à six canaux, quelle \
-             que soit la sortie audio. « ● Enregistrer » capte en direct, « Rendre hors ligne » \
-             calcule d'un coup la durée réglée, lecture lancée. Il ne produit aucun son.",
+             que soit la sortie audio. « ● Enregistrer » capte en direct, pendant que le son \
+             sort. « Rendre hors ligne » fabrique le fichier par le calcul, sans passer par \
+             la carte son : le morceau entier est joué du début à la fin, puis ce qu'il \
+             faut aux dernières notes pour s'éteindre, et écrit en quelques secondes sans \
+             qu'on l'entende (sans forme ni source de notes : la « Durée » réglée) ; il \
+             ne contient que ce que le patch joue de lui-même, pas le clavier. « Nom » \
+             nomme le fichier. Le module ne produit aucun son.",
             "Branchez-y les six sorties d'un « Panoramique 5.1 », en plus de la sortie 5.1 : un \
              câble tiré du panoramique dans le vide, puis « Enregistreur 5.1 », les branche d'un \
              coup. Une entrée sans câble donne un canal muet. Les fichiers vont dans le dossier \
@@ -1112,17 +1139,17 @@ pub(crate) fn param_help(kind: ModuleKind, param: &str) -> Option<&'static str> 
             "Graine du hasard (« ? », « | ») : chaque valeur donne un autre tirage, \
              toujours le même pour une valeur donnée."
         }
-        (ModuleKind::Pattern | ModuleKind::Percussion, "cued") => {
-            "Coché, le module ne joue plus de lui-même : il attend qu'on lui donne le \
-             départ, joue alors son texte une fois à partir de la mesure suivante, et ne \
-             le reprend que si le départ est encore donné à sa fin. Les départs se posent \
+        (kind, "cued") if kind.takes_cues() => {
+            "« Attend » : coché, le module ne joue plus de lui-même. Il attend qu'on lui \
+             donne le départ, joue alors une fois à partir de la mesure suivante, et ne \
+             reprend que si le départ est encore donné à sa fin. Les départs se posent \
              aussi d'avance, dans le champ « Départs » et dans la frise."
         }
-        (ModuleKind::Pattern | ModuleKind::Percussion, "start") => {
-            "Donne le départ à un module qui l'attend, tant que la coche tient : le texte \
-             commence à la mesure suivante et reprend à chaque fin. Sa prise reçoit un \
-             câble (un clavier, une courbe, un autre motif) : au-dessus de la moitié, le \
-             départ est donné. Sans « Attend le départ », il ne change rien."
+        (kind, "start") if kind.takes_cues() => {
+            "Le bouton ▶ / ⏸ : donne le départ à un module qui l'attend, tant qu'il est \
+             enfoncé. Le module commence à la mesure suivante et reprend à chaque fin. Sa \
+             prise reçoit un câble (un clavier, une courbe, un autre motif) : au-dessus \
+             de la moitié, le départ est donné. Sans « Attend », il ne change rien."
         }
         (ModuleKind::Pattern | ModuleKind::Percussion, "human") => {
             "Jeu moins mécanique : chaque note part un peu en retard (jusqu'à 20 ms à 120 à \
@@ -1251,7 +1278,9 @@ pub(crate) fn param_help(kind: ModuleKind, param: &str) -> Option<&'static str> 
         (ModuleKind::Reverb, "damping") => "Absorbe les aigus des réflexions : son plus feutré.",
         (_, "mix") => "Dosage entre le son d'origine (0) et le son traité (1).",
         (ModuleKind::Recorder | ModuleKind::SurroundRecorder, "length") => {
-            "Durée d'un rendu hors ligne."
+            "Durée du fichier que « Rendre hors ligne » calcule quand le morceau n'a pas \
+             de fin connue : ni forme, ni motif, percussions, piano roll ou séquenceur. \
+             Sinon le rendu prend le morceau entier. « ● Enregistrer » n'en tient pas compte."
         }
         (ModuleKind::Scope, "time") => "Durée affichée : courte pour l'audio, longue pour un LFO.",
         (ModuleKind::Microphone, "gain") => "Amplifie (ou baisse) le son du micro.",
@@ -1508,6 +1537,11 @@ pub(crate) fn show_general_help(ui: &mut Ui) {
     ui.label(RichText::new("Gestes").strong());
     for line in [
         "Clic droit sur le fond : ajouter un module.",
+        "Glisser le fond : déplacer le plan de travail. Molette sur le fond : le grossir ou \
+         le réduire autour du pointeur (aussi : Ctrl + molette, ou pincer).",
+        "Clic droit sur un module, « Copier » (ou ⌘C, Ctrl+C, quand il est seul \
+         sélectionné) : le copier avec ses réglages, son texte, ses notes. « Coller » : \
+         clic droit sur le fond, ou ⌘V (Ctrl+V). La copie n'a pas de câbles.",
         "Glisser d'une sortie (à droite d'un module) vers une entrée (à gauche) : câbler.",
         "Câble lâché dans le vide : un menu propose d'ajouter un module déjà branché ; \
          clic ailleurs ou clic droit pour annuler.",
@@ -1536,8 +1570,8 @@ pub(crate) fn show_general_help(ui: &mut Ui) {
          reçoit, tel quel.",
         "⌘ + glisser depuis une broche : déplacer ses câbles vers une autre broche ; lâchés \
          sur le fond, ils sont supprimés.",
-        "Glisser un potentiomètre : le régler. Maj : réglage fin. Double-clic : valeur par \
-         défaut. Clic droit : le confier à une macro.",
+        "Glisser un potentiomètre, ou tourner la molette dessus : le régler. Maj : réglage \
+         fin. Double-clic : valeur par défaut. Clic droit : le confier à une macro.",
         "Maj + clic ou Maj + glisser sur le fond : sélectionner plusieurs modules ; clic \
          droit sur l'un d'eux, « Grouper » (ou ⌘G). Les câbles qui sortent de la sélection \
          passent par les connecteurs du groupe.",
@@ -1553,10 +1587,16 @@ pub(crate) fn show_general_help(ui: &mut Ui) {
         "Tab : entrer dans le groupe sélectionné, ou en sortir.",
         "« ⌖ », en haut à gauche du plan de travail : recentrer la vue sur l'ensemble des \
          modules, à une échelle où ils tiennent tous.",
-        "« ▤ Frise », dans la barre de lecture : la frise du morceau, en bas. Sa première ligne \
+        "« ⟲ Boucle », dans la barre de lecture : enfoncé, la lecture reprend en boucle sur \
+         les mesures choisies, ou sur tout le morceau avec « Tout » ; relâché, le morceau \
+         est joué une fois, puis la lecture s'arrête. Sans forme, le morceau dure ce qu'il \
+         faut à sa plus longue source de notes pour jouer une fois.",
+        "« ▤ Frise », en haut à gauche : la frise du morceau, en bas. Sa première ligne \
          est la forme, à écrire dans le champ « Forme » : les sections dans l'ordre où elles \
          se jouent, avec leur longueur en mesures (« intro@4 A@8 A B@8 A!2 »). Dessous, une \
-         ligne par Motif, Percussions ou Piano roll montre où il joue. Un clic dans la frise \
+         ligne par Motif, Percussions, Piano roll ou Séquenceur montre où il joue. Double-clic \
+         sur le nom d'une piste : le plan de travail montre son module. Glisser ce nom : \
+         déplacer la piste parmi les autres. Un clic dans la frise \
          place la lecture ; un clic sur une section la joue en boucle, un second la libère. \
          « M » coupe une piste, « S » la laisse seule. « − » et « + », ou Ctrl + molette \
          (⌘ + molette) sur la frise, la réduisent ou la grossissent ; pendant la lecture, \

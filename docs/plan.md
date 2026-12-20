@@ -281,10 +281,18 @@ autonome »).
 - [x] Frise : sections, une ligne par source de notes, position de lecture
 - [x] Lecture placée d'un clic dans la frise, section bouclée d'un clic
 - [x] Pistes coupées ou seules (« M », « S ») depuis la frise
-- [x] Motifs et percussions qui attendent leur départ : coche et prise
-  « Départ », départs posés d'avance dans la frise (clic, glisser)
-- [ ] Départs : un bouton pour un seul départ, et motif par sections lancé
-  sur un départ
+- [x] Motifs, percussions, piano rolls et séquenceurs qui attendent leur
+  départ : bouton ▶ / ⏸ et sa prise, départs posés d'avance dans la frise
+  (clic, glisser) ; un motif par sections joue la section du départ
+- [x] Séquenceur dans la frise ; pistes rangées en glissant leur nom,
+  double-clic pour montrer le module
+- [x] Lecture en une fois, arrêtée à la fin du morceau ; « Tout » boucle le
+  morceau entier
+- [x] Copier / coller un module avec ses réglages (menu, ⌘C / ⌘V)
+- [x] Souris : molette sur le fond pour grossir, sur un potentiomètre pour
+  le régler
+- [ ] Départs : un bouton pour un seul départ ; l'ordre des pistes dans le
+  script ; copier plusieurs modules avec leurs câbles
 - [ ] Tonalité et grille d'accords partagées : notes en degrés, accords
   nommés, transposition du morceau
 - [x] Chiffrage de mesure du morceau (3/4, 6/8, 7/8…), réglé dans la barre

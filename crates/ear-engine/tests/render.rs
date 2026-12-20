@@ -736,7 +736,7 @@ fn a_recorder_receives_what_is_plugged_into_it() {
             .connect(PortRef::new(from, from_port), PortRef::new(to, to_port))
             .unwrap();
     }
-    let channels = render_recorder(&patch, &[], recorder, 48_000, 0.5, 120.0).unwrap();
+    let channels = render_recorder(&patch, &[], recorder, 48_000, 0.5, None, 120.0).unwrap();
     let [left, right] = &channels[..] else {
         panic!("deux canaux attendus");
     };
@@ -744,11 +744,17 @@ fn a_recorder_receives_what_is_plugged_into_it() {
     assert!(peak(left) < 1e-3, "tout est à droite");
     assert!(peak(right) > 0.1);
     // Le rendu est déterministe, et la sortie générale reste muette.
-    let again = render_recorder(&patch, &[], recorder, 48_000, 0.5, 120.0).unwrap();
+    let again = render_recorder(&patch, &[], recorder, 48_000, 0.5, None, 120.0).unwrap();
     assert_eq!(again, channels);
     assert!(peak(&render(&patch, 48_000, 0.5, &[]).unwrap()) == 0.0);
+    // Avec la fin du morceau, le rendu va jusqu'à elle : une mesure de
+    // quatre temps à 120, deux secondes. L'oscillateur ne s'éteint pas : la
+    // suite est gardée, mais pas sans fin.
+    let song = render_recorder(&patch, &[], recorder, 48_000, 0.5, Some(4.0), 120.0).unwrap();
+    assert!(song[1].len() >= 2 * 48_000 && song[1].len() < 11 * 48_000);
+    assert_eq!(song[1][..24_000], right[..]);
     // Un module qui n'est pas un enregistreur est refusé.
-    assert!(render_recorder(&patch, &[], osc, 48_000, 0.5, 120.0).is_err());
+    assert!(render_recorder(&patch, &[], osc, 48_000, 0.5, None, 120.0).is_err());
 }
 
 #[test]
@@ -760,7 +766,7 @@ fn a_recorder_inside_a_group_is_reached_by_its_path() {
         .connect(PortRef::new(osc, "out"), PortRef::new(recorder, "in"))
         .unwrap();
     let group = patch.group(&[osc, recorder]).unwrap();
-    let channels = render_recorder(&patch, &[group], recorder, 48_000, 0.1, 120.0).unwrap();
+    let channels = render_recorder(&patch, &[group], recorder, 48_000, 0.1, None, 120.0).unwrap();
     assert!(peak(&channels[0]) > 0.1);
     assert_eq!(
         channels[0], channels[1],
@@ -1302,6 +1308,57 @@ fn a_pattern_that_waits_plays_only_on_its_cues() {
     patch.set_cues(pattern, "").unwrap();
     patch.set_param(pattern, "start", 1.0).unwrap();
     assert_eq!(gates(&patch), [true; 6]);
+}
+
+#[test]
+fn a_cue_starts_the_section_it_is_given_in() {
+    let playing = Transport {
+        playing: true,
+        tempo: 120.0,
+        beats: 0.0,
+    };
+    // Deux sections de deux mesures ; A joue un do grave, B un do aigu.
+    let (mut patch, pattern) = pattern_patch("A: c3\nB: c5", "pitch");
+    patch.set_form("A@2 B@2".to_owned()).unwrap();
+    patch.set_param(pattern, "cued", 1.0).unwrap();
+    patch.set_cues(pattern, "2 3").unwrap();
+    let pitch = render_with(&patch, SR, 8.0, &[], playing).unwrap();
+    let middle = |bar: usize| pitch[(bar * 2 + 1) * SR as usize];
+    // Le départ de la mesure 2 lance A, celui de la mesure 3 lance B.
+    assert!(middle(2) - middle(1) > 1.5, "{} {}", middle(1), middle(2));
+    // Un séquenceur et un piano roll attendent aussi leur départ.
+    for kind in [ModuleKind::Sequencer, ModuleKind::PianoRoll] {
+        let mut patch = Patch::new();
+        let source = patch.add_node(kind, [0.0, 0.0]);
+        let math = patch.add_node(ModuleKind::Math, [0.0, 0.0]);
+        let out = patch.add_node(ModuleKind::Output, [0.0, 0.0]);
+        patch.set_param(out, "volume", 1.0).unwrap();
+        patch
+            .connect(PortRef::new(math, "out"), PortRef::new(out, "in"))
+            .unwrap();
+        if kind == ModuleKind::PianoRoll {
+            let note = ear_patch::ClipNote {
+                start: 0.0,
+                length: 4.0,
+                note: 60,
+                velocity: 1.0,
+                controls: [0.0; 3],
+            };
+            patch.set_notes(source, vec![note]).unwrap();
+        } else {
+            patch.set_param(source, "gate", 1.0).unwrap();
+        }
+        patch
+            .connect(PortRef::new(source, "gate"), PortRef::new(math, "a"))
+            .unwrap();
+        patch.set_param(source, "cued", 1.0).unwrap();
+        patch.set_cues(source, "2").unwrap();
+        let gate = render_with(&patch, SR, 6.0, &[], playing).unwrap();
+        let open: Vec<bool> = (0..3)
+            .map(|bar| gate[(bar * 2 + 1) * SR as usize - 100].abs() > 0.1)
+            .collect();
+        assert_eq!(open, [false, true, false], "{kind:?}");
+    }
 }
 
 #[test]

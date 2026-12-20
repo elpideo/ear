@@ -38,8 +38,15 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   elle sort de ses limites, où le module s'arrête. Un point sur son arc
   marque la valeur réglée à la main. Les entrées « Coupure » du filtre,
   « Position » et « Rotation » font bouger de même leur potentiomètre.
-- Glisser un potentiomètre pour le régler (Maj : réglage fin, double-clic :
-  valeur par défaut). Un double-clic sur la valeur affichée dessous permet
+- Glisser le fond déplace le plan de travail ; la molette sur le fond le
+  grossit ou le réduit autour du pointeur (aussi : Ctrl + molette, ou
+  pincer).
+- Clic droit sur un module, « Copier » (ou ⌘C / Ctrl+C quand il est seul
+  sélectionné) : le module est copié avec ses réglages, son texte, ses
+  notes, le contenu d'un groupe. « Coller » : clic droit sur le fond, ou
+  ⌘V / Ctrl+V. La copie n'a pas de câbles.
+- Glisser un potentiomètre, ou tourner la molette dessus, pour le régler
+  (Maj : réglage fin, double-clic : valeur par défaut). Un double-clic sur la valeur affichée dessous permet
   de la saisir au clavier (« 2k » ou « 2 kHz » pour 2 000 Hz) ; Entrée
   valide, Échap annule.
 - L'icône 🗁 de la barre d'un module ouvre ses préréglages : ceux de son type,
@@ -286,7 +293,7 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   projet, et vaut pour tout le morceau.
 - Un morceau a une **forme** : ses sections, dans l'ordre où elles se
   jouent, avec leur longueur en mesures. Elle s'écrit dans la frise
-  (« ▤ Frise », dans la barre de lecture) : `intro@4 A@8 A B@8 A!2 fin@2`.
+  (« ▤ Frise », en haut à gauche) : `intro@4 A@8 A B@8 A!2 fin@2`.
   Une longueur donnée une fois vaut pour les autres passages de la section
   (4 mesures par défaut), et `!2` la joue deux fois de suite. Chaque module
   « Motif » ou « Percussions » dit alors ce qu'il joue dans chaque section :
@@ -302,8 +309,9 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   À chaque passage d'une section, son texte repart du début et tourne
   jusqu'à la fin du passage. Réarranger le morceau, c'est réécrire la
   forme : aucun motif n'est à toucher. Un module sans ligne `nom:` ne suit
-  pas la forme et tourne en boucle d'un bout à l'autre, et arrivé à la fin,
-  le morceau reprend au début. Un morceau tient au plus 1 024 mesures.
+  pas la forme et tourne en boucle d'un bout à l'autre. Arrivée à la fin du
+  morceau, la lecture s'arrête, ou reprend au début avec « ⟲ Boucle » et
+  « Tout ». Un morceau tient au plus 1 024 mesures.
 - Le module **« Phrases »** garde les suites de notes qui reviennent à
   plusieurs endroits : on les écrit une fois, et les motifs les appellent
   par leur nom. Chaque ligne `nom:` ouvre une phrase, écrite comme un motif
@@ -339,16 +347,17 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   batterie, et une boîte à rythmes joue des notes par la batterie de General
   MIDI qui lui ressemble. L'écoute suit le tempo et la mesure du morceau. Le
   plugin ne l'a pas encore.
-- Un « Motif » ou des « Percussions » peuvent **attendre leur départ**, comme
-  un musicien attend le geste du chef : avec « Attend le départ », le module
-  ne joue plus de lui-même. Un départ le lance au début de la mesure
-  suivante ; il joue son texte une fois, et ne le reprend que si le départ
-  est encore donné à sa fin. Le départ se donne de deux façons, qui
-  s'ajoutent :
-  - la coche « Départ » du module, tant qu'elle tient (décochée avant la
-    fin, le texte ne joue qu'une fois), ou sa prise, sous la coche : un
-    câble (une touche de clavier, une courbe, un autre motif), une macro, ou
-    la commande à distance (`set_param`, réglage `start`) ;
+- Un « Motif », des « Percussions », un « Piano roll » ou un « Séquenceur »
+  peuvent **attendre leur départ**, comme un musicien attend le geste du
+  chef : avec « Attend », le module ne joue plus de lui-même. Un départ le
+  lance au début de la mesure suivante ; il joue une fois (son texte, sa
+  boucle, ses pas), et ne reprend que si le départ est encore donné à sa
+  fin. Un motif écrit par sections joue le texte de la section où le départ
+  est donné. Le départ se donne de deux façons, qui s'ajoutent :
+  - le bouton ▶ du module le donne, ⏸ le retire (retiré avant la fin, le
+    module ne joue qu'une fois) ; sa prise, sous le bouton, reçoit un câble
+    (une touche de clavier, une courbe, un autre motif), une macro, ou la
+    commande à distance (`set_param`, réglage `start`) ;
   - d'avance, mesure par mesure : le champ « Départs » du module
     (`1 5-12 17` : une fois à la mesure 1, tenu de la mesure 5 à la mesure
     12, une fois à la mesure 17), ou la frise, où un clic sur la piste pose
@@ -357,26 +366,33 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
 
   La frise ne dessine les notes d'un tel module que là où il joue, et
   souligne les mesures où son départ est donné. Dans ses pistes, le clic
-  pose les départs : la lecture se place alors par la règle des mesures. Un
-  module qui attend son départ s'écrit sans sections.
-- La **frise** montre le morceau dans le temps : en haut ses sections, puis
-  une ligne par « Motif », « Percussions » ou « Piano roll » (ceux des
-  groupes compris), avec ses notes là où elles jouent. Un clic dans la
-  frise place la lecture, qui repartira de là ; un clic sur une section la
-  joue en boucle, un second clic la libère. « M » coupe une piste, « S » la
-  laisse seule. « − » et « + », ou Ctrl + molette (⌘ + molette) sur la
-  frise, la réduisent ou la grossissent ; pendant la lecture, elle défile
-  pour garder la position de lecture à l'écran. La frise s'affiche
-  d'elle-même dès que le morceau a une forme. Le preset fourni « Morceau » en donne un exemple entier : une
-  forme de sept passages, une basse, des accords, une mélodie et une
-  batterie écrits par sections, un tempo et un mixage.
+  pose les départs : la lecture se place alors par la règle des mesures.
+- La **frise** (« ▤ Frise », en haut à gauche) montre le morceau dans le
+  temps : en haut ses sections, puis une ligne par « Motif »,
+  « Percussions », « Piano roll » ou « Séquenceur » (ceux des groupes
+  compris), avec ses notes là où elles jouent. Un clic dans la frise place
+  la lecture, qui repartira de là ; un clic sur une section la joue en
+  boucle, un second clic la libère. « M » coupe une piste, « S » la laisse
+  seule. Un double-clic sur le nom d'une piste montre son module sur le
+  plan de travail, en ouvrant son groupe s'il le faut ; glisser ce nom
+  déplace la piste parmi les autres, et l'ordre est gardé avec le projet.
+  « − » et « + », ou Ctrl + molette (⌘ + molette) sur la frise, la
+  réduisent ou la grossissent ; pendant la lecture, elle défile pour garder
+  la position de lecture à l'écran. La frise s'affiche d'elle-même dès que
+  le morceau a une forme. Le preset fourni « Morceau » en donne un exemple
+  entier : une forme de sept passages, une basse, des accords, une mélodie
+  et une batterie écrits par sections, un tempo et un mixage.
 - Application autonome : le module « Sortie » choisit la sortie audio, le
   module « Clavier » le clavier MIDI écouté (tous, par défaut). Le bouton
   « ▶ Lecture » (ou Espace) lance séquenceurs et piano rolls au tempo réglé ;
   en lecture, il s'allume à chaque temps (métronome), plus fort au premier
   de la mesure. « ⟲ Boucle », à côté du tempo, rejoue en boucle les mesures
   choisies (de la mesure 5 à la mesure 8, par exemple) : la lecture part du
-  début de la boucle. Le tempo et la boucle sont gardés avec le projet. Un clavier
+  début de la boucle. Avec « Tout », à sa droite, c'est le morceau entier
+  qui est rejoué, sans tenir compte de ces mesures. Sans « ⟲ Boucle », le
+  morceau est joué une fois, puis la lecture s'arrête ; sans forme, il dure
+  ce qu'il faut à sa plus longue source de notes pour jouer une fois. Le
+  tempo et la boucle sont gardés avec le projet. Un clavier
   MIDI branché en cours de route est trouvé tout seul ; le bouton « ↻ »
   relance la recherche et reconnecte les claviers.
   Le patch est gardé d'un lancement à l'autre, avec le projet ouvert.
@@ -396,8 +412,15 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   clavier joue alors chaque note en double, coupez son
   « Local Control ». Application autonome seulement, pour la sortie.
 - Le module « Enregistreur » écrit en WAV stéréo ce qui lui arrive :
-  « ● Enregistrer » en direct, « Rendre hors ligne » pour la durée réglée.
-  Les fichiers vont dans Musique/Ear, ou dans le dossier choisi.
+  « ● Enregistrer » capte en direct, clavier compris. « Rendre hors
+  ligne » fabrique le fichier par le calcul, en quelques secondes et sans
+  rien faire entendre : le morceau entier, du début à la fin, puis ce qu'il
+  faut aux dernières notes pour s'éteindre (sans forme ni source de notes,
+  la « Durée » réglée) ; le clavier n'y est pas. Les fichiers vont dans
+  Musique/Ear, ou dans le dossier choisi, sous le « Nom » donné :
+  `nom.wav`, puis `nom 2.wav` s'il existe déjà. En script : `file="nom"`.
+- « Fichier › Nouveau projet » propose de partir d'un preset, ou de garder
+  le synthé de départ.
 - Le menu « Presets » propose des presets fournis ; les vôtres sont des
   fichiers JSON rangés dans le dossier de données de l'utilisateur
   (`Ear/Presets`).

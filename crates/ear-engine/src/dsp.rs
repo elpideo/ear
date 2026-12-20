@@ -7,9 +7,9 @@
 use std::f32::consts::{PI, TAU};
 
 use ear_patch::{
-    CLOCK_WRAP, ClipNote, KEYBOARD_OCTAVE_CENTER, KEYBOARD_VOICES, ModuleKind, PIANO_ROLL_BARS,
-    SCOPE_DECIMATIONS, SEQUENCER_CHORDS, SEQUENCER_FIRST_STEP_PARAM, SEQUENCER_RATES,
-    SEQUENCER_STEPS, Segment,
+    CLOCK_WRAP, ClipNote, CueText, KEYBOARD_OCTAVE_CENTER, KEYBOARD_VOICES, ModuleKind,
+    PIANO_ROLL_BARS, SCOPE_DECIMATIONS, SEQUENCER_CHORDS, SEQUENCER_FIRST_STEP_PARAM,
+    SEQUENCER_RATES, SEQUENCER_STEPS, Segment,
 };
 
 use crate::cue::Cue;
@@ -466,6 +466,8 @@ pub(crate) struct Sequencer {
     accent: usize,
     voice: usize,
     clock: ClockReader,
+    /// Départ qu'attend le séquenceur, s'il en attend un.
+    cue: Cue,
 }
 
 impl Sequencer {
@@ -486,7 +488,10 @@ impl Sequencer {
                 Some(clock) => self.clock.beats(clock[i], transport.playing),
                 None => transport.beats + beats_per_sample * i as f64,
             };
-            let position = beats * self.steps_per_beat;
+            // Un séquenceur qui attend son départ se tait jusque-là.
+            let length = self.length as f64 / self.steps_per_beat;
+            let at = self.cue.position(beats, transport.playing, length);
+            let position = at.unwrap_or(0.0) * self.steps_per_beat;
             let whole = position.floor();
             let step = (whole as i64).rem_euclid(self.length as i64) as usize;
             let accented = self.accent > 0 && step % self.accent == 0;
@@ -494,6 +499,7 @@ impl Sequencer {
             // Une voix par note de l'accord ; les voix en trop se taisent.
             let interval = self.chord.get(self.voice).copied();
             let open = transport.playing
+                && at.is_some()
                 && self.active[step]
                 && interval.is_some()
                 && position - whole < self.gate_length;
@@ -1068,6 +1074,7 @@ impl Processor {
                 accent: 0,
                 voice,
                 clock: ClockReader::default(),
+                cue: Cue::default(),
             }),
             ModuleKind::PianoRoll => {
                 let voices = choice("voices").and_then(|c| KEYBOARD_VOICES.get(c).copied());
@@ -1187,13 +1194,16 @@ impl Processor {
         }
     }
 
-    /// Dit à un module « Motif » ou « Percussions » s'il attend son départ,
-    /// et les mesures où il est donné d'avance (voir [`ear_patch::Cues`]) ;
-    /// sans effet ailleurs.
-    pub fn set_cues(&mut self, cued: bool, zones: &[(u64, u64)], bar: f64) {
+    /// Dit à un module qui peut attendre son départ s'il l'attend, les
+    /// mesures où il est donné d'avance (voir [`ear_patch::Cues`]) et le
+    /// texte lancé selon la mesure ; sans effet ailleurs.
+    pub fn set_cues(&mut self, cued: bool, zones: &[(u64, u64)], texts: &[CueText], bar: f64) {
         match self {
-            Processor::Pattern(roll) => roll.cue.set(cued, zones, bar),
-            Processor::Percussion(percussion) => percussion.cue.set(cued, zones, bar),
+            Processor::Pattern(roll) | Processor::PianoRoll(roll) => {
+                roll.cue.set(cued, zones, texts, bar);
+            }
+            Processor::Sequencer(sequencer) => sequencer.cue.set(cued, zones, texts, bar),
+            Processor::Percussion(percussion) => percussion.cue.set(cued, zones, texts, bar),
             _ => {}
         }
     }
@@ -1222,6 +1232,7 @@ impl Processor {
                     // Aucun, le premier pas, un sur deux, un sur quatre.
                     sequencer.accent = [0, SEQUENCER_STEPS, 2, 4][(value.round() as usize).min(3)];
                 }
+                _ if step == 2 * SEQUENCER_STEPS + 4 => sequencer.cue.set_live(value >= 0.5),
                 _ => {}
             }
             return;
@@ -1238,7 +1249,9 @@ impl Processor {
             }
             (Processor::Pattern(roll), 0) => roll.gate = f64::from(value).clamp(0.0, 1.0),
             (Processor::Pattern(roll), 1) => roll.transpose = value.round(),
-            (Processor::Pattern(roll), 5) => roll.cue.set_live(value >= 0.5),
+            (Processor::Pattern(roll), 5) | (Processor::PianoRoll(roll), 3) => {
+                roll.cue.set_live(value >= 0.5);
+            }
             (Processor::Tempo(tempo), 0) => tempo.timeline.start = value,
             (Processor::Tempo(tempo), 1) => tempo.timeline.looping = value >= 0.5,
             (Processor::Curve(curve), 0) => curve.timeline.looping = value >= 0.5,
@@ -1369,6 +1382,7 @@ impl Processor {
             }
             (Processor::Sequencer(new), Processor::Sequencer(old)) => {
                 new.clock = old.clock.clone();
+                new.cue.adopt(&old.cue);
             }
             (Processor::Envelope(new), Processor::Envelope(old)) => {
                 new.stage = old.stage;
@@ -1505,6 +1519,7 @@ impl Processor {
                 roll.controls = [0.0; 3];
                 roll.cue.reset();
             }
+            Processor::Sequencer(sequencer) => sequencer.cue.reset(),
             Processor::Transcriber(transcriber) => transcriber.reset(),
             Processor::SurroundPan(pan) => pan.reset(),
             _ => {}

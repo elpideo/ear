@@ -98,6 +98,7 @@ fn act(
         key_action: &mut None,
         listen: None,
         listen_request: &mut None,
+        clipboard: &mut None,
     };
     gesture(&mut viewer, &mut editor.snarl);
     viewer.apply_removal(&mut editor.snarl);
@@ -269,6 +270,45 @@ fn removing_a_module_removes_it_from_patch_and_view() {
     assert!(patch.node(filter).is_none());
     assert_eq!(editor.snarl.node_ids().count(), 5);
     assert_eq!(editor.snarl.wires().count(), patch.cables().len());
+}
+
+#[test]
+fn a_copied_module_is_pasted_by_the_keyboard_and_can_be_undone() {
+    let ctx = egui::Context::default();
+    let mut patch = Patch::new();
+    let pattern = patch.add_node(ModuleKind::Pattern, [0.0, 0.0]);
+    patch.set_program(pattern, "c3 e3".to_owned()).unwrap();
+    patch.set_param(pattern, "transpose", 5.0).unwrap();
+    let mut editor = editor(&patch);
+    frame(&ctx, &mut editor, &mut patch);
+    let clip = patch.node(pattern).unwrap().to_clip();
+    // Coller : l'événement du système porte le texte du presse-papiers.
+    let paste = |ctx: &egui::Context, editor: &mut PatchEditor, patch: &mut Patch, text: &str| {
+        let input = egui::RawInput {
+            events: vec![egui::Event::Paste(text.to_owned())],
+            ..Default::default()
+        };
+        let mut changes = Vec::new();
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| changes.extend(editor.show(ui, patch)));
+        });
+        changes
+    };
+    assert_eq!(
+        paste(&ctx, &mut editor, &mut patch, &clip),
+        [Change::Structure]
+    );
+    assert_eq!(patch.nodes().len(), 2);
+    let copy = patch.nodes()[1].clone();
+    assert_eq!(copy.program(), "c3 e3");
+    assert_eq!(copy.param("transpose"), Some(5.0));
+    assert_eq!(editor.snarl.nodes().count(), 2);
+    // Un autre texte dans le presse-papiers : rien ne se passe.
+    assert!(paste(&ctx, &mut editor, &mut patch, "bonjour").is_empty());
+    assert_eq!(patch.nodes().len(), 2);
+    frame(&ctx, &mut editor, &mut patch);
+    editor.undo(&mut patch);
+    assert_eq!(patch.nodes().len(), 1);
 }
 
 #[test]
@@ -2354,9 +2394,51 @@ fn a_pattern_lights_its_sections_and_warns_of_those_the_form_ignores() {
 }
 
 #[test]
-fn the_modules_of_the_song_preset_do_not_cover_each_other() {
-    let presets = ear_patch::factory_presets();
-    for (name, mut patch) in presets.into_iter().filter(|(name, _)| *name == "Morceau") {
+fn a_new_project_offers_the_presets() {
+    let ctx = egui::Context::default();
+    let mut patch = Patch::new();
+    let mut editor = editor(&patch);
+    let draw = |editor: &mut PatchEditor, patch: &mut Patch, events| {
+        frame_seen(&ctx, editor, patch, Modifiers::NONE, events)
+    };
+    let place = |seen: &Seen, wanted: &str| {
+        let mut texts = seen.texts.iter();
+        texts
+            .find(|(text, ..)| text == wanted)
+            .map(|(_, at, _)| *at + egui::vec2(4.0, 4.0))
+    };
+    assert!(place(&draw(&mut editor, &mut patch, Vec::new()), "Mélodie").is_none());
+    editor.new_project(&mut patch);
+    draw(&mut editor, &mut patch, Vec::new());
+    let seen = draw(&mut editor, &mut patch, Vec::new());
+    assert!(place(&seen, "Garder le synthé de départ").is_some());
+    // Un clic sur un preset le charge et ferme la fenêtre.
+    let at = place(&seen, "Mélodie").expect("les presets sont proposés");
+    let button = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    draw(&mut editor, &mut patch, vec![egui::Event::PointerMoved(at)]);
+    draw(&mut editor, &mut patch, vec![button(true)]);
+    draw(&mut editor, &mut patch, vec![button(false)]);
+    assert!(
+        patch
+            .nodes()
+            .iter()
+            .any(|n| n.kind == ModuleKind::PianoRoll)
+    );
+    assert_eq!(editor.project_file(), None);
+    let seen = draw(&mut editor, &mut patch, Vec::new());
+    assert!(place(&seen, "Garder le synthé de départ").is_none());
+}
+
+#[test]
+fn the_modules_of_a_preset_do_not_cover_each_other() {
+    let mut presets = ear_patch::factory_presets();
+    presets.push(("Synthé de départ", Patch::default_synth()));
+    for (name, mut patch) in presets {
         let mut editor = editor(&patch);
         let ctx = egui::Context::default();
         let mut seen = frame_seen(&ctx, &mut editor, &mut patch, Modifiers::NONE, Vec::new());
@@ -2755,4 +2837,11 @@ fn a_phrase_is_listened_to_alone_until_its_end() {
     // Une phrase qui n'existe pas : rien à jouer, et on le dit.
     editor.toggle_audition(phrases, "absente".to_owned(), &patch);
     assert!(editor.audition().is_none() && editor.status.is_some());
+    // On écoute une phrase et on en choisit une autre (ici la première, celle
+    // que le module montre) : elle prend sa place aussitôt.
+    editor.toggle_audition(phrases, "rythme".to_owned(), &patch);
+    assert_eq!(frame(&ctx, &mut editor, &mut patch), [Change::Audition]);
+    let name = |editor: &PatchEditor| editor.listening.as_ref().map(|l| l.name.clone());
+    assert_eq!(name(&editor).as_deref(), Some("theme"));
+    assert!(frame(&ctx, &mut editor, &mut patch).is_empty());
 }

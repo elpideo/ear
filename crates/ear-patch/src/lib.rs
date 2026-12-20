@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 
 pub use audition::{Audition, AuditionSound};
 pub use connector::{Connector, PortInfo};
-pub use cues::Cues;
+pub use cues::{CueRun, CueText, Cues};
 pub use error::PatchError;
 pub use factory::factory_presets;
 pub use form::{DEFAULT_SECTION_BARS, Form, FormPart, MAX_SONG_BARS, TimeSignature, parse_form};
@@ -84,7 +84,9 @@ pub use script::{ScriptError, from_script, to_script};
 /// - 17 : vu-mètre ; niveau général du mixeur.
 /// - 18 : chiffrage de mesure.
 /// - 19 : module « Phrases », et appels de phrases dans les motifs.
-/// - 20 : motifs qui attendent leur départ, et départs posés dans la frise.
+/// - 20 : modules qui attendent leur départ (motif, percussions, piano roll,
+///   séquenceur), départs posés dans la frise, ordre de ses pistes, boucle
+///   sur tout le morceau.
 pub const FORMAT_VERSION: u32 = 20;
 
 /// Identifiant stable d'un nœud : jamais réutilisé au sein d'un patch.
@@ -132,6 +134,10 @@ pub struct Node {
     /// par défaut).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
+    /// Nom des fichiers qu'un enregistreur écrit, sans « .wav » (aucun :
+    /// « Ear – prise 1 », « Ear – rendu 1 »…).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_name: Option<String>,
     /// Réglages masqués dans l'éditeur : seuls le titre et les ports restent.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub collapsed: bool,
@@ -219,6 +225,43 @@ impl ClipNote {
 }
 
 impl Node {
+    /// Place du module à l'écran, pour ranger un patch : une estimation,
+    /// par excès, de ce que l'éditeur dessine.
+    pub fn layout_size(&self) -> [f32; 2] {
+        use ModuleKind as K;
+        let [width, height] = match self.kind {
+            K::Sequencer => [960.0, 160.0],
+            K::Harmonics => [680.0, 130.0],
+            K::Percussion => [550.0, 200.0],
+            K::MidiInput => [530.0, 170.0],
+            K::Compressor | K::Mixer | K::FilteredNoise | K::Wavetable => [480.0, 130.0],
+            K::Pattern | K::Keyboard => [430.0, 200.0],
+            K::PianoRoll => [200.0, 320.0],
+            K::Curve | K::Tempo => [390.0, 180.0],
+            K::Scope => [330.0, 210.0],
+            K::Sampler | K::SurroundPan | K::MidiOutput => [410.0, 160.0],
+            K::Instrument | K::Recorder | K::SurroundRecorder | K::Transcriber => [340.0, 170.0],
+            K::Phrases => [430.0, 200.0],
+            K::Noise | K::Microphone | K::Output | K::Vca | K::Lfo => [290.0, 130.0],
+            K::SurroundOutput => [290.0, 160.0],
+            _ => [410.0, 130.0],
+        };
+        // Un texte de programme a une ligne de champ par ligne écrite ; un
+        // piano roll s'élargit avec ses mesures.
+        let lines = match self.kind.has_program() {
+            true => self.program().lines().count().saturating_sub(1),
+            false => 0,
+        };
+        let bars = match self.kind {
+            K::PianoRoll => {
+                let choice = self.param("bars").unwrap_or(0.0) as usize;
+                PIANO_ROLL_BARS[choice.min(PIANO_ROLL_BARS.len() - 1)]
+            }
+            _ => 0,
+        };
+        [width + 200.0 * bars as f32, height + 20.0 * lines as f32]
+    }
+
     fn new(id: NodeId, kind: ModuleKind, position: [f32; 2]) -> Self {
         let mut node = Self {
             id,
@@ -232,6 +275,7 @@ impl Node {
             inner: (kind == ModuleKind::SubPatch).then(|| Box::new(Patch::new())),
             device: None,
             folder: None,
+            file_name: None,
             collapsed: false,
             program_size: None,
             cues: String::new(),
@@ -255,6 +299,13 @@ impl Node {
                 .entry(param.id.to_owned())
                 .or_insert(param.default);
         }
+    }
+
+    /// Texte du module pour le presse-papiers : lui, ses réglages, son
+    /// programme, ses notes, le contenu d'un groupe. [`Patch::paste`] le
+    /// relit.
+    pub fn to_clip(&self) -> String {
+        serde_json::json!({ CLIP_MARK: self }).to_string()
     }
 
     /// Valeur d'un paramètre ; `None` si le module n'a pas ce paramètre.
@@ -283,10 +334,46 @@ impl Node {
         Cues::parse(&self.cues).unwrap_or_default()
     }
 
-    /// Le module est un « Motif » ou des « Percussions » qui attendent leur
+    /// Le module (motif, percussions, piano roll, séquenceur) attend son
     /// départ pour jouer.
     pub fn is_cued(&self) -> bool {
-        self.kind.plays_pattern() && self.param("cued").is_some_and(|value| value >= 0.5)
+        self.kind.takes_cues() && self.param("cued").is_some_and(|value| value >= 0.5)
+    }
+
+    /// Motif d'un module qui attend son départ, et le texte que lance un
+    /// départ selon la mesure où il est donné (voir [`CueText`]).
+    fn cued_pattern(&self, form: &Form) -> (Pattern, Vec<CueText>) {
+        let drums = self.kind == ModuleKind::Percussion;
+        let seed = self.param("seed").unwrap_or(0.0).max(0.0) as u64;
+        let parse = |phrases| pattern::parse_cued(&self.program, seed, drums, form, phrases);
+        parse(true).or_else(|_| parse(false)).unwrap_or_default()
+    }
+
+    /// Texte que lance un départ selon la mesure où il est donné : aucun
+    /// quand le module n'en a qu'un, long de [`Node::cue_length`].
+    pub fn cue_texts(&self, form: &Form) -> Vec<CueText> {
+        match self.kind.plays_pattern() && self.is_cued() {
+            true => self.cued_pattern(form).1,
+            false => Vec::new(),
+        }
+    }
+
+    /// Longueur de ce que joue un départ, en temps, dans un morceau de forme
+    /// `form` : le motif, la boucle du piano roll, les pas du séquenceur.
+    pub fn cue_length(&self, form: &Form) -> f64 {
+        match self.kind {
+            ModuleKind::PianoRoll => {
+                let choice = self.param("bars").unwrap_or(0.0).max(0.0) as usize;
+                let bars = PIANO_ROLL_BARS[choice.min(PIANO_ROLL_BARS.len() - 1)];
+                bars as f64 * form.bar()
+            }
+            ModuleKind::Sequencer => {
+                let choice = self.param("rate").unwrap_or(0.0).max(0.0) as usize;
+                let (_, per_beat) = SEQUENCER_RATES[choice.min(SEQUENCER_RATES.len() - 1)];
+                f64::from(self.param("steps").unwrap_or(1.0).round().max(1.0)) / per_beat
+            }
+            _ => self.pattern_in(form).length(),
+        }
     }
 
     /// Motif déroulé d'un module « Motif » ou « Percussions » ; muet pour les autres. Le texte
@@ -298,6 +385,9 @@ impl Node {
     /// Comme [`Node::pattern`], dans un morceau de forme `form` : un motif
     /// écrit par sections s'y déroule d'un bout à l'autre.
     pub fn pattern_in(&self, form: &Form) -> Pattern {
+        if self.kind.plays_pattern() && self.is_cued() {
+            return self.cued_pattern(form).0;
+        }
         let parse = match self.kind {
             ModuleKind::Pattern => parse_pattern_in,
             ModuleKind::Percussion => parse_percussion_in,
@@ -381,6 +471,11 @@ pub struct Cable {
     pub to: PortRef,
 }
 
+/// Clé sous laquelle un module copié s'écrit dans le presse-papiers.
+const CLIP_MARK: &str = "ear-node";
+/// Décalage d'un module collé sans position, pour ne pas couvrir l'original.
+const PASTE_SHIFT: f32 = 40.0;
+
 /// Le graphe complet. Toute instance obtenue par les méthodes publiques ou
 /// par désérialisation est valide au sens de [`Patch::validate`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -408,6 +503,11 @@ pub struct Patch {
     /// Chiffrage de mesure du morceau. Seul celui du patch principal compte.
     #[serde(default, skip_serializing_if = "TimeSignature::is_default")]
     signature: TimeSignature,
+    /// Ordre choisi des pistes de la frise : pour chacune, les groupes à
+    /// traverser puis le module. Les autres suivent, de haut en bas. Seul
+    /// celui du patch principal compte.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    tracks: Vec<Vec<NodeId>>,
 }
 
 /// Tempo d'un patch neuf, en battements par minute.
@@ -428,6 +528,14 @@ pub struct PlaybackLoop {
     pub enabled: bool,
     pub start: u32,
     pub end: u32,
+    /// La boucle, quand elle est active, prend tout le morceau : ses mesures
+    /// de départ et de fin ne comptent pas.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub whole: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl Default for PlaybackLoop {
@@ -436,6 +544,7 @@ impl Default for PlaybackLoop {
             enabled: false,
             start: 1,
             end: 4,
+            whole: false,
         }
     }
 }
@@ -465,9 +574,9 @@ impl PlaybackLoop {
     fn clamped(self) -> Self {
         let start = self.start.clamp(1, Self::MAX_BAR);
         Self {
-            enabled: self.enabled,
             start,
             end: self.end.clamp(start, Self::MAX_BAR),
+            ..self
         }
     }
 }
@@ -505,6 +614,8 @@ struct RawPatch {
     form: String,
     #[serde(default)]
     signature: TimeSignature,
+    #[serde(default)]
+    tracks: Vec<Vec<NodeId>>,
 }
 
 impl RawPatch {
@@ -647,6 +758,7 @@ impl TryFrom<RawPatch> for Patch {
                 .unwrap_or_default(),
             signature: TimeSignature::new(raw.signature.count, raw.signature.unit)
                 .unwrap_or_default(),
+            tracks: raw.tracks,
         };
         if patch.macros.len() < MACRO_COUNT {
             patch.macros.resize(MACRO_COUNT, None);
@@ -680,6 +792,7 @@ impl Patch {
             tempo: DEFAULT_TEMPO,
             form: String::new(),
             signature: TimeSignature::default(),
+            tracks: Vec::new(),
         }
     }
 
@@ -747,6 +860,52 @@ impl Patch {
     /// Boucle de lecture.
     pub fn playback_loop(&self) -> PlaybackLoop {
         self.playback_loop
+    }
+
+    /// Ordre choisi des pistes de la frise : pour chacune, les groupes à
+    /// traverser puis le module.
+    pub fn track_order(&self) -> &[Vec<NodeId>] {
+        &self.tracks
+    }
+
+    pub fn set_track_order(&mut self, tracks: Vec<Vec<NodeId>>) {
+        self.tracks = tracks;
+    }
+
+    /// Longueur du morceau, en mesures : celle de sa forme ; sans forme, ce
+    /// qu'il faut pour que chaque source de notes (motif, percussions, piano
+    /// roll, séquenceur) joue une fois, ou ses départs. `None` sans forme ni
+    /// source : rien ne dit où le morceau finit.
+    pub fn song_bars(&self) -> Option<u64> {
+        let form = self.form();
+        if !form.is_empty() {
+            return Some(form.bars());
+        }
+        self.sources_bars(&form).map(|bars| bars.min(MAX_SONG_BARS))
+    }
+
+    /// Mesures que prennent les sources de notes de ce patch et de ses
+    /// groupes, sans forme.
+    fn sources_bars(&self, form: &Form) -> Option<u64> {
+        let bar = form.bar();
+        let bars = |beats: f64| (beats / bar - 1e-9).ceil().max(1.0) as u64;
+        let of = |node: &Node| {
+            if let Some(inner) = node.inner() {
+                return inner.sources_bars(form);
+            }
+            if !node.kind.plays_pattern() && !node.kind.takes_cues() {
+                return None;
+            }
+            let length = node.cue_length(form);
+            if !node.is_cued() {
+                return Some(bars(length));
+            }
+            let runs = node
+                .cues()
+                .runs(&node.cue_texts(form), length, bar, MAX_SONG_BARS);
+            Some(runs.last().map_or(1, |run| bars(run.start + run.length)))
+        };
+        self.nodes.iter().filter_map(of).max()
     }
 
     /// Règle la boucle de lecture ; les mesures sont ramenées dans leurs
@@ -827,6 +986,7 @@ impl Patch {
                 .connect(PortRef::new(from, from_port), PortRef::new(to, to_port))
                 .expect("le patch de départ est valide");
         }
+        patch.auto_layout();
         patch
     }
 
@@ -864,6 +1024,28 @@ impl Patch {
         self.next_id += 1;
         self.nodes.push(Node::new(id, kind, position));
         id
+    }
+
+    /// Pose à `position` une copie du module écrit par [`Node::to_clip`],
+    /// sans ses câbles ; sans position, un peu en dessous de là où il a été
+    /// copié. `None` si `clip` n'est pas un module, ou n'en est pas un
+    /// valide.
+    pub fn paste(&mut self, clip: &str, position: Option<[f32; 2]>) -> Option<NodeId> {
+        let mut value: serde_json::Value = serde_json::from_str(clip).ok()?;
+        let mut node: Node = serde_json::from_value(value.get_mut(CLIP_MARK)?.take()).ok()?;
+        let id = NodeId(self.next_id);
+        node.id = id;
+        let [x, y] = node.position;
+        node.position = position.unwrap_or([x + PASTE_SHIFT, y + PASTE_SHIFT]);
+        node.fill_defaults();
+        self.next_id += 1;
+        self.nodes.push(node);
+        if self.validate().is_err() {
+            self.nodes.pop();
+            self.next_id -= 1;
+            return None;
+        }
+        Some(id)
     }
 
     /// Supprime un module et tous les câbles qui y sont branchés.
@@ -1049,7 +1231,7 @@ impl Patch {
     /// raison.
     pub fn set_cues(&mut self, id: NodeId, cues: &str) -> Result<(), PatchError> {
         let node = self.node_mut(id)?;
-        if !node.kind.plays_pattern() {
+        if !node.kind.takes_cues() {
             let reason = format!("le module « {} » n'a pas de départs", node.kind.label());
             return Err(PatchError::InvalidProgram(id, reason));
         }
@@ -1182,9 +1364,12 @@ impl Patch {
 
     /// Dispose les modules en colonnes, de gauche à droite dans le sens du
     /// signal : chaque module est placé à droite de ceux qui l'alimentent.
+    /// Colonnes et rangées prennent la place que les modules occupent à
+    /// l'écran, pour qu'aucun n'en couvre un autre.
     pub fn auto_layout(&mut self) {
-        const COLUMN: f32 = 300.0;
-        const ROW: f32 = 250.0;
+        /// Espace laissé entre deux colonnes, puis entre deux modules d'une
+        /// colonne : de quoi voir passer les câbles.
+        const GAP: [f32; 2] = [80.0, 50.0];
         let Ok(order) = self.topological_order() else {
             return;
         };
@@ -1200,16 +1385,22 @@ impl Patch {
                 .unwrap_or(0);
             columns.push((id, column));
         }
-        let mut rows: Vec<usize> = Vec::new();
+        let count = columns.iter().map(|&(_, column)| column + 1).max();
+        let size = |id: NodeId| self.node(id).map_or([0.0; 2], Node::layout_size);
+        // Chaque colonne est aussi large que son plus large module.
+        let mut lefts = vec![20.0f32; count.unwrap_or(0)];
+        for column in 1..lefts.len() {
+            let inside = columns.iter().filter(|&&(_, c)| c == column - 1);
+            let width = inside.map(|&(id, _)| size(id)[0]).fold(0.0, f32::max);
+            lefts[column] = lefts[column - 1] + width + GAP[0];
+        }
+        let mut tops = vec![20.0f32; lefts.len()];
+        let mut positions = Vec::with_capacity(columns.len());
         for (id, column) in columns {
-            if rows.len() <= column {
-                rows.resize(column + 1, 0);
-            }
-            let position = [
-                20.0 + column as f32 * COLUMN,
-                20.0 + rows[column] as f32 * ROW,
-            ];
-            rows[column] += 1;
+            positions.push((id, [lefts[column], tops[column]]));
+            tops[column] += size(id)[1] + GAP[1];
+        }
+        for (id, position) in positions {
             if let Ok(node) = self.node_mut(id) {
                 node.position = position;
             }
@@ -1308,6 +1499,24 @@ impl Patch {
             }
         }
         changed
+    }
+
+    /// Nomme les fichiers d'un enregistreur (`None` : le nom par défaut). Le
+    /// nom ne garde ni dossier ni « .wav ».
+    pub fn set_file_name(&mut self, id: NodeId, name: Option<String>) -> Result<(), PatchError> {
+        let clean = |name: String| {
+            let name = name.replace(['/', '\\', ':'], " ");
+            let name = name.trim();
+            let stem = name.len().saturating_sub(4);
+            let name = match name.get(stem..) {
+                Some(end) if end.eq_ignore_ascii_case(".wav") => &name[..stem],
+                _ => name,
+            };
+            let hidden = |c: char| c == '.' || c.is_whitespace();
+            name.trim_start_matches(hidden).trim_end().to_owned()
+        };
+        self.node_mut(id)?.file_name = name.map(clean).filter(|name| !name.is_empty());
+        Ok(())
     }
 
     /// Choisit le dossier d'un enregistreur (`None` : le dossier par défaut).

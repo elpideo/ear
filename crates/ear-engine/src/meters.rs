@@ -62,6 +62,9 @@ pub struct MeterBank {
     /// Position de lecture du patch, en temps (bits d'un `f64` ; NaN à
     /// l'arrêt) : elle fait battre le métronome de l'interface.
     beats: AtomicU64,
+    /// La lecture s'est arrêtée d'elle-même à la fin du morceau, et
+    /// l'interface ne l'a pas encore vu.
+    ended: std::sync::atomic::AtomicBool,
     /// Position de lecture de chaque motif, en temps depuis le début de sa
     /// boucle (bits d'un `f64` ; NaN à l'arrêt).
     patterns: Vec<AtomicU64>,
@@ -94,6 +97,7 @@ impl Default for MeterBank {
             tempo: AtomicU64::new(120f64.to_bits()),
             program: AtomicUsize::new(0),
             beats: AtomicU64::new(f64::NAN.to_bits()),
+            ended: std::sync::atomic::AtomicBool::new(false),
             patterns: (0..PATTERN_SLOTS)
                 .map(|_| AtomicU64::new(f64::NAN.to_bits()))
                 .collect(),
@@ -121,6 +125,16 @@ impl MeterBank {
     pub(crate) fn set_beats(&self, beats: Option<f64>) {
         let beats = beats.unwrap_or(f64::NAN);
         self.beats.store(beats.to_bits(), Ordering::Relaxed);
+    }
+
+    pub(crate) fn set_ended(&self) {
+        self.ended.store(true, Ordering::Relaxed);
+    }
+
+    /// La lecture s'est arrêtée d'elle-même à la fin du morceau depuis le
+    /// dernier appel (voir [`crate::EngineHandle::set_end`]).
+    pub fn take_ended(&self) -> bool {
+        self.ended.swap(false, Ordering::Relaxed)
     }
 
     /// Position de lecture du patch, en temps depuis le début ; `None` à

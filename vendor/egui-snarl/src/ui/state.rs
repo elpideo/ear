@@ -245,6 +245,23 @@ pub(crate) fn forget_view(cx: &Context, id: Id) {
     cx.data_mut(|d| d.remove::<SnarlStateDataHeader>(id));
 }
 
+/// Ajout d'Ear : place le point `pos` du graphe au milieu de la vue `id`,
+/// sans changer son échelle. Une vue jamais dessinée prend l'échelle 1.
+pub(crate) fn center_view(cx: &Context, id: Id, pos: Pos2) {
+    cx.data_mut(|d| {
+        let mut header = d
+            .get_temp::<SnarlStateDataHeader>(id)
+            .unwrap_or(SnarlStateDataHeader {
+                offset: Vec2::ZERO,
+                scale: 1.0,
+                target_scale: 1.0,
+                is_link_menu_open: false,
+            });
+        header.offset = pos.to_vec2() * header.scale;
+        d.insert_temp(id, header);
+    });
+}
+
 impl SnarlState {
     pub fn load<T>(
         cx: &Context,

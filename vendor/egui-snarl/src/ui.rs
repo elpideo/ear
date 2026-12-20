@@ -722,6 +722,12 @@ impl<T> Snarl<T> {
         state::forget_view(ui.ctx(), ui.make_persistent_id(id_salt));
     }
 
+    /// Ajout d'Ear : place le point `pos` du graphe au milieu de la vue
+    /// dessinée dans `ui` sous `id_salt`, sans changer son échelle.
+    pub fn center_view(id_salt: impl Hash, pos: Pos2, ui: &Ui) {
+        state::center_view(ui.ctx(), ui.make_persistent_id(id_salt), pos);
+    }
+
     /// Render [`Snarl`] using given viewer and style into the [`Ui`].
     pub fn show<V>(&mut self, viewer: &mut V, style: &SnarlStyle, id_salt: impl Hash, ui: &mut Ui)
     where
@@ -783,6 +789,28 @@ impl<T> Snarl<T> {
                             style.get_min_scale(),
                             style.get_max_scale(),
                         );
+                    }
+                    // Ajout d'Ear : la molette sur le fond grossit ou réduit
+                    // la vue autour du pointeur. Les petits mouvements
+                    // s'ajoutent jusqu'à faire un pas d'échelle.
+                    let wheel_id = snarl_id.with("ear-wheel");
+                    let wheel = match bg_r.hovered() {
+                        true => ui.input(|i| i.raw_scroll_delta.y),
+                        false => 0.0,
+                    };
+                    if wheel != 0.0 {
+                        let pending = ui.data(|d| d.get_temp::<f32>(wheel_id)).unwrap_or(0.0);
+                        let pending = pending + wheel * 0.003;
+                        if pending.abs() >= 0.02 {
+                            snarl_state.zoom_delta(
+                                pending.exp(),
+                                style.get_min_scale(),
+                                style.get_max_scale(),
+                            );
+                            ui.data_mut(|d| d.remove::<f32>(wheel_id));
+                        } else {
+                            ui.data_mut(|d| d.insert_temp(wheel_id, pending));
+                        }
                     }
                 }
                 _ => {}

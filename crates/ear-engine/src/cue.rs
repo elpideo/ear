@@ -1,7 +1,10 @@
-//! Départ d'un « Motif » ou de « Percussions » qui l'attendent (voir
-//! [`ear_patch::Cues`]) : rien ne joue avant qu'il soit donné ; il prend
-//! effet au début d'une mesure, le texte joue une fois, et ne reprend que si
-//! le départ est encore donné à sa fin.
+//! Départ d'un module qui l'attend (motif, percussions, piano roll,
+//! séquenceur ; voir [`ear_patch::Cues`]) : rien ne joue avant qu'il soit
+//! donné ; il prend effet au début d'une mesure, le texte joue une fois, et
+//! ne reprend que si le départ est encore donné à sa fin. Pour un motif écrit
+//! par sections, le texte est celui de la section où le départ est donné.
+
+use ear_patch::CueText;
 
 /// Écart entre deux positions de lecture au-delà duquel la lecture a sauté
 /// (boucle, placement), en temps.
@@ -12,6 +15,15 @@ const NEAR: f64 = 1e-9;
 /// en temps : elle n'y tombe pas à l'échantillon près.
 const LATE: f64 = 0.01;
 
+/// Un texte en cours : où il a commencé dans le morceau, sa place dans les
+/// notes du module et sa longueur, en temps.
+#[derive(Clone, Copy, Debug)]
+struct Run {
+    start: f64,
+    offset: f64,
+    length: f64,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Cue {
     /// Le module attend son départ ; sinon, il tourne en boucle.
@@ -19,6 +31,10 @@ pub(crate) struct Cue {
     /// Mesures où le départ est donné d'avance, en temps : du début compris
     /// à la fin non comprise, triées.
     zones: Vec<(f64, f64)>,
+    /// Texte lancé selon l'endroit du départ : début et fin de l'endroit
+    /// dans le morceau, place et longueur du texte, en temps. Ailleurs, et
+    /// quand il n'y en a pas : tout le module.
+    texts: Vec<(f64, f64, f64, f64)>,
     /// Longueur d'une mesure, en temps.
     bar: f64,
     /// Le réglage « Départ » est à « Oui » (coche, câble, macro).
@@ -26,8 +42,8 @@ pub(crate) struct Cue {
     /// Il l'a été depuis le dernier début de mesure : un départ bref compte
     /// pour la mesure qui vient.
     pending: bool,
-    /// Position de lecture où le texte en cours a commencé.
-    run: Option<f64>,
+    /// Le texte en cours.
+    run: Option<Run>,
     /// Position de lecture à l'échantillon précédent ; `None` à l'arrêt.
     previous: Option<f64>,
 }
@@ -37,6 +53,7 @@ impl Default for Cue {
         Self {
             enabled: false,
             zones: Vec::new(),
+            texts: Vec::new(),
             bar: 4.0,
             live: false,
             pending: false,
@@ -48,14 +65,36 @@ impl Default for Cue {
 
 impl Cue {
     /// Règle l'attente du départ ; `zones` : les mesures où il est donné
-    /// d'avance, comptées de zéro. Alloue : à appeler hors du thread audio.
-    pub fn set(&mut self, enabled: bool, zones: &[(u64, u64)], bar: f64) {
+    /// d'avance, comptées de zéro ; `texts` : le texte lancé selon la mesure.
+    /// Alloue : à appeler hors du thread audio.
+    pub fn set(&mut self, enabled: bool, zones: &[(u64, u64)], texts: &[CueText], bar: f64) {
         self.enabled = enabled;
         self.bar = bar.max(f64::EPSILON);
+        let beats = |bars: u64| bars as f64 * self.bar;
         self.zones = zones
             .iter()
-            .map(|&(start, end)| (start as f64 * self.bar, end as f64 * self.bar))
+            .map(|&(start, end)| (beats(start), beats(end)))
             .collect();
+        self.texts = texts
+            .iter()
+            .map(|text| (beats(text.start), beats(text.end), text.offset, text.length))
+            .collect();
+    }
+
+    /// Le texte que lance un départ donné à `at`, dans un module long de
+    /// `length` temps.
+    fn start(&self, at: f64, length: f64) -> Run {
+        let here =
+            |&&(start, end, ..): &&(f64, f64, f64, f64)| start <= at + NEAR && at + NEAR < end;
+        let (offset, length) = match self.texts.iter().find(here) {
+            Some(&(_, _, offset, length)) => (offset, length),
+            None => (0.0, length),
+        };
+        Run {
+            start: at,
+            offset,
+            length: length.max(LATE),
+        }
     }
 
     /// Le réglage « Départ ».
@@ -86,9 +125,9 @@ impl Cue {
                 .any(|&(s, e)| s <= beats + NEAR && beats + NEAR < e)
     }
 
-    /// Début du texte qui joue à `beats` avec les seuls départs donnés
-    /// d'avance, comme [`ear_patch::Cues::runs`].
-    fn run_at(&self, beats: f64, length: f64) -> Option<f64> {
+    /// Texte qui joue à `beats` avec les seuls départs donnés d'avance,
+    /// comme [`ear_patch::Cues::runs`].
+    fn run_at(&self, beats: f64, length: f64) -> Option<Run> {
         let mut free = 0.0f64;
         for &(start, end) in &self.zones {
             let mut at = start.max(free);
@@ -96,10 +135,11 @@ impl Cue {
                 if beats < at {
                     return None;
                 }
-                if beats < at + length {
-                    return Some(at);
+                let run = self.start(at, length);
+                if beats < at + run.length {
+                    return Some(run);
                 }
-                at += length;
+                at += run.length;
                 free = at;
             }
         }
@@ -122,14 +162,20 @@ impl Cue {
         let line = (beats / self.bar + NEAR).floor() * self.bar;
         let followed = self.previous.filter(|&p| beats >= p && beats - p < JUMP);
         match followed {
-            // La lecture avance : tout se décide aux débuts de mesure.
+            // La lecture avance. À la fin du texte, il reprend si le départ
+            // est encore donné ; sinon, il attend un début de mesure.
             Some(previous) => {
-                if previous < line - NEAR {
-                    if self.run.is_some_and(|start| line >= start + length - NEAR) {
-                        self.run = None;
+                if let Some(end) = self.run.map(|run| run.start + run.length)
+                    && beats >= end - NEAR
+                {
+                    self.run = self.given(end).then(|| self.start(end, length));
+                    if self.run.is_some() {
+                        self.pending = self.live;
                     }
+                }
+                if previous < line - NEAR {
                     if self.run.is_none() && self.given(line) {
-                        self.run = Some(line);
+                        self.run = Some(self.start(line, length));
                     }
                     self.pending = self.live;
                 }
@@ -140,14 +186,15 @@ impl Cue {
             None => {
                 self.run = self.run_at(beats, length);
                 if self.run.is_none() && (self.live || self.pending) && beats - line < LATE {
-                    self.run = Some(line);
+                    self.run = Some(self.start(line, length));
                     self.pending = self.live;
                 }
             }
         }
         self.previous = Some(beats);
-        let at = beats - self.run?;
-        (at < length).then_some(at.max(0.0))
+        let run = self.run?;
+        let at = beats - run.start;
+        (at < run.length).then_some(run.offset + at.max(0.0))
     }
 
     /// Le texte joue.
@@ -174,7 +221,7 @@ mod tests {
 
     fn cued(zones: &[(u64, u64)]) -> Cue {
         let mut cue = Cue::default();
-        cue.set(true, zones, 4.0);
+        cue.set(true, zones, &[], 4.0);
         cue
     }
 
@@ -235,6 +282,33 @@ mod tests {
         assert_eq!(play(&mut cue, 20.01, 23.9, 4.0), None);
         assert!(play(&mut cue, 23.91, 25.0, 4.0).is_some());
         assert_eq!(play(&mut cue, 25.01, 29.0, 4.0), None);
+    }
+
+    #[test]
+    fn a_cue_starts_the_text_of_the_section_it_is_given_in() {
+        // Mesures 1 à 4 : un texte de deux mesures, rangé à 4 temps ; mesures
+        // 5 à 8 : un texte de deux temps, rangé à 12.
+        let text = |start, end, offset, length| CueText {
+            start,
+            end,
+            offset,
+            length,
+        };
+        let texts = [text(0, 4, 4.0, 8.0), text(4, 8, 12.0, 2.0)];
+        let mut cue = Cue::default();
+        cue.set(true, &[(3, 4), (6, 7)], &texts, 4.0);
+        assert_eq!(play(&mut cue, 0.0, 11.9, 99.0), None);
+        // Le premier déborde sur la mesure 5, sans y reprendre.
+        let at = play(&mut cue, 11.91, 13.0, 99.0).unwrap();
+        assert!((at - 5.0).abs() < 1e-6);
+        assert_eq!(play(&mut cue, 13.01, 23.5, 99.0), None);
+        // Le second, plus court que la mesure, y tourne tant que le départ
+        // est donné, puis se tait.
+        let at = play(&mut cue, 23.51, 27.5, 99.0).unwrap();
+        assert!((at - 13.5).abs() < 1e-6);
+        assert_eq!(play(&mut cue, 27.51, 28.5, 99.0), None);
+        // Un saut tombe au même endroit.
+        assert_eq!(cue.position(27.0, true, 99.0), Some(13.0));
     }
 
     #[test]

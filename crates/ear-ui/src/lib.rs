@@ -35,6 +35,9 @@ use viewer::{Viewer, build_snarl};
 
 /// Durée pendant laquelle une sortie qui a saturé reste rouge.
 const CLIP_HOLD: std::time::Duration = std::time::Duration::from_secs(3);
+/// Du coin haut gauche d'un module à son milieu, à peu près, dans le plan de
+/// travail : pour le mettre au milieu de la vue.
+const FOCUS_OFFSET: egui::Vec2 = egui::vec2(140.0, 100.0);
 /// Modification du patch à répercuter sur le moteur.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub enum Change {
@@ -136,9 +139,12 @@ pub struct PatchEditor {
     timeline_scroll: Option<f32>,
     /// Défilement de la frise à la dernière image, en pixels.
     timeline_offset: f32,
-    /// Glisser en cours dans une piste de la frise qui attend son départ :
-    /// le rang de la piste et la mesure où il a commencé.
-    timeline_cue_drag: Option<(usize, u64)>,
+    /// Glisser en cours dans la frise.
+    timeline_drag: Option<timeline::Gesture>,
+    /// Module copié, tel que [`ear_patch::Node::to_clip`] l'écrit.
+    clipboard: Option<String>,
+    /// Module que le plan de travail doit montrer : son niveau, puis lui.
+    focus: Option<(Vec<NodeId>, NodeId)>,
     /// Motifs déjà déroulés sur la forme du morceau.
     patterns: timeline::PatternCache,
     /// Chiffrage du morceau à la dernière image.
@@ -187,6 +193,8 @@ pub struct PatchEditor {
     node_presets: NodePresetStore,
     /// Fenêtre du mode script, quand elle est ouverte.
     script: Option<ScriptWindow>,
+    /// Un nouveau projet vient d'être commencé : les presets sont proposés.
+    choosing_preset: bool,
     /// Boîte de dialogue de fichier, quand elle est ouverte.
     dialog: Option<FileDialog>,
     /// Fenêtre d'aide, quand elle est ouverte.
@@ -317,6 +325,7 @@ impl PatchEditor {
             scopes: HashMap::new(),
             clipped: HashMap::new(),
             script: None,
+            choosing_preset: false,
             dialog: None,
             help: None,
             devices: None,
@@ -344,7 +353,9 @@ impl PatchEditor {
             timeline_zoom_step: None,
             timeline_scroll: None,
             timeline_offset: 0.0,
-            timeline_cue_drag: None,
+            timeline_drag: None,
+            clipboard: None,
+            focus: None,
             patterns: timeline::PatternCache::default(),
             signature: ear_patch::TimeSignature::default(),
             playhead: None,
@@ -643,6 +654,7 @@ impl PatchEditor {
     pub fn new_project(&mut self, patch: &mut Patch) -> Vec<Change> {
         self.project = None;
         self.status = Some("Nouveau projet.".to_owned());
+        self.choosing_preset = true;
         self.load_patch(Patch::default_synth(), patch)
     }
 
@@ -1116,6 +1128,70 @@ impl PatchEditor {
         Ok(changes)
     }
 
+    /// Les presets fournis, puis ceux de l'utilisateur : un clic charge le
+    /// preset. Renvoie `true` si un preset a été choisi.
+    fn preset_list(&mut self, ui: &mut Ui, patch: &mut Patch, changes: &mut Vec<Change>) -> bool {
+        let mut chosen = false;
+        ui.label("Presets fournis");
+        for (name, mut preset) in ear_patch::factory_presets() {
+            if ui.button(name).clicked() {
+                // Un preset fourni n'a pas de tempo à lui.
+                if preset.tempo_module().is_none() {
+                    preset.set_tempo(patch.tempo());
+                }
+                changes.extend(self.load_patch(preset, patch));
+                self.status = Some(format!("Preset « {name} » chargé."));
+                chosen = true;
+            }
+        }
+        ui.separator();
+        ui.label("Mes presets");
+        let names = self.presets.list();
+        if names.is_empty() {
+            ui.weak("Aucun preset enregistré");
+        }
+        for name in names {
+            if ui.button(&name).clicked() {
+                match self.load_preset(&name, patch) {
+                    Ok(loaded) => {
+                        changes.extend(loaded);
+                        self.status = Some(format!("Preset « {name} » chargé."));
+                        self.preset_name = name;
+                    }
+                    Err(error) => self.status = Some(format!("Chargement impossible : {error}.")),
+                }
+                chosen = true;
+            }
+        }
+        chosen
+    }
+
+    /// Fenêtre qui suit « Nouveau projet » : elle propose de partir d'un
+    /// preset plutôt que du synthé de départ.
+    fn new_project_window(&mut self, ui: &mut Ui, patch: &mut Patch, changes: &mut Vec<Change>) {
+        if !self.choosing_preset {
+            return;
+        }
+        let mut open = true;
+        let mut done = false;
+        egui::Window::new("Nouveau projet")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ui.ctx(), |ui| {
+                ui.label("Partir d'un preset, ou garder le synthé de départ.");
+                ui.separator();
+                egui::ScrollArea::vertical()
+                    .max_height(420.0)
+                    .show(ui, |ui| done = self.preset_list(ui, patch, changes));
+                ui.separator();
+                done |= ui.button("Garder le synthé de départ").clicked();
+            });
+        // Un nouveau projet n'a pas de fichier, preset ou non.
+        self.choosing_preset = open && !done;
+    }
+
     /// Fenêtre du mode script : le patch sous forme de texte, modifiable.
     fn script_window(&mut self, ui: &mut Ui, patch: &mut Patch, changes: &mut Vec<Change>) {
         let Some(mut window) = self.script.take() else {
@@ -1391,38 +1467,8 @@ impl PatchEditor {
                 None => "Projet pas encore enregistré".to_owned(),
             });
             ui.menu_button("Presets", |ui| {
-                ui.label("Presets fournis");
-                for (name, mut preset) in ear_patch::factory_presets() {
-                    if ui.button(name).clicked() {
-                        // Un preset fourni n'a pas de tempo à lui.
-                        if preset.tempo_module().is_none() {
-                            preset.set_tempo(patch.tempo());
-                        }
-                        changes.extend(self.load_patch(preset, patch));
-                        self.status = Some(format!("Preset « {name} » chargé."));
-                        ui.close_menu();
-                    }
-                }
-                ui.separator();
-                ui.label("Mes presets");
-                let names = self.presets.list();
-                if names.is_empty() {
-                    ui.weak("Aucun preset enregistré");
-                }
-                for name in names {
-                    if ui.button(&name).clicked() {
-                        match self.load_preset(&name, patch) {
-                            Ok(loaded) => {
-                                changes.extend(loaded);
-                                self.status = Some(format!("Preset « {name} » chargé."));
-                                self.preset_name = name;
-                            }
-                            Err(error) => {
-                                self.status = Some(format!("Chargement impossible : {error}."))
-                            }
-                        }
-                        ui.close_menu();
-                    }
+                if self.preset_list(ui, patch, changes) {
+                    ui.close_menu();
                 }
             })
             .response
@@ -1478,6 +1524,20 @@ impl PatchEditor {
         if *patch != self.mirror {
             self.rebuild(patch);
         }
+        // Un module à montrer (double-clic sur sa piste, dans la frise) : son
+        // niveau s'ouvre s'il est dans un groupe.
+        let mut shown_node = None;
+        if let Some((path, node)) = self.focus.take()
+            && patch
+                .subpatch(&path)
+                .is_some_and(|level| level.node(node).is_some())
+        {
+            if self.path != path {
+                self.path = path;
+                self.rebuild(patch);
+            }
+            shown_node = Some(node);
+        }
         self.signature = patch.time_signature();
 
         let typing = ui.ctx().wants_keyboard_input();
@@ -1503,11 +1563,45 @@ impl PatchEditor {
         } else if !typing && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab)) {
             self.toggle_group(&selected, patch);
         }
+        // Copier le module sélectionné, coller le module copié : les
+        // raccourcis du système, hors d'un champ de texte.
+        if !typing {
+            let (copy, pasted) = ui.input(|i| {
+                let copy = i
+                    .events
+                    .iter()
+                    .any(|event| matches!(event, egui::Event::Copy));
+                let pasted = i.events.iter().find_map(|event| match event {
+                    egui::Event::Paste(text) => Some(text.clone()),
+                    _ => None,
+                });
+                (copy, pasted)
+            });
+            let level = patch.subpatch(&self.path);
+            if copy
+                && let [one] = selected[..]
+                && let Some(node) = level.and_then(|level| level.node(one))
+            {
+                let clip = node.to_clip();
+                ui.ctx().copy_text(clip.clone());
+                self.clipboard = Some(clip);
+                self.status = Some("Module copié.".to_owned());
+            }
+            if let Some(clip) = pasted
+                && let Some(level) = patch.subpatch_mut(&self.path)
+                && level.paste(&clip, None).is_some()
+            {
+                self.clipboard = Some(clip);
+                self.rebuild(patch);
+                changes.push(Change::Structure);
+            }
+        }
         if !self.separate_toolbar {
             self.toolbar(ui, patch, &mut changes);
         }
         self.navigation(ui, patch, &selected, &mut changes);
         self.script_window(ui, patch, &mut changes);
+        self.new_project_window(ui, patch, &mut changes);
         self.help_window(ui);
         ui.separator();
 
@@ -1597,6 +1691,13 @@ impl PatchEditor {
                 // la vue était restée.
                 Snarl::<NodeId>::forget_view(&view, ui);
             }
+            // Un module à montrer : il vient au milieu de la vue.
+            if let Some(node) = shown_node.and_then(|id| current.node(id)) {
+                let [x, y] = node.position;
+                let middle = egui::pos2(x, y) + FOCUS_OFFSET;
+                Snarl::<NodeId>::center_view(&view, middle, ui);
+                ui.ctx().request_repaint();
+            }
             let mut viewer = Viewer {
                 patch: current,
                 changes: &mut changes,
@@ -1639,6 +1740,7 @@ impl PatchEditor {
                 key_action: &mut key_action,
                 listen,
                 listen_request: &mut listen_request,
+                clipboard: &mut self.clipboard,
             };
             let style = SnarlStyle {
                 collapsible: Some(false),

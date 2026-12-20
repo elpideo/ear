@@ -701,6 +701,8 @@ const SEQUENCER_PARAMS: &[Param] = &[
     .structural(),
     Param::continuous("velocity", "Vélocité", 0.0, 1.0, 0.8, "", Linear),
     Param::choice("accent", "Accent", SEQUENCER_ACCENTS, 0),
+    CUED,
+    START,
 ];
 /// Pas accentués du séquenceur, dans l'ordre des valeurs du paramètre
 /// `accent` : ils jouent à pleine force, les autres à la vélocité réglée.
@@ -725,6 +727,8 @@ pub const PIANO_ROLL_BARS: &[usize] = &[1, 2, 4];
 const PIANO_ROLL_PARAMS: &[Param] = &[
     Param::choice("bars", "Mesures", &["1", "2", "4"], 0),
     Param::choice("voices", "Voix", &["1", "2", "4", "6", "8"], 2).structural(),
+    CUED,
+    START,
 ];
 
 /// Ports des modules « Entrées » et « Sorties » des anciens groupes, avant
@@ -905,6 +909,11 @@ impl ModuleKind {
     /// percussions.
     pub fn plays_pattern(self) -> bool {
         matches!(self, ModuleKind::Pattern | ModuleKind::Percussion)
+    }
+
+    /// Le module peut attendre son départ pour jouer (voir [`crate::Cues`]).
+    pub fn takes_cues(self) -> bool {
+        self.params().iter().any(|param| param.id == "cued")
     }
 
     /// Tous les modules, dans l'ordre du menu d'ajout.

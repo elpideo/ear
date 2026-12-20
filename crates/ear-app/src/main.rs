@@ -242,6 +242,10 @@ struct EarApp {
     resync: bool,
     /// Boucle de lecture déjà donnée au moteur (`None` : rien d'envoyé).
     sent_loop: Option<Option<(f64, f64)>>,
+    /// Fin du morceau déjà donnée au moteur (`None` : rien d'envoyé).
+    sent_end: Option<Option<f64>>,
+    /// Longueur du morceau en mesures, et le patch pour lequel elle vaut.
+    song: Option<(Patch, Option<u64>)>,
     /// Frise affichée ou non, quand l'utilisateur l'a choisi.
     timeline: Option<bool>,
     /// Position d'où part la lecture, en temps : un moteur rouvert la
@@ -299,6 +303,8 @@ impl EarApp {
             sent_tempo: None,
             resync: false,
             sent_loop: None,
+            sent_end: None,
+            song: None,
             timeline: None,
             start: 0.0,
             remote: {
@@ -361,6 +367,7 @@ impl EarApp {
                 // Moteur neuf : la boucle et le tempo sont à lui redonner.
                 self.sent_tempo = None;
                 self.sent_loop = None;
+                self.sent_end = None;
                 self.output = Some(output);
             }
             Err(error) => self.audio_problem = Some(format!("Pas de son : {error}.")),
@@ -510,9 +517,10 @@ impl EarApp {
                     "playhead_beats": self.handle.lock().meters().beats(),
                     "signature": self.patch.time_signature().to_string(),
                     "form": self.patch.form_text(),
-                    "song_bars": self.patch.form().bars(),
+                    "song_bars": self.song_bars(),
                     "loop": {
                         "enabled": playback_loop.enabled,
+                        "whole_song": playback_loop.whole,
                         "start_bar": playback_loop.start,
                         "end_bar": playback_loop.end,
                     },
@@ -613,6 +621,9 @@ impl EarApp {
                     if let Some(enabled) = wanted["enabled"].as_bool() {
                         region.enabled = enabled;
                     }
+                    if let Some(whole) = wanted["whole_song"].as_bool() {
+                        region.whole = whole;
+                    }
                     if let Some(start) = wanted["start_bar"].as_u64() {
                         region.start = start.min(u64::from(PlaybackLoop::MAX_BAR)) as u32;
                     }
@@ -623,10 +634,7 @@ impl EarApp {
                 }
                 // La boucle d'abord : une lecture lancée en même temps part
                 // de son début.
-                let region = self.patch.playback_loop().beats(self.patch.bar());
-                if self.handle.lock().set_loop(region).is_ok() {
-                    self.sent_loop = Some(region);
-                }
+                self.send_loop();
                 let tempo = f64::from(self.patch.tempo());
                 let sent = self.handle.lock().set_playback(self.playing, tempo);
                 self.sent_tempo = sent.is_ok().then_some(tempo);
@@ -681,16 +689,55 @@ impl EarApp {
             .unwrap_or_else(|| !self.patch.form_text().is_empty())
     }
 
-    /// Boucle de lecture : l'activer, et ses mesures de départ et de fin.
+    /// Longueur du morceau, en mesures (voir [`Patch::song_bars`]) ; elle
+    /// n'est recomptée que si le patch a changé.
+    fn song_bars(&mut self) -> Option<u64> {
+        match &self.song {
+            Some((patch, bars)) if *patch == self.patch => *bars,
+            _ => {
+                let bars = self.patch.song_bars();
+                self.song = Some((self.patch.clone(), bars));
+                bars
+            }
+        }
+    }
+
+    /// Donne au moteur la boucle de lecture du patch (les mesures choisies,
+    /// ou tout le morceau), et sans boucle la fin du morceau, où la lecture
+    /// s'arrête.
+    fn send_loop(&mut self) {
+        let playback_loop = self.patch.playback_loop();
+        let song = self.song_bars().map(|bars| bars as f64 * self.patch.bar());
+        let region = match playback_loop.whole {
+            true if playback_loop.enabled => song.map(|end| (0.0, end)),
+            _ => playback_loop.beats(self.patch.bar()),
+        };
+        let end = song.filter(|_| !playback_loop.enabled);
+        let mut handle = self.handle.lock();
+        if self.sent_loop != Some(region) && handle.set_loop(region).is_ok() {
+            self.sent_loop = Some(region);
+        }
+        if self.sent_end != Some(end) && handle.set_end(end).is_ok() {
+            self.sent_end = Some(end);
+        }
+    }
+
+    /// Boucle de lecture : l'activer, sur tout le morceau ou de sa mesure de
+    /// départ à sa mesure de fin.
     fn loop_controls(&mut self, ui: &mut egui::Ui) {
         let mut region = self.patch.playback_loop();
         ui.toggle_value(&mut region.enabled, "⟲ Boucle")
             .on_hover_text(
-                "Rejoue en boucle les mesures choisies. La lecture part du début de la \
-             boucle. Le programme du module « Tempo » et les courbes, eux, suivent le temps \
-             écoulé et ne rebouclent pas.",
+                "Enfoncé : la lecture reprend en boucle, sur les mesures choisies ou, avec \
+                 « Tout », sur le morceau entier. Relâché : le morceau est joué une fois, \
+                 puis la lecture s'arrête. Le programme du module « Tempo » et les courbes \
+                 suivent le temps écoulé et ne rebouclent pas.",
             );
-        ui.add_enabled_ui(region.enabled, |ui| {
+        ui.toggle_value(&mut region.whole, "Tout").on_hover_text(
+            "Avec « Boucle » : tout le morceau est rejoué en boucle, sans tenir compte des \
+             mesures de départ et de fin.",
+        );
+        ui.add_enabled_ui(region.enabled && !region.whole, |ui| {
             ui.label("mes.");
             ui.add(
                 egui::DragValue::new(&mut region.start)
@@ -800,19 +847,13 @@ impl EarApp {
                     .on_hover_text("Tempo joué par le programme du module « Tempo ».");
             }
             ui.separator();
-            let mut timeline = self.timeline_shown();
-            let toggle = ui.toggle_value(&mut timeline, "▤ Frise").on_hover_text(
-                "La frise du morceau, en bas : sa forme section par section, et une ligne par                  motif. On y place la lecture et on y boucle une section.",
-            );
-            if toggle.changed() {
-                self.timeline = Some(timeline);
-            }
             self.loop_controls(ui);
             // La boucle, réglée ici ou venue d'un projet ouvert, suit le
-            // patch.
-            let region = self.patch.playback_loop().beats(self.patch.bar());
-            if self.sent_loop != Some(region) && self.handle.lock().set_loop(region).is_ok() {
-                self.sent_loop = Some(region);
+            // patch ; sans elle, la lecture s'arrête à la fin du morceau.
+            self.send_loop();
+            if self.handle.lock().meters().take_ended() && self.playing {
+                self.playing = false;
+                changed = true;
             }
             // Le tempo aussi.
             let tempo = f64::from(self.patch.tempo());
@@ -885,7 +926,22 @@ impl eframe::App for EarApp {
         self.serve_remote();
         // La barre d'outils de l'éditeur, puis celle de lecture.
         let mut changes = egui::TopBottomPanel::top("ear-toolbar")
-            .show(ctx, |ui| self.editor.toolbar_row(ui, &mut self.patch))
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    let mut timeline = self.timeline_shown();
+                    let toggle = ui.toggle_value(&mut timeline, "▤ Frise").on_hover_text(
+                        "La frise du morceau, en bas : sa forme section par section, et une \
+                         ligne par source de notes. On y place la lecture, on y boucle une \
+                         section et on y pose les départs.",
+                    );
+                    if toggle.changed() {
+                        self.timeline = Some(timeline);
+                    }
+                    ui.separator();
+                    self.editor.toolbar_row(ui, &mut self.patch)
+                })
+                .inner
+            })
             .inner;
         changes.extend(
             egui::TopBottomPanel::top("ear-transport")

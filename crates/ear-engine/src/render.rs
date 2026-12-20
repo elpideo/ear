@@ -149,17 +149,30 @@ fn render_channels<const N: usize>(
     Ok(channels)
 }
 
-/// Rend `duration` secondes du signal qui arrive à l'enregistreur `node`,
-/// atteint par les groupes `path`. La lecture est lancée au début, au
-/// tempo donné : les séquenceurs et les piano rolls jouent, aucune note
-/// n'est jouée au clavier. Renvoie les canaux de l'enregistreur : deux, ou
-/// six en 5.1.
+/// Ce qu'un rendu garde au plus après la fin du morceau, en secondes : le
+/// temps qu'une note ou une réverbération s'éteigne.
+const RENDER_TAIL: f64 = 8.0;
+
+/// En dessous de ce niveau, la fin d'un rendu est tenue pour du silence.
+const RENDER_SILENCE: f32 = 1e-4;
+
+/// Durée qu'un rendu ne dépasse pas, en secondes : il tient en mémoire.
+const RENDER_LIMIT: f64 = 1800.0;
+
+/// Rend le signal qui arrive à l'enregistreur `node`, atteint par les
+/// groupes `path`. La lecture est lancée au début, au tempo donné : les
+/// séquenceurs et les piano rolls jouent, aucune note n'est jouée au
+/// clavier. Avec `end`, la fin du morceau en temps, le rendu va jusqu'à
+/// elle, puis jusqu'au silence (au plus [`RENDER_TAIL`] secondes) ; sinon
+/// il dure `duration` secondes. Renvoie les canaux de l'enregistreur :
+/// deux, ou six en 5.1.
 pub fn render_recorder(
     patch: &Patch,
     path: &[NodeId],
     node: NodeId,
     sample_rate: u32,
     duration: f64,
+    end: Option<f64>,
     tempo: f64,
 ) -> Result<Vec<Vec<f32>>, PatchError> {
     let count = patch
@@ -170,26 +183,48 @@ pub fn render_recorder(
     let slot = meter_layout(patch)?
         .record_slot(flat_id_at(path, node))
         .ok_or(PatchError::UnknownNode(node))?;
-    let (handle, mut engine) = engine(sample_rate as f32);
+    let (mut handle, mut engine) = engine(sample_rate as f32);
     engine.install(compile(patch)?);
     engine.set_transport(Transport {
         playing: true,
         tempo,
         beats: 0.0,
     });
-    let total = (duration * f64::from(sample_rate)).round() as u64;
+    let end = end.filter(|end| end.is_finite() && *end > 0.0);
+    let samples = |seconds: f64| (seconds * f64::from(sample_rate)).round() as u64;
+    let total = match end {
+        Some(_) => samples(RENDER_LIMIT),
+        None => samples(duration),
+    };
+    if end.is_some() {
+        // La file est vide : le moteur vient d'être créé.
+        let _ = handle.set_end(end);
+    }
     let mut scratch = [vec![0.0; 1024], vec![0.0; 1024]];
-    let mut frames = Vec::with_capacity(total as usize * count);
+    let mut frames = Vec::new();
     let mut done = 0;
+    // Images rendues depuis la fin du morceau.
+    let mut tail = None;
     while done < total {
         let len = (total - done).min(1024) as usize;
         let [left, right] = &mut scratch;
         engine.process_stereo(&mut left[..len], &mut right[..len]);
         let head = handle.meters().record_head(slot);
+        let before = frames.len();
         handle
             .meters()
             .read_record(slot, count, head - len as u64, head, &mut frames);
         done += len as u64;
+        if tail.is_none() && handle.meters().take_ended() {
+            tail = Some(0);
+        }
+        if let Some(tail) = &mut tail {
+            *tail += len as u64;
+            let quiet = frames[before..].iter().all(|x| x.abs() < RENDER_SILENCE);
+            if quiet || *tail >= samples(RENDER_TAIL) {
+                break;
+            }
+        }
     }
     let channel = |c| frames.iter().skip(c).step_by(count).copied().collect();
     Ok((0..count).map(channel).collect())

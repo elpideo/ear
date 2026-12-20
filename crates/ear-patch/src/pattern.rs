@@ -66,6 +66,7 @@
 use std::ops::Range;
 
 use crate::ClipNote;
+use crate::cues::CueText;
 use crate::form::{Form, is_name_char};
 use crate::phrases::Phrases;
 use crate::program::{BEATS_PER_BAR, ProgramError};
@@ -365,24 +366,14 @@ fn arrange_with(
 ) -> Result<Pattern, ProgramError> {
     // Un cycle dure une mesure du morceau.
     let bar = form.map_or(f64::from(BEATS_PER_BAR), Form::bar);
-    let parse_span = |span: Range<usize>| parse_span(text, span, seed, drums, bar, phrases);
-    let sections = pattern_sections(text);
-    if sections.blocks.is_empty() {
+    let Some(Blocks {
+        sections,
+        common,
+        mut blocks,
+    }) = parse_blocks(text, seed, drums, bar, phrases)?
+    else {
         return parse(text, seed, drums, bar, phrases);
-    }
-    let common = parse_span(sections.common.clone())?;
-    let mut blocks = Vec::with_capacity(sections.blocks.len());
-    for (rank, block) in sections.blocks.iter().enumerate() {
-        let earlier = &sections.blocks[..rank];
-        let twice = |name: &String| earlier.iter().any(|other| other.names.contains(name));
-        if let Some(name) = block.names.iter().find(|name| twice(name)) {
-            return Err(ProgramError {
-                span: block.header.clone(),
-                message: format!("la section « {name} » est écrite deux fois"),
-            });
-        }
-        blocks.push(parse_span(block.body.clone())?);
-    }
+    };
     let Some(form) = form.filter(|form| !form.is_empty()) else {
         return Ok(if common.notes.is_empty() {
             blocks.swap_remove(0)
@@ -424,6 +415,119 @@ fn arrange_with(
         cycles: form.bars(),
         bar,
     })
+}
+
+/// Textes d'un motif écrit par sections.
+struct Blocks {
+    sections: Sections,
+    /// Ce qui précède la première section.
+    common: Pattern,
+    /// Le texte de chaque section, dans l'ordre de `sections.blocks`.
+    blocks: Vec<Pattern>,
+}
+
+/// Lit les textes d'un motif écrit par sections ; `None` s'il n'en a pas.
+fn parse_blocks(
+    text: &str,
+    seed: u64,
+    drums: bool,
+    bar: f64,
+    phrases: Option<&Phrases>,
+) -> Result<Option<Blocks>, ProgramError> {
+    let parse_span = |span: Range<usize>| parse_span(text, span, seed, drums, bar, phrases);
+    let sections = pattern_sections(text);
+    if sections.blocks.is_empty() {
+        return Ok(None);
+    }
+    let common = parse_span(sections.common.clone())?;
+    let mut blocks = Vec::with_capacity(sections.blocks.len());
+    for (rank, block) in sections.blocks.iter().enumerate() {
+        let earlier = &sections.blocks[..rank];
+        let twice = |name: &String| earlier.iter().any(|other| other.names.contains(name));
+        if let Some(name) = block.names.iter().find(|name| twice(name)) {
+            return Err(ProgramError {
+                span: block.header.clone(),
+                message: format!("la section « {name} » est écrite deux fois"),
+            });
+        }
+        blocks.push(parse_span(block.body.clone())?);
+    }
+    Ok(Some(Blocks {
+        sections,
+        common,
+        blocks,
+    }))
+}
+
+/// Motif d'un module qui attend son départ : écrit par sections dans un
+/// morceau qui a une forme, ses textes sont mis bout à bout (ce qui précède
+/// la première section, puis chacune), et un départ lance celui de la section
+/// où il est donné (voir [`CueText`]). Sinon, c'est le motif de
+/// [`parse_pattern_in`], qu'un départ lance en entier.
+pub(crate) fn parse_cued(
+    text: &str,
+    seed: u64,
+    drums: bool,
+    form: &Form,
+    with_phrases: bool,
+) -> Result<(Pattern, Vec<CueText>), ProgramError> {
+    let bar = form.bar();
+    let phrases = with_phrases.then_some(&form.phrases);
+    let blocks = match form.is_empty() {
+        true => None,
+        false => parse_blocks(text, seed, drums, bar, phrases)?,
+    };
+    let Some(Blocks {
+        sections,
+        common,
+        blocks,
+    }) = blocks
+    else {
+        let pattern = arrange_with(text, seed, drums, Some(form), phrases)?;
+        return Ok((pattern, Vec::new()));
+    };
+    let mut notes = Vec::new();
+    let mut cycles = 0;
+    // Début et longueur de chaque texte, en cycles : le commun d'abord.
+    let mut places = Vec::with_capacity(blocks.len() + 1);
+    for block in std::iter::once(&common).chain(&blocks) {
+        let offset = cycles as f64 * bar;
+        notes.extend(block.notes.iter().map(|note| PatternNote {
+            start: note.start + offset,
+            ..note.clone()
+        }));
+        places.push((offset, block.length()));
+        cycles += block.cycles;
+    }
+    let place = |name: &str| {
+        let written = sections
+            .blocks
+            .iter()
+            .position(|block| block.names.iter().any(|other| other == name));
+        places[written.map_or(0, |rank| rank + 1)]
+    };
+    let mut texts: Vec<CueText> = form
+        .parts
+        .iter()
+        .map(|part| {
+            let (offset, length) = place(&part.name);
+            CueText {
+                start: part.start,
+                end: part.start + part.bars,
+                offset,
+                length,
+            }
+        })
+        .collect();
+    // Après la fin du morceau : ce qui précède la première section.
+    texts.push(CueText {
+        start: form.bars(),
+        end: u64::MAX,
+        offset: places[0].0,
+        length: places[0].1,
+    });
+    let pattern = Pattern { notes, cycles, bar };
+    Ok((pattern, texts))
 }
 
 /// Comme [`parse_pattern`], avec des percussions ([`crate::DRUMS`]) à la

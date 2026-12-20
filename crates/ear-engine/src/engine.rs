@@ -60,6 +60,9 @@ enum Message {
         tempo: f64,
     },
     Loop(Option<(f64, f64)>),
+    /// Fin du morceau, en temps : la lecture s'y arrête. `None` : elle ne
+    /// s'arrête pas d'elle-même.
+    End(Option<f64>),
     Seek(f64),
 }
 
@@ -103,6 +106,7 @@ pub fn engine(sample_rate: f32) -> (EngineHandle, Engine) {
         clock: 0,
         transport: Transport::default(),
         playback_loop: None,
+        song_end: None,
         start: 0.0,
         macros: [None; MACRO_COUNT],
         meters,
@@ -226,6 +230,15 @@ impl EngineHandle {
             .map_err(|_| EngineError::QueueFull)
     }
 
+    /// Fin du morceau de l'application autonome, en temps depuis le début :
+    /// sans boucle, la lecture s'y arrête d'elle-même (voir
+    /// [`crate::Meters::take_ended`]). `None` : elle continue.
+    pub fn set_end(&mut self, end: Option<f64>) -> Result<(), EngineError> {
+        self.messages
+            .push(Message::End(end))
+            .map_err(|_| EngineError::QueueFull)
+    }
+
     /// Place la lecture de l'application autonome à `beats` temps du début :
     /// tout de suite si elle est lancée, et c'est de là qu'elle repartira
     /// ensuite, plutôt que du début. Une boucle garde la priorité : la
@@ -263,6 +276,8 @@ pub struct Engine {
     transport: Transport,
     /// Boucle de lecture (départ, fin), en temps ; jamais vide.
     playback_loop: Option<(f64, f64)>,
+    /// Fin du morceau, en temps : sans boucle, la lecture s'y arrête.
+    song_end: Option<f64>,
     /// Position d'où part la lecture, en temps.
     start: f64,
     /// Dernière position reçue pour chaque macro, de 0 à 1.
@@ -587,7 +602,11 @@ impl Engine {
                         self.transport.beats = match self.playback_loop {
                             // Hors de la boucle, la lecture part de son départ.
                             Some((start, end)) if !(start..end).contains(&self.start) => start,
-                            _ => self.start,
+                            Some(_) => self.start,
+                            // Placée à la fin du morceau ou après : il
+                            // repart du début.
+                            None if self.song_end.is_some_and(|end| self.start >= end) => 0.0,
+                            None => self.start,
                         };
                     }
                     self.set_host_transport(playing, Some(tempo), None);
@@ -601,6 +620,9 @@ impl Engine {
                     {
                         self.transport.beats = start;
                     }
+                }
+                Ok(Message::End(end)) => {
+                    self.song_end = end.filter(|end| end.is_finite() && *end > 0.0);
                 }
                 Ok(Message::Seek(beats)) => {
                     if beats.is_finite() {
@@ -694,6 +716,14 @@ impl Engine {
         {
             self.transport.beats = start + (self.transport.beats - end).min(end - start);
         }
+        // Fin du morceau, sans boucle : la lecture s'arrête.
+        if self.transport.playing
+            && self.playback_loop.is_none()
+            && self.song_end.is_some_and(|end| self.transport.beats >= end)
+        {
+            self.transport.playing = false;
+            self.meters.set_ended();
+        }
         let mut transport = self.transport;
         // Un module « Tempo » dans le patch remplace le tempo de l'hôte.
         if let Some(tempo) = self
@@ -707,7 +737,9 @@ impl Engine {
             let beats_per_sample = transport.tempo / 60.0 / f64::from(self.sample_rate);
             // La fin de la boucle tombe dans ce bloc : il est coupé en deux,
             // et la seconde part reprend au départ.
-            if let Some((_, end)) = self.playback_loop
+            // De même à la fin du morceau, où la seconde part est à l'arrêt.
+            let boundary = self.playback_loop.map(|(_, end)| end).or(self.song_end);
+            if let Some(end) = boundary
                 && transport.beats < end
             {
                 let until_end = ((end - transport.beats) / beats_per_sample).ceil() as usize;
@@ -1566,6 +1598,31 @@ mod tests {
         handle.set_playback(true, 60.0).unwrap();
         engine.process(&mut [0.0; 48_000]);
         assert!((engine.transport.beats - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn playback_stops_at_the_end_of_the_song_unless_it_loops() {
+        let (mut handle, mut engine) = engine(48_000.0);
+        // Un morceau de deux temps, à 120 bpm : une seconde.
+        handle.set_end(Some(2.0)).unwrap();
+        handle.set_playback(true, 120.0).unwrap();
+        engine.process(&mut [0.0; 72_000]);
+        assert!(!engine.transport.playing);
+        assert!((engine.transport.beats - 2.0).abs() < 1e-3);
+        assert!(handle.meters().take_ended());
+        assert!(!handle.meters().take_ended(), "dit une seule fois");
+        assert_eq!(handle.meters().beats(), None);
+        // Relancée, elle repart d'où on l'a placée ; placée après la fin,
+        // elle repart du début.
+        handle.seek(5.0).unwrap();
+        handle.set_playback(true, 120.0).unwrap();
+        engine.process(&mut [0.0; 24_000]);
+        assert!((engine.transport.beats - 1.0).abs() < 1e-3);
+        // Avec une boucle, la fin du morceau ne compte pas.
+        handle.set_loop(Some((0.0, 2.0))).unwrap();
+        engine.process(&mut [0.0; 96_000]);
+        assert!(engine.transport.playing);
+        assert!(!handle.meters().take_ended());
     }
 
     #[test]

@@ -18,6 +18,27 @@
 use crate::form::MAX_SONG_BARS;
 use crate::program::ProgramError;
 
+/// Texte qu'un départ lance quand il est donné dans les mesures de `start`
+/// à `end` non comprise, comptées de zéro : pour un motif écrit par
+/// sections, celui de la section qui s'y joue.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CueText {
+    pub start: u64,
+    pub end: u64,
+    /// Place du texte dans les notes du module, et sa longueur, en temps.
+    pub offset: f64,
+    pub length: f64,
+}
+
+/// Un texte lancé par un départ : où il commence dans le morceau, sa place
+/// dans les notes du module et sa longueur, en temps.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CueRun {
+    pub start: f64,
+    pub offset: f64,
+    pub length: f64,
+}
+
 /// Mesures où le départ d'un motif est donné.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Cues {
@@ -130,24 +151,41 @@ impl Cues {
         self.add(from.min(to), from.max(to) + 1);
     }
 
-    /// Mesures où un texte long de `cycles` mesures commence, avec ces seuls
-    /// départs, jusqu'à la mesure `until` non comprise : il part au début
-    /// d'une suite, ou dès qu'il est libre, et reprend tant que sa fin tombe
-    /// dans une suite.
-    pub fn runs(&self, cycles: u64, until: u64) -> Vec<u64> {
-        let cycles = cycles.max(1);
+    /// Textes lancés par ces seuls départs, jusqu'à la mesure `until` non
+    /// comprise, dans un morceau dont les mesures durent `bar` temps. Un
+    /// texte part au début d'une suite, ou dès que le précédent finit, et
+    /// reprend tant que sa fin tombe dans une suite. `texts` : le texte lancé
+    /// selon la mesure ; ailleurs, c'est tout le module, long de `length`
+    /// temps.
+    pub fn runs(&self, texts: &[CueText], length: f64, bar: f64, until: u64) -> Vec<CueRun> {
         let mut runs = Vec::new();
-        let mut free = 0;
+        let mut free = 0.0f64;
         for &(start, end) in &self.zones {
-            let mut at = start.max(free);
-            while at < end.min(until) {
-                runs.push(at);
-                at += cycles;
+            let mut at = (start as f64 * bar).max(free);
+            let end = end.min(until) as f64 * bar;
+            while at < end - 1e-9 {
+                let (offset, length) = text_at(texts, at, bar).unwrap_or((0.0, length));
+                let length = length.max(1e-3);
+                runs.push(CueRun {
+                    start: at,
+                    offset,
+                    length,
+                });
+                at += length;
                 free = at;
             }
         }
         runs
     }
+}
+
+/// Place et longueur du texte lancé par un départ donné à `beats`.
+fn text_at(texts: &[CueText], beats: f64, bar: f64) -> Option<(f64, f64)> {
+    let at = (beats / bar + 1e-9).floor() as u64;
+    let text = texts
+        .iter()
+        .find(|text| (text.start..text.end).contains(&at))?;
+    Some((text.offset, text.length))
 }
 
 #[cfg(test)]
@@ -186,11 +224,45 @@ mod tests {
         let cues = Cues::parse("1 5-12 17").unwrap();
         // Deux mesures : une fois à la mesure 1, puis de 5 à 12 tant que la
         // fin du texte y tombe, puis une fois à la mesure 17.
-        assert_eq!(cues.runs(2, 100), [0, 4, 6, 8, 10, 16]);
+        assert_eq!(bars(&cues, 2, 100), [0, 4, 6, 8, 10, 16]);
         // Trois mesures : la dernière reprise déborde, et la suivante attend.
-        assert_eq!(cues.runs(3, 100), [0, 4, 7, 10, 16]);
-        assert_eq!(Cues::parse("1-4 6").unwrap().runs(4, 100), [0, 5]);
-        assert_eq!(Cues::parse("1-3 4").unwrap().runs(5, 100), [0]);
-        assert_eq!(cues.runs(2, 6), [0, 4]);
+        assert_eq!(bars(&cues, 3, 100), [0, 4, 7, 10, 16]);
+        assert_eq!(bars(&Cues::parse("1-4 6").unwrap(), 4, 100), [0, 5]);
+        assert_eq!(bars(&Cues::parse("1-3 4").unwrap(), 5, 100), [0]);
+        assert_eq!(bars(&cues, 2, 6), [0, 4]);
+    }
+
+    /// Mesures où un texte de `cycles` mesures de quatre temps commence.
+    fn bars(cues: &Cues, cycles: u64, until: u64) -> Vec<u64> {
+        let runs = cues.runs(&[], cycles as f64 * 4.0, 4.0, until);
+        runs.iter().map(|run| (run.start / 4.0) as u64).collect()
+    }
+
+    #[test]
+    fn a_cue_starts_the_text_of_the_bar_it_is_given_in() {
+        // Deux textes : un de deux mesures aux mesures 1 à 4, un d'une
+        // demi-mesure ensuite.
+        let texts = [
+            CueText {
+                start: 0,
+                end: 4,
+                offset: 4.0,
+                length: 8.0,
+            },
+            CueText {
+                start: 4,
+                end: 8,
+                offset: 12.0,
+                length: 2.0,
+            },
+        ];
+        let runs = Cues::parse("4 6").unwrap().runs(&texts, 4.0, 4.0, 100);
+        let seen: Vec<_> = runs.iter().map(|r| (r.start, r.offset, r.length)).collect();
+        // Le premier déborde sur la mesure 5 ; le second tourne dans sa
+        // mesure tant que le départ y est donné.
+        assert_eq!(
+            seen,
+            [(12.0, 4.0, 8.0), (20.0, 12.0, 2.0), (22.0, 12.0, 2.0)]
+        );
     }
 }

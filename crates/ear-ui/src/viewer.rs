@@ -66,6 +66,78 @@ fn show_cues(id: NodeId, applied: &str, ui: &mut Ui, scale: f32) -> Option<Strin
     None
 }
 
+/// Ce qu'il faut pour dessiner les contrôles de départ d'un module.
+struct CueState {
+    /// Le module attend son départ.
+    cued: bool,
+    /// Valeur du réglage « Départ », et son rang parmi les réglages.
+    started: f32,
+    start: usize,
+    /// Ce qu'un câble donne à ce réglage.
+    driven: Option<f32>,
+}
+
+/// Écart à garder entre la prise du bouton de départ et celle d'un autre
+/// réglage du module, avant mise à l'échelle.
+const JACK_GAP: f32 = 18.0;
+
+/// La coche « Attend » et le bouton de départ d'un module qui peut attendre
+/// le sien : ▶ le donne, ⏸ le retire. La prise du réglage « Départ » se pose
+/// sous le bouton. Renvoie ce qui a changé : l'attente, puis le départ.
+fn cue_buttons(
+    ui: &mut Ui,
+    id: NodeId,
+    state: &CueState,
+    jacks: &mut Jacks,
+    scale: f32,
+) -> (Option<bool>, Option<bool>) {
+    let small = |text: &str| egui::RichText::new(text).small();
+    let mut waits = state.cued;
+    ui.checkbox(&mut waits, small("Attend")).on_hover_text(
+        "Attend le départ : le module ne joue plus de lui-même. Un départ le lance au début \
+         de la mesure suivante ; il joue une fois, et ne reprend que si le départ est encore \
+         donné à sa fin.",
+    );
+    // La prise du bouton ne doit pas tomber sur celle d'un autre réglage :
+    // il se place à droite de celles qui le gênent.
+    let anchor = jacks.anchors.get(&id).map(|anchor| anchor.x);
+    let size = ui.spacing().interact_size.y;
+    if let Some(anchor) = anchor {
+        let taken: Vec<f32> = jacks
+            .spots
+            .iter()
+            .filter(|((node, rank), _)| *node == id && *rank != state.start)
+            .map(|(_, spot)| anchor + spot * scale)
+            .collect();
+        let mut center = ui.cursor().left() + size / 2.0;
+        while taken.iter().any(|x| (x - center).abs() < JACK_GAP * scale) {
+            center += 4.0 * scale;
+        }
+        ui.add_space((center - size / 2.0 - ui.cursor().left()).max(0.0));
+    }
+    // Câblé, le bouton montre ce qu'il reçoit.
+    let on = state.driven.unwrap_or(state.started) >= 0.5;
+    let label = if on { "⏸" } else { "▶" };
+    let button = egui::Button::new(label)
+        .selected(on)
+        .min_size(Vec2::splat(size));
+    let button = ui
+        .add_enabled(state.cued, button)
+        .on_hover_text(
+            "Départ. ▶ le donne : le module commence à la mesure suivante, et reprend à \
+             chaque fin tant qu'il est donné. ⏸ le retire : le module va au bout, puis se \
+             tait. Sa prise, dessous, reçoit un câble : une touche, une courbe, un autre \
+             motif.",
+        )
+        .on_disabled_hover_text("Cochez d'abord « Attend ».");
+    if let Some(anchor) = anchor {
+        let spot = (button.rect.center().x - anchor) / scale;
+        jacks.spots.insert((id, state.start), spot);
+    }
+    let started = button.clicked().then_some(state.started < 0.5);
+    ((waits != state.cued).then_some(waits), started)
+}
+
 /// Largeur du champ des départs d'un motif, avant mise à l'échelle.
 const CUES_WIDTH: f32 = 150.0;
 /// Largeur de la colonne d'un pas de séquenceur, avant mise à l'échelle.
@@ -709,6 +781,8 @@ pub(crate) struct Viewer<'a> {
     pub listen: Option<Option<Listened>>,
     /// Phrase dont l'écoute est à lancer ou à arrêter : son module, son nom.
     pub listen_request: &'a mut Option<(NodeId, String)>,
+    /// Module copié (voir [`ear_patch::Node::to_clip`]), s'il y en a un.
+    pub clipboard: &'a mut Option<String>,
     /// Geste sur une prise, à faire une fois le dessin terminé.
     pub key_action: &'a mut Option<KeyAction>,
     /// Place des prises de réglage.
@@ -1451,6 +1525,34 @@ impl Viewer<'_> {
                 *self.pick_folder = Some(id);
             }
         });
+        // Le nom s'applique en quittant le champ : d'ici là, il est gardé
+        // par egui.
+        let applied = node.file_name.clone().unwrap_or_default();
+        let memory = egui::Id::new(("ear-record-name", self.path.to_vec(), id.0));
+        let mut name = ui
+            .data(|d| d.get_temp::<String>(memory))
+            .unwrap_or_else(|| applied.clone());
+        let field = ui
+            .horizontal(|ui| {
+                ui.small("Nom");
+                let edit = egui::TextEdit::singleline(&mut name)
+                    .hint_text("Ear – prise 1")
+                    .desired_width(SAMPLE_FIELD_WIDTH * scale);
+                let field = ui.add(edit).on_hover_text(
+                    "Nom du fichier écrit, sans « .wav ». S'il existe déjà, un numéro \
+                     le suit : rien n'est écrasé. Vide : « Ear – prise 1 », « Ear – rendu 1 »…",
+                );
+                ui.small(".wav");
+                field
+            })
+            .inner;
+        let mut renamed = None;
+        if field.has_focus() {
+            ui.data_mut(|d| d.insert_temp(memory, name.clone()));
+        } else {
+            ui.data_mut(|d| d.remove::<String>(memory));
+            renamed = (name != applied).then_some(name);
+        }
         ui.horizontal(|ui| {
             if status.recording {
                 let stop = egui::Button::new("■ Arrêter").fill(Color32::from_rgb(0x8A, 0x22, 0x22));
@@ -1474,8 +1576,10 @@ impl Viewer<'_> {
             let render = ui
                 .add_enabled(!status.rendering, egui::Button::new("Rendre hors ligne"))
                 .on_hover_text(
-                    "Calcule d'un coup la durée réglée, lecture lancée : pour les patchs \
-                     qui jouent seuls (séquenceur, piano roll).",
+                    "Fabrique le fichier par le calcul, sans attendre ni rien faire \
+                     entendre : le morceau entier, du début à la fin, puis ce qu'il faut \
+                     aux dernières notes pour s'éteindre. Sans forme ni source de notes, \
+                     la « Durée » réglée. Ce qu'on joue au clavier n'y est pas.",
                 );
             if render.clicked() {
                 self.recorder_requests
@@ -1487,6 +1591,9 @@ impl Viewer<'_> {
                 .on_hover_text(message);
         }
         ui.set_max_width(SAMPLE_FIELD_WIDTH * scale * 1.6);
+        if let Some(name) = renamed {
+            let _ = self.patch.set_file_name(id, Some(name));
+        }
     }
 
     /// Dessine la grille d'un piano roll et applique les notes modifiées.
@@ -1634,7 +1741,6 @@ impl Viewer<'_> {
         let mut rhythm = None;
         let (mut set_cued, mut set_start) = (None, None);
         ui.add_space(4.0 * scale);
-        let header_left = ui.cursor().left();
         ui.horizontal(|ui| {
             let (title, syntax) = match node.kind {
                 ModuleKind::Pattern => ("Motif", PATTERN_SYNTAX),
@@ -1657,46 +1763,16 @@ impl Viewer<'_> {
                     }
                 });
             }
-            // Un motif peut attendre son départ ; la coche « Départ » le donne
-            // tant qu'elle tient, et sa prise est dessous, sur le bord.
+            // Un motif peut attendre son départ.
             if let Some(start) = start {
-                let mut waits = cued;
-                ui.checkbox(&mut waits, small("Attend")).on_hover_text(
-                    "Attend le départ : le module ne joue plus de lui-même. Un départ le \
-                     lance au début de la mesure suivante ; il joue son texte une fois, et \
-                     ne le reprend que si le départ est encore donné à sa fin.",
-                );
-                if waits != cued {
-                    set_cued = Some(waits);
-                }
-                // Sa prise ne doit pas tomber sur celle d'un réglage : la coche
-                // se place après la dernière colonne qui en a une.
-                let mut columns = module.params()[..start].iter();
-                let jacks = columns
-                    .rposition(|param| !param.structural)
-                    .map_or(0, |last| last + 1);
-                let clear = header_left + jacks as f32 * COLUMN_WIDTH * scale;
-                ui.add_space((clear - ui.cursor().left()).max(0.0));
-                // Câblée, la coche montre ce qu'elle reçoit.
                 let driven = self.driven_params.get(&(id, start)).copied();
-                let shown = driven.unwrap_or(started) >= 0.5;
-                let mut on = shown;
-                let tick = ui
-                    .add_enabled(cued, egui::Checkbox::new(&mut on, small("Départ")))
-                    .on_hover_text(
-                        "Donne le départ tant qu'elle est cochée : le texte commence à la \
-                         mesure suivante et reprend à chaque fin ; décochée, il va au bout \
-                         puis se tait. Sa prise, dessous, reçoit un câble : une touche, une \
-                         courbe, un autre motif.",
-                    )
-                    .on_disabled_hover_text("Cochez d'abord « Attend ».");
-                if on != shown {
-                    set_start = Some(started < 0.5);
-                }
-                let x = tick.rect.left() + ui.spacing().icon_width / 2.0;
-                if let Some(anchor) = self.jacks.anchors.get(&id) {
-                    self.jacks.spots.insert((id, start), (x - anchor.x) / scale);
-                }
+                let state = CueState {
+                    cued,
+                    started,
+                    start,
+                    driven,
+                };
+                (set_cued, set_start) = cue_buttons(ui, id, &state, self.jacks, scale);
             }
         });
         let new_cues = match cued {
@@ -1904,13 +1980,7 @@ impl Viewer<'_> {
         {
             self.changes.push(Change::Structure);
         }
-        for (name, wanted) in [("cued", set_cued), ("start", set_start)] {
-            let params = module.params();
-            let index = params.iter().position(|param| param.id == name);
-            if let (Some(index), Some(wanted)) = (index, wanted) {
-                self.set_param(id, index, &params[index], f32::from(u8::from(wanted)));
-            }
-        }
+        self.set_cue_params(id, module, set_cued, set_start);
         if let Some(text) = rhythm
             && text != applied
             && self.patch.set_program(id, text.to_owned()).is_ok()
@@ -1928,6 +1998,57 @@ impl Viewer<'_> {
                 d.insert_temp(memory, draft);
             }
         });
+    }
+
+    /// Applique ce que [`cue_buttons`] a changé : l'attente du départ, et le
+    /// départ lui-même.
+    fn set_cue_params(
+        &mut self,
+        id: NodeId,
+        kind: ModuleKind,
+        cued: Option<bool>,
+        start: Option<bool>,
+    ) {
+        for (name, wanted) in [("cued", cued), ("start", start)] {
+            let params = kind.params();
+            let index = params.iter().position(|param| param.id == name);
+            if let (Some(index), Some(wanted)) = (index, wanted) {
+                self.set_param(id, index, &params[index], f32::from(u8::from(wanted)));
+            }
+        }
+    }
+
+    /// Départ d'un piano roll ou d'un séquenceur : s'il l'attend, le bouton
+    /// qui le donne et les mesures où il est donné d'avance. Un motif les a
+    /// près de son texte.
+    fn show_cue_row(&mut self, id: NodeId, ui: &mut Ui, scale: f32) {
+        let Some(node) = self.patch.node(id) else {
+            return;
+        };
+        let kind = node.kind;
+        let Some(start) = kind.params().iter().position(|p| p.id == "start") else {
+            return;
+        };
+        let state = CueState {
+            cued: node.is_cued(),
+            started: node.param("start").unwrap_or(0.0),
+            start,
+            driven: self.driven_params.get(&(id, start)).copied(),
+        };
+        let cues = node.cues().write();
+        let (set_cued, set_start) = ui
+            .horizontal(|ui| cue_buttons(ui, id, &state, self.jacks, scale))
+            .inner;
+        let new_cues = match state.cued {
+            true => show_cues(id, &cues, ui, scale),
+            false => None,
+        };
+        if let Some(cues) = new_cues
+            && self.patch.set_cues(id, &cues).is_ok()
+        {
+            self.changes.push(Change::Structure);
+        }
+        self.set_cue_params(id, kind, set_cued, set_start);
     }
 
     /// Poignée du coin inférieur droit du champ de programme : la glisser
@@ -2648,13 +2769,18 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
             // Les réglages viennent en dernier, près de leurs prises.
             if kind.has_program() {
                 self.show_program(id, ui, scale);
+            } else if kind.takes_cues() {
+                self.show_cue_row(id, ui, scale);
             }
+            // L'attente du départ a ses propres contrôles.
+            let cued = kind.params().iter().position(|param| param.id == "cued");
             if kind == ModuleKind::Sequencer {
                 ui.horizontal_top(|ui| {
                     self.show_params(id, kind, 0..SEQUENCER_FIRST_STEP_PARAM, ui, scale);
                     // L'accord joué sur chaque pas, puis les pas.
                     let after_steps = SEQUENCER_FIRST_STEP_PARAM + 2 * SEQUENCER_STEPS;
-                    self.show_params(id, kind, after_steps..kind.params().len(), ui, scale);
+                    let end = cued.unwrap_or(kind.params().len());
+                    self.show_params(id, kind, after_steps..end, ui, scale);
                     self.show_steps(id, ui, scale);
                 });
             } else {
@@ -2665,10 +2791,8 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
                     ModuleKind::Phrases => kind.params().len(),
                     _ => usize::from(has_menu),
                 };
-                // L'attente du départ d'un motif est près de son texte.
-                let params = kind.params();
-                let last = params.iter().position(|param| param.id == "cued");
-                self.show_params(id, kind, first..last.unwrap_or(params.len()), ui, scale);
+                let last = cued.unwrap_or(kind.params().len());
+                self.show_params(id, kind, first..last, ui, scale);
             }
             if kind.modulable_params().next().is_some() {
                 ui.add_space(BORDER_SPOT * scale);
@@ -2689,6 +2813,24 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
             }
             ui.separator();
         }
+        let paste = ui
+            .add_enabled(self.clipboard.is_some(), egui::Button::new("Coller"))
+            .on_hover_text("Pose ici le module copié, avec ses réglages et sans ses câbles.")
+            .on_disabled_hover_text(
+                "Rien à coller : copiez d'abord un module, par son menu (clic droit).",
+            );
+        if paste.clicked() {
+            let clip = self.clipboard.clone().unwrap_or_default();
+            match self.patch.paste(&clip, Some([pos.x, pos.y])) {
+                Some(id) => {
+                    snarl.insert_node(pos, id);
+                    self.changes.push(Change::Structure);
+                }
+                None => *self.status = Some("Ce module ne peut pas être collé ici.".to_owned()),
+            }
+            ui.close_menu();
+        }
+        ui.separator();
         ui.label("Ajouter un module");
         ui.separator();
         // Une famille par sous-menu, du son qui entre au son qui sort.
@@ -2887,6 +3029,21 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
             ui.close_menu();
         }
         ui.separator();
+        if ui
+            .button("Copier")
+            .on_hover_text(
+                "Copie ce module avec ses réglages. « Coller » : clic droit sur le fond, ou \
+                 Ctrl+V (⌘V).",
+            )
+            .clicked()
+        {
+            if let Some(node) = self.patch.node(id) {
+                let clip = node.to_clip();
+                ui.ctx().copy_text(clip.clone());
+                *self.clipboard = Some(clip);
+            }
+            ui.close_menu();
+        }
         if ui.button("Supprimer").clicked() {
             *self.removal = Some(node);
             ui.close_menu();

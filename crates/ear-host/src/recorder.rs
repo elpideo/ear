@@ -31,9 +31,16 @@ pub fn default_folder() -> PathBuf {
 }
 
 /// Premier nom libre de la forme « Ear – prise 3.wav » dans `folder`.
-fn free_file(folder: &Path, stem: &str) -> PathBuf {
+/// Premier nom libre du dossier. Avec `name`, le nom choisi dans le
+/// module : « nom.wav », puis « nom 2.wav »… ; sinon « Ear – prise 1.wav »,
+/// « Ear – prise 2.wav »…
+fn free_file(folder: &Path, name: Option<&str>, stem: &str) -> PathBuf {
     (1..)
-        .map(|n| folder.join(format!("Ear – {stem} {n}.wav")))
+        .map(|n| match name {
+            Some(name) if n == 1 => folder.join(format!("{name}.wav")),
+            Some(name) => folder.join(format!("{name} {n}.wav")),
+            None => folder.join(format!("Ear – {stem} {n}.wav")),
+        })
         .find(|path| !path.exists())
         .expect("il reste toujours un nom libre")
 }
@@ -211,6 +218,12 @@ impl Recorders {
         Ok(folder)
     }
 
+    /// Nom choisi pour les fichiers de l'enregistreur `key`.
+    fn file_name(key: &RecorderKey, patch: &Patch) -> Option<String> {
+        let level = patch.subpatch(&key.0)?;
+        level.node(key.1)?.file_name.clone()
+    }
+
     fn start(&self, key: RecorderKey, patch: &Patch) {
         let mut shared = self.lock();
         if shared.takes.iter().any(|t| t.key == key) {
@@ -227,7 +240,8 @@ impl Recorders {
                 .and_then(|level| level.node(key.1))
                 .and_then(|node| node.kind.recorded_channels())
                 .ok_or("enregistreur introuvable")?;
-            let file = free_file(&Self::folder(&key, patch)?, "prise");
+            let name = Self::file_name(&key, patch);
+            let file = free_file(&Self::folder(&key, patch)?, name.as_deref(), "prise");
             let spec = hound::WavSpec {
                 channels: channels as u16,
                 sample_rate: shared.sample_rate,
@@ -280,21 +294,28 @@ impl Recorders {
             .and_then(|level| level.node(key.1))
             .and_then(|node| node.param("length"))
             .unwrap_or(30.0);
+        // Le morceau entier, s'il a une fin ; sinon la durée réglée.
+        let end = patch.song_bars().map(|bars| bars as f64 * patch.bar());
         status.rendering = true;
-        status.message = Some(format!("Rendu de {duration} s en cours…"));
+        status.message = Some(match end {
+            Some(_) => "Rendu du morceau en cours…".to_owned(),
+            None => format!("Rendu de {duration} s en cours…"),
+        });
+        let name = Self::file_name(&key, patch);
         drop(shared);
         let patch = patch.clone();
         let shared = self.shared.clone();
         // Le rendu peut prendre plusieurs secondes : hors du fil de
         // l'interface.
         std::thread::spawn(move || {
-            let file = free_file(&folder, "rendu");
+            let file = free_file(&folder, name.as_deref(), "rendu");
             let result = render_recorder(
                 &patch,
                 &key.0,
                 key.1,
                 sample_rate,
                 f64::from(duration),
+                end,
                 tempo,
             )
             .map_err(|e| e.to_string())
@@ -493,6 +514,24 @@ mod tests {
         assert!(message.starts_with("Rendu :"), "{message}");
         let reader = hound::WavReader::open(folder.join("Ear – rendu 1.wav")).unwrap();
         assert_eq!(reader.duration(), 2 * DEFAULT_RATE, "la durée réglée");
+
+        // Avec une source de notes, le morceau entier : une mesure de quatre
+        // temps à 120, deux secondes, puis ce que l'oscillateur, qui ne
+        // s'éteint pas, laisse garder. Le fichier porte le nom choisi, et
+        // n'écrase pas celui qui existe.
+        let mut song = patch.clone();
+        let pattern = song.add_node(ModuleKind::Pattern, [0.0, 400.0]);
+        song.set_program(pattern, "c3 e3".to_owned()).unwrap();
+        song.set_param(recorder, "length", 1.0).unwrap();
+        song.set_file_name(recorder, Some("Morceau".to_owned()))
+            .unwrap();
+        for name in ["Morceau.wav", "Morceau 2.wav"] {
+            recorders.handle(RecorderRequest::Render(key.clone()), &song, 120.0);
+            wait_for(&recorders, &key, |s| !s.rendering);
+            let reader = hound::WavReader::open(folder.join(name)).unwrap();
+            let seconds = reader.duration() / DEFAULT_RATE;
+            assert!((2..11).contains(&seconds), "{name} : {seconds} s");
+        }
         std::fs::remove_dir_all(folder).unwrap();
     }
 }

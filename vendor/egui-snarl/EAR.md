@@ -4,7 +4,7 @@ Copie de [egui-snarl](https://github.com/zakarumych/egui-snarl) 0.7.1
 (MIT ou Apache-2.0, voir les fichiers de licence), branchée par
 `[patch.crates-io]` dans le `Cargo.toml` du workspace.
 
-Quatre retouches, marquées « Ajout d'Ear » dans le code.
+Six retouches, marquées « Ajout d'Ear » dans le code.
 
 `PinWireInfo::direction`. Une broche peut imposer la
 direction dans laquelle ses câbles la quittent (vers le bas, par exemple,
@@ -22,3 +22,9 @@ ne prend pas de place dans la colonne des entrées.
 suivante sur l'ensemble des nœuds. Ce premier cadrage choisit maintenant
 une échelle où tous les nœuds tiennent (l'original restait à l'échelle 1,
 par un `min` mis pour un `max`).
+
+`Snarl::center_view` place un point du graphe au milieu d'une vue, sans
+changer son échelle : la frise d'Ear s'en sert pour montrer un module.
+
+La molette sur le fond grossit ou réduit la vue autour du pointeur, sans
+Ctrl. Sur un nœud, elle reste au nœud (un potentiomètre s'en sert).

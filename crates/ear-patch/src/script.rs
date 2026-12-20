@@ -422,12 +422,14 @@ impl Parser {
                 | ModuleKind::MidiOutput,
                 "device",
             )
-            | (ModuleKind::Recorder | ModuleKind::SurroundRecorder, "folder") => {
+            | (ModuleKind::Recorder | ModuleKind::SurroundRecorder, "folder" | "file") => {
                 let Some(Token::Text(text)) = self.next() else {
                     return error(line, format!("« {name} » s'écrit entre guillemets"));
                 };
                 let _ = if name == "device" {
                     patch.set_device(id, Some(text))
+                } else if name == "file" {
+                    patch.set_file_name(id, Some(text))
                 } else {
                     patch.set_folder(id, Some(text))
                 };
@@ -446,7 +448,7 @@ impl Parser {
                 let _ = patch.set_label(id, Some(text));
                 return Ok(());
             }
-            (_, "cues") if kind.plays_pattern() => {
+            (_, "cues") if kind.takes_cues() => {
                 let Some(Token::Text(text)) = self.next() else {
                     return error(line, "« cues » s'écrit entre guillemets");
                 };
@@ -755,6 +757,9 @@ fn write_level(patch: &Patch, indent: usize, out: &mut String) {
             }
             if let Some(folder) = &node.folder {
                 settings.push(format!("folder={}", quote(folder)));
+            }
+            if let Some(name) = &node.file_name {
+                settings.push(format!("file={}", quote(name)));
             }
             if !node.notes().is_empty() {
                 let notes: Vec<String> = node

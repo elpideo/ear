@@ -1,15 +1,15 @@
 //! Frise du morceau : sa forme, section par section, et une ligne par source
-//! de notes (« Motif », « Percussions », « Piano roll ») qui montre où elle
-//! joue. On y écrit la forme, on y place la lecture, et on y boucle une
-//! section.
+//! de notes (« Motif », « Percussions », « Piano roll », « Séquenceur ») qui
+//! montre où elle joue. On y écrit la forme, on y place la lecture, on y
+//! boucle une section, on y pose les départs et on y range les pistes.
 
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use ear_patch::{
-    Cues, Form, MAX_SONG_BARS, ModuleKind, Node, NodeId, PIANO_ROLL_BARS, Patch, Pattern,
-    PatternNote, PlaybackLoop, parse_form,
+    CueRun, CueText, Cues, Form, MAX_SONG_BARS, ModuleKind, Node, NodeId, PIANO_ROLL_BARS, Patch,
+    Pattern, PatternNote, PlaybackLoop, SEQUENCER_RATES, SEQUENCER_STEPS, parse_form,
 };
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
 
@@ -87,6 +87,8 @@ impl PatternCache {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         node.kind.id().hash(&mut hasher);
         node.program().hash(&mut hasher);
+        // Un motif qui attend son départ range ses sections bout à bout.
+        node.is_cued().hash(&mut hasher);
         node.param("seed")
             .unwrap_or(0.0)
             .to_bits()
@@ -113,8 +115,60 @@ struct Track {
     title: String,
     muted: bool,
     notes: Arc<Unfolded>,
-    /// Départs d'un motif qui attend le sien ; `None` : il tourne en boucle.
+    /// Longueur de ce que la source joue d'une traite, en temps.
+    length: f64,
+    /// Départs d'une source qui attend le sien ; `None` : elle tourne en
+    /// boucle.
     cues: Option<Cues>,
+    /// Texte lancé par un départ selon sa mesure (voir [`CueText`]), et
+    /// ceux que lancent les départs posés d'avance.
+    texts: Vec<CueText>,
+    runs: Vec<CueRun>,
+}
+
+impl Track {
+    /// Ce qui désigne la piste dans l'ordre choisi : les groupes à
+    /// traverser, puis le module.
+    fn key(&self) -> Vec<NodeId> {
+        let mut key = self.path.clone();
+        key.push(self.id);
+        key
+    }
+
+    /// Mesures qu'il faut à la piste pour jouer une fois, ou ses départs.
+    fn bars(&self, bar: f64) -> u64 {
+        let end = match (&self.cues, self.runs.last()) {
+            (None, _) => self.length,
+            (Some(_), Some(run)) => run.start + run.length,
+            (Some(_), None) => bar,
+        };
+        (end / bar - 1e-9).ceil().max(1.0) as u64
+    }
+}
+
+/// Pas d'un séquenceur, comme un motif : un do central pour un pas à zéro.
+fn sequencer_pattern(node: &Node, bar: f64) -> Pattern {
+    let rate = node.param("rate").unwrap_or(0.0).max(0.0) as usize;
+    let per_beat = SEQUENCER_RATES.get(rate).map_or(4.0, |&(_, steps)| steps);
+    let steps = (node.param("steps").unwrap_or(8.0).round() as usize).clamp(1, SEQUENCER_STEPS);
+    let gate = f64::from(node.param("gate").unwrap_or(0.5));
+    let step = |rank: usize, name: &str| node.param(&format!("{name}{}", rank + 1));
+    let notes = (0..steps)
+        .filter(|&rank| step(rank, "on").is_none_or(|on| on >= 0.5))
+        .map(|rank| PatternNote {
+            start: rank as f64 / per_beat,
+            length: gate / per_beat,
+            note: (60.0 + step(rank, "pitch").unwrap_or(0.0)).clamp(0.0, 127.0) as u8,
+            velocity: 1.0,
+            controls: [0.0; 3],
+            span: 0..0,
+        })
+        .collect();
+    Pattern {
+        notes,
+        cycles: (steps as f64 / per_beat / bar).ceil().max(1.0) as u64,
+        bar,
+    }
 }
 
 /// Notes d'un piano roll, comme un motif qui boucle sur sa longueur.
@@ -165,7 +219,18 @@ fn tracks(
         let notes = match node.kind {
             kind if kind.plays_pattern() => cache.get(node, form.0, form.1),
             ModuleKind::PianoRoll => Arc::new(Unfolded::new(roll_pattern(node, form.1.bar()))),
+            ModuleKind::Sequencer => Arc::new(Unfolded::new(sequencer_pattern(node, form.1.bar()))),
             _ => continue,
+        };
+        let length = match node.kind.plays_pattern() {
+            true => notes.pattern.length(),
+            false => node.cue_length(form.1),
+        };
+        let cues = node.is_cued().then(|| node.cues());
+        let texts = node.cue_texts(form.1);
+        let runs = match &cues {
+            Some(cues) => cues.runs(&texts, length, form.1.bar(), MAX_SONG_BARS),
+            None => Vec::new(),
         };
         out.push(Track {
             path: path.to_vec(),
@@ -173,7 +238,10 @@ fn tracks(
             title,
             muted: node.muted,
             notes,
-            cues: node.is_cued().then(|| node.cues()),
+            length,
+            cues,
+            texts,
+            runs,
         });
     }
 }
@@ -207,6 +275,25 @@ enum Spot {
     Solo(usize),
     /// Le nom d'une piste.
     Name(usize),
+}
+
+/// Glisser en cours dans la frise.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Gesture {
+    /// Dans une piste qui attend son départ : la piste, et la mesure où le
+    /// glisser a commencé.
+    Cue(usize, u64),
+    /// Sur le nom d'une piste, pour la déplacer.
+    Track(usize),
+}
+
+/// Ce qu'un glisser en cours ferait s'il s'arrêtait là.
+#[derive(Clone, Copy)]
+enum Pending {
+    /// Le départ de la piste, tenu d'une mesure à une autre.
+    Cue(usize, u64, u64),
+    /// La piste, glissée devant celle de ce rang (ou après la dernière).
+    Track(usize, usize),
 }
 
 /// Place de la frise à l'écran.
@@ -249,6 +336,13 @@ impl Layout {
                 vec2(BUTTON, BUTTON),
             )
         })
+    }
+
+    /// Rang où tomberait une piste lâchée à l'ordonnée `y` : devant la piste
+    /// de ce rang, ou après la dernière.
+    fn slot_at(&self, y: f32) -> usize {
+        let slot = ((y - self.row_top(0)) / ROW).round().max(0.0);
+        (slot as usize).min(self.tracks)
     }
 
     /// Mesure sous l'abscisse `x`, ramenée dans le morceau.
@@ -311,13 +405,22 @@ impl PatchEditor {
         );
         if shown.is_empty() {
             ui.weak(
-                "Aucune source de notes : ajoutez un module « Motif », « Percussions » ou \
-                 « Piano roll ».",
+                "Aucune source de notes : ajoutez un module « Motif », « Percussions », \
+                 « Piano roll » ou « Séquenceur ».",
             );
+        }
+        // L'ordre choisi d'abord ; les autres pistes suivent, de haut en bas.
+        let order = patch.track_order();
+        if !order.is_empty() {
+            let rank = |track: &Track| {
+                let key = track.key();
+                order.iter().position(|other| *other == key)
+            };
+            shown.sort_by_key(|track| rank(track).unwrap_or(usize::MAX));
         }
         let playback_loop = patch.playback_loop();
         let bars = if form.is_empty() {
-            let longest = shown.iter().map(|track| track.notes.pattern.cycles).max();
+            let longest = shown.iter().map(|track| track.bars(form.bar())).max();
             let looped = u64::from(playback_loop.end) * u64::from(playback_loop.enabled);
             longest.unwrap_or(EMPTY_BARS).max(looped).max(EMPTY_BARS)
         } else {
@@ -343,7 +446,8 @@ impl PatchEditor {
             HEADER + RULER + ROW * shown.len() as f32,
         );
         let mut clicked = None;
-        let mut stretched = None;
+        let mut double_clicked = None;
+        let mut dropped = None;
         let mut area = egui::ScrollArea::both()
             .id_salt("ear-timeline")
             .auto_shrink([false, false]);
@@ -395,27 +499,32 @@ impl PatchEditor {
             };
             let hovered = response.hover_pos().and_then(|at| layout.spot(at, &form));
             // Un glisser dans une piste qui attend son départ : le départ est
-            // tenu de la mesure où il commence à celle où il finit.
+            // tenu de la mesure où il commence à celle où il finit. Un
+            // glisser sur le nom d'une piste la déplace parmi les autres.
             if response.drag_started() {
                 let origin = ui.input(|i| i.pointer.press_origin());
                 let spot = origin.and_then(|at| layout.spot(at, &form));
-                self.timeline_cue_drag = match spot {
-                    Some(Spot::Cue(row, bar)) => Some((row, bar)),
+                self.timeline_drag = match spot {
+                    Some(Spot::Cue(row, bar)) => Some(Gesture::Cue(row, bar)),
+                    Some(Spot::Name(row)) => Some(Gesture::Track(row)),
                     _ => None,
                 };
             }
-            let pointer_bar = response
-                .interact_pointer_pos()
-                .map(|at| layout.bar_at(at.x));
-            let stretching = self.timeline_cue_drag.filter(|(row, _)| *row < shown.len());
-            let stretching = stretching
-                .zip(pointer_bar)
-                .map(|((row, from), to)| (row, from, to));
+            let pointer = response.interact_pointer_pos();
+            let pending = match (self.timeline_drag, pointer) {
+                (Some(Gesture::Cue(row, from)), Some(at)) if row < shown.len() => {
+                    Some(Pending::Cue(row, from, layout.bar_at(at.x)))
+                }
+                (Some(Gesture::Track(row)), Some(at)) if row < shown.len() => {
+                    Some(Pending::Track(row, layout.slot_at(at.y)))
+                }
+                _ => None,
+            };
             if response.drag_stopped() {
-                stretched = stretching;
-                self.timeline_cue_drag = None;
+                dropped = pending;
+                self.timeline_drag = None;
             }
-            let preview = stretching.filter(|_| response.dragged());
+            let preview = pending.filter(|_| response.dragged());
             self.paint_timeline(
                 ui,
                 &layout,
@@ -455,17 +564,21 @@ impl PatchEditor {
                             .to_owned()
                     }
                     Spot::Name(row) => format!(
-                        "{} : {} notes.",
+                        "{} : {} notes. Double-clic : montrer le module sur le plan de \
+                         travail. Glisser : déplacer la piste parmi les autres.",
                         shown[*row].title,
                         shown[*row].notes.pattern.notes.len()
                     ),
                 };
                 response.clone().on_hover_text_at_pointer(help);
             }
-            if response.clicked() {
-                clicked = response
-                    .interact_pointer_pos()
-                    .and_then(|at| layout.spot(at, &form));
+            let spot = response
+                .interact_pointer_pos()
+                .and_then(|at| layout.spot(at, &form));
+            if response.double_clicked() {
+                double_clicked = spot;
+            } else if response.clicked() {
+                clicked = spot;
             }
         });
         if let Some(zoom) = zoomed {
@@ -485,13 +598,30 @@ impl PatchEditor {
             let level = patch.subpatch_mut(&track.path);
             level.is_some_and(|level| level.set_cues(track.id, &cues.write()).is_ok())
         };
-        if let Some((row, from, to)) = stretched
-            && let Some(mut cues) = shown[row].cues.clone()
-        {
-            cues.stretch(from, to);
-            if set_cues(patch, &shown[row], &cues) {
-                changes.push(Change::Structure);
+        let mut reordered = false;
+        match dropped {
+            Some(Pending::Cue(row, from, to)) => {
+                if let Some(mut cues) = shown[row].cues.clone() {
+                    cues.stretch(from, to);
+                    if set_cues(patch, &shown[row], &cues) {
+                        changes.push(Change::Structure);
+                    }
+                }
             }
+            // Lâchée devant elle-même ou juste après : rien ne bouge.
+            Some(Pending::Track(row, slot)) if slot != row && slot != row + 1 => {
+                let mut order: Vec<Vec<NodeId>> = shown.iter().map(Track::key).collect();
+                let moved = order.remove(row);
+                order.insert(if slot > row { slot - 1 } else { slot }, moved);
+                patch.set_track_order(order);
+                reordered = true;
+            }
+            _ => {}
+        }
+        // Double-clic sur le nom d'une piste : le plan de travail montre son
+        // module.
+        if let Some(Spot::Name(row)) = double_clicked {
+            self.focus = Some((shown[row].path.clone(), shown[row].id));
         }
         match clicked {
             Some(Spot::Cue(row, bar)) => {
@@ -508,6 +638,7 @@ impl PatchEditor {
                     enabled: true,
                     start: part.start as u32 + 1,
                     end: (part.start + part.bars) as u32,
+                    whole: false,
                 };
                 if playback_loop == wanted {
                     patch.set_playback_loop(PlaybackLoop {
@@ -538,6 +669,7 @@ impl PatchEditor {
             Some(Spot::Name(_)) | None => {}
         }
         let changed = before != (patch.form_text().to_owned(), patch.playback_loop())
+            || reordered
             || changes.contains(&Change::Structure);
         if synced && changed {
             self.mirror = patch.clone();
@@ -625,7 +757,7 @@ impl PatchEditor {
         shown: &[Track],
         playback_loop: PlaybackLoop,
         hovered: Option<&Spot>,
-        stretching: Option<(usize, u64, u64)>,
+        pending: Option<Pending>,
     ) {
         let visuals = ui.visuals();
         let painter = ui.painter_at(layout.rect.intersect(ui.clip_rect()));
@@ -671,7 +803,7 @@ impl PatchEditor {
         let song = layout.bars as f64 * beats_per_bar;
         for (row, track) in shown.iter().enumerate() {
             let pattern = &track.notes.pattern;
-            let length = pattern.length();
+            let length = track.length.max(1e-3);
             let top = layout.row_top(row);
             if pattern.notes.is_empty() || top > clip.bottom() || top + ROW < clip.top() {
                 continue;
@@ -683,52 +815,74 @@ impl PatchEditor {
             } else {
                 ACCENT
             };
-            // Le motif tourne d'un bout à l'autre du morceau ; celui qui
+            // La source tourne d'un bout à l'autre du morceau ; celle qui
             // attend son départ ne joue que là où il est donné, et là où un
-            // départ donné à la main le fait jouer en ce moment.
+            // départ donné à la main la fait jouer en ce moment.
             let mut turns = Vec::new();
             match &track.cues {
                 None => {
                     let mut turn = (first_beat.max(0.0) / length).floor() * length;
                     while turn < song.min(last_beat) {
-                        turns.push(turn);
+                        turns.push(CueRun {
+                            start: turn,
+                            offset: 0.0,
+                            length,
+                        });
                         turn += length;
                     }
                 }
-                Some(cues) => {
-                    let runs = cues.runs(pattern.cycles, layout.bars);
-                    turns.extend(runs.into_iter().map(|bar| bar as f64 * beats_per_bar));
+                Some(_) => {
+                    turns.extend(track.runs.iter().copied());
                     let here = track.path == self.path;
                     let at = self.pattern_positions.get(&track.id).filter(|_| here);
-                    if let (Some(at), Some(playhead)) = (at, self.playhead) {
-                        let live = playhead.rem_euclid(song) - at;
-                        if turns.iter().all(|turn| (turn - live).abs() > 0.05) {
-                            turns.push(live);
+                    if let (Some(&at), Some(playhead)) = (at, self.playhead) {
+                        // Le texte en cours : celui où se trouve la lecture
+                        // du module.
+                        let inside = |text: &&CueText| {
+                            (text.offset..text.offset + text.length).contains(&at)
+                        };
+                        let (offset, length) = match track.texts.iter().find(inside) {
+                            Some(text) => (text.offset, text.length),
+                            None => (0.0, length),
+                        };
+                        let start = playhead.rem_euclid(song) - (at - offset);
+                        if turns.iter().all(|turn| (turn.start - start).abs() > 0.05) {
+                            turns.push(CueRun {
+                                start,
+                                offset,
+                                length,
+                            });
                         }
                     }
                 }
             }
             for turn in turns {
-                if turn > last_beat || turn + length < first_beat {
+                if turn.start > last_beat || turn.start + turn.length < first_beat {
                     continue;
                 }
-                // Un motif qui ne suit pas la forme : ses reprises en retrait.
-                let color = if turn > 0.0 && track.cues.is_none() {
+                // Une source qui ne suit pas la forme : ses reprises en
+                // retrait.
+                let color = if turn.start > 0.0 && track.cues.is_none() {
                     color.gamma_multiply(0.55)
                 } else {
                     color
                 };
+                let end = (turn.start + turn.length).min(song);
                 // Les notes sont triées par début : on saute celles qui
-                // finissent avant le bord gauche, même la plus longue.
-                let reach = first_beat - turn - track.notes.longest;
+                // finissent avant le bord gauche, même la plus longue, et
+                // celles des textes rangés avant celui-ci.
+                let reach = turn.offset + first_beat - turn.start - track.notes.longest;
+                let reach = reach.max(turn.offset - 1e-9);
                 let from = pattern.notes.partition_point(|note| note.start < reach);
                 for note in &pattern.notes[from..] {
-                    let start = turn + note.start;
-                    if start > last_beat || start >= song {
+                    let start = turn.start + note.start - turn.offset;
+                    if start > last_beat || start >= end - 1e-9 {
                         break;
                     }
-                    let end = (start + note.length).min(song);
-                    let (left, right) = (layout.x_of(start), layout.x_of(end));
+                    let (left, right) = (
+                        layout.x_of(start),
+                        layout.x_of(end.min(start + note.length)),
+                    );
                     let y = top + 3.0 + (1.0 - f32::from(note.note - low) / span) * (ROW - 8.0);
                     painter.rect_filled(
                         Rect::from_min_max(
@@ -766,7 +920,9 @@ impl PatchEditor {
             for &(start, end) in cues.zones() {
                 band(start, end.min(layout.bars), 1.0);
             }
-            if let Some((_, from, to)) = stretching.filter(|(dragged, ..)| *dragged == row) {
+            if let Some(Pending::Cue(dragged, from, to)) = pending
+                && dragged == row
+            {
                 band(from.min(to), from.max(to) + 1, 0.6);
             }
         }
@@ -912,6 +1068,14 @@ impl PatchEditor {
                 } else {
                     visuals.text_color()
                 },
+            );
+        }
+        // Une piste qu'on déplace : un trait là où elle tomberait.
+        if let Some(Pending::Track(_, slot)) = pending {
+            let y = layout.row_top(slot);
+            painter.line_segment(
+                [pos2(layout.pinned.x, y), pos2(clip.right(), y)],
+                Stroke::new(2.0, ACCENT),
             );
         }
         // Le coin, au-dessus de tout.
@@ -1095,6 +1259,7 @@ mod tests {
             enabled: true,
             start: 5,
             end: 6,
+            whole: false,
         };
         assert_eq!(patch.playback_loop(), looped);
         // Encore : la lecture est libérée, la boucle garde ses mesures.
@@ -1152,6 +1317,65 @@ mod tests {
         assert_eq!(cues(&patch, bass), "5");
         editor.undo(&mut patch);
         assert_eq!(cues(&patch, bass), "5 7-9");
+    }
+
+    #[test]
+    fn rows_are_moved_by_their_name_and_a_double_click_shows_the_module() {
+        let (mut patch, [bass, ..]) = song();
+        // Un séquenceur, dans un groupe : il a sa piste lui aussi.
+        let sequencer = patch.add_node(ModuleKind::Sequencer, [0.0, 900.0]);
+        patch
+            .set_label(sequencer, Some("Arpège".to_owned()))
+            .unwrap();
+        let group = patch.group(&[sequencer]).unwrap();
+        patch.set_label(group, Some("Boîte".to_owned())).unwrap();
+        let inner = patch.node(group).unwrap().inner().unwrap().nodes()[0].id;
+        let mut editor = editor(&patch);
+        let ctx = egui::Context::default();
+        draw(&ctx, &mut editor, &mut patch, Vec::new());
+        let drawn = draw(&ctx, &mut editor, &mut patch, Vec::new());
+        let (moved, first) = (drawn.find("Boîte › Arpège"), drawn.find("Basse"));
+        assert!(moved.y > first.y);
+        // Glissée par son nom au-dessus de la première, elle passe devant.
+        let button = |at: Pos2, pressed| Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let (from, to) = (moved + vec2(3.0, 3.0), pos2(moved.x + 3.0, first.y - 2.0));
+        draw(
+            &ctx,
+            &mut editor,
+            &mut patch,
+            vec![Event::PointerMoved(from)],
+        );
+        draw(&ctx, &mut editor, &mut patch, vec![button(from, true)]);
+        draw(&ctx, &mut editor, &mut patch, vec![Event::PointerMoved(to)]);
+        draw(&ctx, &mut editor, &mut patch, vec![Event::PointerMoved(to)]);
+        let released = draw(&ctx, &mut editor, &mut patch, vec![button(to, false)]);
+        assert!(released.changes.is_empty(), "le moteur n'a rien à refaire");
+        assert_eq!(patch.track_order()[0], [group, inner]);
+        assert_eq!(patch.track_order()[1], [bass]);
+        let drawn = draw(&ctx, &mut editor, &mut patch, Vec::new());
+        let (moved, second) = (drawn.find("Boîte › Arpège"), drawn.find("Basse"));
+        assert!(moved.y < second.y);
+        // L'ordre se garde avec le projet, et s'annule.
+        assert_eq!(Patch::from_json(&patch.to_json()).unwrap(), patch);
+        // Double-clic sur le nom : le plan de travail ouvre le groupe du
+        // module pour le montrer.
+        assert!(editor.path().is_empty());
+        let at = moved + vec2(3.0, 3.0);
+        draw(&ctx, &mut editor, &mut patch, vec![Event::PointerMoved(at)]);
+        let twice = vec![
+            button(at, true),
+            button(at, false),
+            button(at, true),
+            button(at, false),
+        ];
+        draw(&ctx, &mut editor, &mut patch, twice);
+        draw(&ctx, &mut editor, &mut patch, Vec::new());
+        assert_eq!(editor.path(), [group]);
     }
 
     #[test]

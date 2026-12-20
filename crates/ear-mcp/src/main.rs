@@ -158,7 +158,7 @@ fn tools() -> Value {
         },
         {
             "name": "ear_transport",
-            "description": "Lance ou arrête la lecture, règle le tempo (bpm), le chiffrage de mesure, la boucle de lecture (en mesures, comptées à partir de 1, fin comprise), la forme du morceau et la mesure d'où part la lecture. Seuls les champs donnés changent.",
+            "description": "Lance ou arrête la lecture, règle le tempo (bpm), le chiffrage de mesure, la boucle de lecture (en mesures, comptées à partir de 1, fin comprise ; « whole_song » : tout le morceau ; sans boucle, la lecture s'arrête à la fin du morceau), la forme du morceau et la mesure d'où part la lecture. Seuls les champs donnés changent.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -171,6 +171,7 @@ fn tools() -> Value {
                         "type": "object",
                         "properties": {
                             "enabled": { "type": "boolean" },
+                            "whole_song": { "type": "boolean" },
                             "start_bar": { "type": "integer", "minimum": 1 },
                             "end_bar": { "type": "integer", "minimum": 1 },
                         },
