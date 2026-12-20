@@ -230,6 +230,71 @@ pub fn render_recorder(
     Ok((0..count).map(channel).collect())
 }
 
+/// Rend ce qui arrive aux sorties du patch : deux canaux, ou les six du 5.1
+/// avec `surround`. La lecture est lancée au début, au tempo donné ; aucune
+/// note n'est jouée au clavier. Comme pour [`render_recorder`], le rendu va
+/// jusqu'à `end`, la fin du morceau en temps, puis jusqu'au silence ; sans
+/// elle, il dure `duration` secondes.
+pub fn render_song(
+    patch: &Patch,
+    sample_rate: u32,
+    duration: f64,
+    end: Option<f64>,
+    tempo: f64,
+    surround: bool,
+) -> Result<Vec<Vec<f32>>, PatchError> {
+    let (mut handle, mut engine) = engine(sample_rate as f32);
+    engine.install(compile(patch)?);
+    engine.set_transport(Transport {
+        playing: true,
+        tempo,
+        beats: 0.0,
+    });
+    let end = end.filter(|end| end.is_finite() && *end > 0.0);
+    let samples = |seconds: f64| (seconds * f64::from(sample_rate)).round() as u64;
+    let total = match end {
+        Some(_) => samples(RENDER_LIMIT),
+        None => samples(duration),
+    };
+    if end.is_some() {
+        // La file est vide : le moteur vient d'être créé.
+        let _ = handle.set_end(end);
+    }
+    let count = if surround { CHANNELS } else { 2 };
+    let mut scratch: [Vec<f32>; CHANNELS] = std::array::from_fn(|_| vec![0.0; 1024]);
+    let mut channels = vec![Vec::new(); count];
+    let mut done = 0;
+    // Images rendues depuis la fin du morceau.
+    let mut tail = None;
+    while done < total {
+        let len = (total - done).min(1024) as usize;
+        if surround {
+            engine.process_surround(scratch.each_mut().map(|channel| &mut channel[..len]));
+        } else {
+            let [left, right, ..] = &mut scratch;
+            engine.process_stereo(&mut left[..len], &mut right[..len]);
+        }
+        for (channel, block) in channels.iter_mut().zip(&scratch) {
+            channel.extend_from_slice(&block[..len]);
+        }
+        done += len as u64;
+        if tail.is_none() && handle.meters().take_ended() {
+            tail = Some(0);
+        }
+        if let Some(tail) = &mut tail {
+            *tail += len as u64;
+            let blocks = scratch.iter().take(count);
+            let quiet = blocks
+                .flat_map(|block| &block[..len])
+                .all(|x| x.abs() < RENDER_SILENCE);
+            if quiet || *tail >= samples(RENDER_TAIL) {
+                break;
+            }
+        }
+    }
+    Ok(channels)
+}
+
 /// Écrit des canaux de même longueur dans un fichier WAV 32 bits flottant.
 /// Six canaux y sont marqués comme du 5.1, dans l'ordre de
 /// [`render_surround`].

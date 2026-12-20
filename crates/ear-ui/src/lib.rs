@@ -255,6 +255,12 @@ pub enum RecorderRequest {
     Stop(RecorderKey),
     /// Rendre hors ligne la durée réglée dans le module.
     Render(RecorderKey),
+    /// Écrire dans `file` ce qui arrive aux sorties du patch, d'un bout à
+    /// l'autre du morceau : en stéréo, ou sur les six canaux du 5.1.
+    Export {
+        file: PathBuf,
+        surround: bool,
+    },
 }
 
 /// Sujet de la fenêtre d'aide.
@@ -291,6 +297,15 @@ enum DialogPurpose {
     ImportMidi,
     /// Fichier où écrire le patch courant.
     SavePatch,
+    /// Fichier WAV où écrire le morceau : en stéréo, ou en 5.1.
+    Export { surround: bool },
+}
+
+/// Le patch, ou l'un de ses groupes, a un module « Sortie 5.1 ».
+fn has_surround_output(patch: &Patch) -> bool {
+    patch.nodes().iter().any(|node| {
+        node.kind == ModuleKind::SurroundOutput || node.inner().is_some_and(has_surround_output)
+    })
 }
 
 /// Extension des fichiers de patch et de groupe.
@@ -666,6 +681,7 @@ impl PatchEditor {
         let result = Arc::new(OnceLock::new());
         let sender = result.clone();
         let kind = purpose.clone();
+        let export_name = self.project_name();
         std::thread::spawn(move || {
             let patches = ("Patchs Ear", &[PATCH_EXTENSION][..]);
             let file = match kind {
@@ -698,6 +714,14 @@ impl PatchEditor {
                     .add_filter(patches.0, patches.1)
                     .set_file_name(format!("Projet.{PATCH_EXTENSION}"))
                     .save_file(),
+                DialogPurpose::Export { surround } => rfd::FileDialog::new()
+                    .set_title(match surround {
+                        true => "Exporter le morceau en 5.1",
+                        false => "Exporter le morceau en WAV",
+                    })
+                    .add_filter("Fichiers WAV", &["wav"])
+                    .set_file_name(format!("{export_name}.wav"))
+                    .save_file(),
             };
             let _ = sender.set(file);
         });
@@ -715,6 +739,12 @@ impl PatchEditor {
             return Vec::new();
         };
         self.use_file(dialog.purpose, file, patch)
+    }
+
+    /// Affiche un message dans la barre d'outils : la suite d'une demande
+    /// faite à l'hôte.
+    pub fn set_status(&mut self, status: String) {
+        self.status = Some(status);
     }
 
     /// Applique le fichier choisi pour `purpose`.
@@ -783,6 +813,12 @@ impl PatchEditor {
             },
             DialogPurpose::ImportMidi => return self.import_midi(&file, patch),
             DialogPurpose::SavePatch => self.write_project(file, patch),
+            DialogPurpose::Export { surround } => {
+                let file = file.with_extension("wav");
+                self.status = Some(format!("Export vers {}…", file.display()));
+                let request = RecorderRequest::Export { file, surround };
+                self.recorder_requests.push(request);
+            }
         }
         Vec::new()
     }
@@ -1459,6 +1495,32 @@ impl PatchEditor {
                 if item(ui, "Enregistrer sous…", Some(&SAVE_AS)) {
                     self.open_dialog(DialogPurpose::SavePatch);
                     ui.close_menu();
+                }
+                // L'export passe par l'hôte : l'application autonome.
+                if self.recorders.is_some() {
+                    ui.separator();
+                    let wav = ui.button("Exporter en WAV…").on_hover_text(
+                        "Écrit dans un fichier WAV stéréo ce qui arrive aux modules \
+                         « Sortie », d'un bout à l'autre du morceau, sans le faire entendre. \
+                         Ce qu'on joue au clavier n'y est pas.",
+                    );
+                    if wav.clicked() {
+                        self.open_dialog(DialogPurpose::Export { surround: false });
+                        ui.close_menu();
+                    }
+                    let surround = has_surround_output(patch);
+                    let button = egui::Button::new("Exporter en 5.1…");
+                    let wide = ui
+                        .add_enabled(surround, button)
+                        .on_hover_text(
+                            "Écrit dans un fichier WAV à six canaux ce qui arrive à la \
+                             « Sortie 5.1 », d'un bout à l'autre du morceau.",
+                        )
+                        .on_disabled_hover_text("Le patch n'a pas de module « Sortie 5.1 ».");
+                    if wide.clicked() {
+                        self.open_dialog(DialogPurpose::Export { surround: true });
+                        ui.close_menu();
+                    }
                 }
             })
             .response

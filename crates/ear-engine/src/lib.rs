@@ -38,8 +38,8 @@ pub use meters::{
 };
 pub use midi::{MidiAction, MidiEvent, MidiMessage};
 pub use render::{
-    NoteEvent, RenderError, render, render_recorder, render_stereo, render_surround, render_to_wav,
-    render_with, write_wav, write_wav_channels,
+    NoteEvent, RenderError, render, render_recorder, render_song, render_stereo, render_surround,
+    render_to_wav, render_with, write_wav, write_wav_channels,
 };
 pub use samples::{SampleCache, SampleData, load_wav};
 pub use surround::CHANNELS as SURROUND_CHANNELS;

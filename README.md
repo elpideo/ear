@@ -293,7 +293,7 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   projet, et vaut pour tout le morceau.
 - Un morceau a une **forme** : ses sections, dans l'ordre où elles se
   jouent, avec leur longueur en mesures. Elle s'écrit dans la frise
-  (« ▤ Frise », en haut à gauche) : `intro@4 A@8 A B@8 A!2 fin@2`.
+  (« ▤ Frise », en haut à droite) : `intro@4 A@8 A B@8 A!2 fin@2`.
   Une longueur donnée une fois vaut pour les autres passages de la section
   (4 mesures par défaut), et `!2` la joue deux fois de suite. Chaque module
   « Motif » ou « Percussions » dit alors ce qu'il joue dans chaque section :
@@ -367,7 +367,7 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   La frise ne dessine les notes d'un tel module que là où il joue, et
   souligne les mesures où son départ est donné. Dans ses pistes, le clic
   pose les départs : la lecture se place alors par la règle des mesures.
-- La **frise** (« ▤ Frise », en haut à gauche) montre le morceau dans le
+- La **frise** (« ▤ Frise », en haut à droite) montre le morceau dans le
   temps : en haut ses sections, puis une ligne par « Motif »,
   « Percussions », « Piano roll » ou « Séquenceur » (ceux des groupes
   compris), avec ses notes là où elles jouent. Un clic dans la frise place
@@ -419,6 +419,12 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   la « Durée » réglée) ; le clavier n'y est pas. Les fichiers vont dans
   Musique/Ear, ou dans le dossier choisi, sous le « Nom » donné :
   `nom.wav`, puis `nom 2.wav` s'il existe déjà. En script : `file="nom"`.
+- « Fichier › Exporter en WAV… » écrit dans un fichier WAV stéréo ce qui
+  arrive aux modules « Sortie », d'un bout à l'autre du morceau, puis ce
+  qu'il faut aux dernières notes pour s'éteindre : c'est le rendu hors
+  ligne de l'enregistreur, sans module à poser. « Exporter en 5.1… » fait
+  de même, sur six canaux, pour la « Sortie 5.1 ». Sans forme ni source de
+  notes, l'export dure trente secondes. Application autonome seulement.
 - « Fichier › Nouveau projet » propose de partir d'un preset, ou de garder
   le synthé de départ.
 - Le menu « Presets » propose des presets fournis ; les vôtres sont des

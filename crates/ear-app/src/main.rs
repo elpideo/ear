@@ -927,7 +927,12 @@ impl eframe::App for EarApp {
         // La barre d'outils de l'éditeur, puis celle de lecture.
         let mut changes = egui::TopBottomPanel::top("ear-toolbar")
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
+                // La frise d'abord, tout à droite : le reste de la ligne
+                // prend la place qu'elle laisse, et ne la pousse pas dehors.
+                let right = egui::Layout::right_to_left(egui::Align::Center);
+                // Une ligne de la hauteur d'un bouton, comme `Ui::horizontal`.
+                let line = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+                ui.allocate_ui_with_layout(line, right, |ui| {
                     let mut timeline = self.timeline_shown();
                     let toggle = ui.toggle_value(&mut timeline, "▤ Frise").on_hover_text(
                         "La frise du morceau, en bas : sa forme section par section, et une \
@@ -938,7 +943,12 @@ impl eframe::App for EarApp {
                         self.timeline = Some(timeline);
                     }
                     ui.separator();
-                    self.editor.toolbar_row(ui, &mut self.patch)
+                    let left = egui::Layout::left_to_right(egui::Align::Center);
+                    ui.with_layout(left, |ui| {
+                        ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
+                        self.editor.toolbar_row(ui, &mut self.patch)
+                    })
+                    .inner
                 })
                 .inner
             })
@@ -981,6 +991,9 @@ impl eframe::App for EarApp {
         for request in self.editor.take_recorder_requests() {
             self.recorders
                 .handle(request, &self.patch, f64::from(self.patch.tempo()));
+        }
+        if let Some(message) = self.recorders.take_export_message() {
+            self.editor.set_status(message);
         }
         self.recorders.sync(&self.patch);
         self.update_project(ctx);

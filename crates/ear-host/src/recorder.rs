@@ -12,7 +12,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use ear_engine::{MeterBank, flat_id_at, meter_layout, render_recorder, write_wav_channels};
+use ear_engine::{
+    MeterBank, flat_id_at, meter_layout, render_recorder, render_song, write_wav_channels,
+};
 use ear_patch::Patch;
 use ear_ui::{RecorderKey, RecorderRequest, RecorderStatus};
 
@@ -20,6 +22,9 @@ use ear_ui::{RecorderKey, RecorderRequest, RecorderStatus};
 const POLL: Duration = Duration::from_millis(20);
 /// Fréquence des rendus hors ligne quand aucune sortie n'est ouverte.
 const DEFAULT_RATE: u32 = 48_000;
+
+/// Durée d'un export quand rien ne dit où le morceau finit, en secondes.
+const EXPORT_SECONDS: f64 = 30.0;
 
 /// Dossier où vont les enregistrements quand l'enregistreur n'en choisit
 /// pas : Musique/Ear.
@@ -64,6 +69,9 @@ struct Shared {
     sample_rate: u32,
     takes: Vec<Take>,
     status: HashMap<RecorderKey, RecorderStatus>,
+    /// Un export du morceau est en cours, et ce qu'il y a à en dire.
+    exporting: bool,
+    export_message: Option<String>,
     quit: bool,
 }
 
@@ -200,6 +208,7 @@ impl Recorders {
             RecorderRequest::Start(key) => self.start(key, patch),
             RecorderRequest::Stop(key) => self.lock().finish(&key, None),
             RecorderRequest::Render(key) => self.render(key, patch, tempo),
+            RecorderRequest::Export { file, surround } => self.export(file, surround, patch, tempo),
         }
     }
 
@@ -272,6 +281,42 @@ impl Recorders {
             }
             Err(error) => status.message = Some(format!("Enregistrement impossible : {error}")),
         }
+    }
+
+    /// Ce qu'il y a de neuf à dire du dernier export, une fois.
+    pub fn take_export_message(&self) -> Option<String> {
+        self.lock().export_message.take()
+    }
+
+    /// Écrit dans `file` ce qui arrive aux sorties du patch, d'un bout à
+    /// l'autre du morceau ; sans fin connue, [`EXPORT_SECONDS`] secondes.
+    fn export(&self, file: PathBuf, surround: bool, patch: &Patch, tempo: f64) {
+        let mut shared = self.lock();
+        if shared.exporting {
+            shared.export_message = Some("Un export est déjà en cours.".to_owned());
+            return;
+        }
+        shared.exporting = true;
+        let sample_rate = shared.sample_rate;
+        drop(shared);
+        let end = patch.song_bars().map(|bars| bars as f64 * patch.bar());
+        let patch = patch.clone();
+        let shared = self.shared.clone();
+        // Le rendu peut prendre plusieurs secondes : hors du fil de
+        // l'interface.
+        std::thread::spawn(move || {
+            let result = render_song(&patch, sample_rate, EXPORT_SECONDS, end, tempo, surround)
+                .map_err(|e| e.to_string())
+                .and_then(|channels| {
+                    write_wav_channels(&file, &channels, sample_rate).map_err(|e| e.to_string())
+                });
+            let mut shared = shared.lock().unwrap_or_else(|e| e.into_inner());
+            shared.exporting = false;
+            shared.export_message = Some(match result {
+                Ok(()) => format!("Exporté : {}", file.display()),
+                Err(error) => format!("Export impossible : {error}"),
+            });
+        });
     }
 
     fn render(&self, key: RecorderKey, patch: &Patch, tempo: f64) {
@@ -531,6 +576,30 @@ mod tests {
             let reader = hound::WavReader::open(folder.join(name)).unwrap();
             let seconds = reader.duration() / DEFAULT_RATE;
             assert!((2..11).contains(&seconds), "{name} : {seconds} s");
+        }
+
+        // L'export du menu Fichier : ce qui arrive aux sorties, d'un bout à
+        // l'autre du morceau, en stéréo ou sur six canaux.
+        for (name, surround, channels) in [("tout.wav", false, 2), ("large.wav", true, 6)] {
+            let file = folder.join(name);
+            let request = RecorderRequest::Export {
+                file: file.clone(),
+                surround,
+            };
+            recorders.handle(request, &song, 120.0);
+            let message = loop {
+                if let Some(message) = recorders.take_export_message() {
+                    break message;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            };
+            assert!(message.starts_with("Exporté :"), "{message}");
+            let reader = hound::WavReader::open(&file).unwrap();
+            assert_eq!(reader.spec().channels, channels, "{name}");
+            let seconds = reader.duration() / DEFAULT_RATE;
+            assert!((2..11).contains(&seconds), "{name} : {seconds} s");
+            let peak = reader.into_samples::<f32>().map(|x| x.unwrap().abs());
+            assert!(peak.fold(0.0, f32::max) > 0.1, "{name}");
         }
         std::fs::remove_dir_all(folder).unwrap();
     }

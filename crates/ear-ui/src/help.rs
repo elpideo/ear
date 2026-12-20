@@ -1591,7 +1591,13 @@ pub(crate) fn show_general_help(ui: &mut Ui) {
          les mesures choisies, ou sur tout le morceau avec « Tout » ; relâché, le morceau \
          est joué une fois, puis la lecture s'arrête. Sans forme, le morceau dure ce qu'il \
          faut à sa plus longue source de notes pour jouer une fois.",
-        "« ▤ Frise », en haut à gauche : la frise du morceau, en bas. Sa première ligne \
+        "« Fichier › Exporter en WAV… » : écrit dans un fichier WAV stéréo ce qui arrive aux \
+         modules « Sortie », d'un bout à l'autre du morceau, puis ce qu'il faut aux dernières \
+         notes pour s'éteindre ; le calcul prend quelques secondes et ne fait rien entendre. \
+         « Exporter en 5.1… » fait de même, sur six canaux, pour la « Sortie 5.1 ». Ce qu'on \
+         joue au clavier n'y est pas ; sans forme ni source de notes, l'export dure trente \
+         secondes. Application autonome seulement.",
+        "« ▤ Frise », en haut à droite : la frise du morceau, en bas. Sa première ligne \
          est la forme, à écrire dans le champ « Forme » : les sections dans l'ordre où elles \
          se jouent, avec leur longueur en mesures (« intro@4 A@8 A B@8 A!2 »). Dessous, une \
          ligne par Motif, Percussions, Piano roll ou Séquenceur montre où il joue. Double-clic \
