@@ -1388,7 +1388,7 @@ fn percussions_that_wait_strike_only_on_their_cues() {
 
 #[test]
 fn a_soundtrack_plays_its_file_in_time_with_the_song() {
-    // Deux secondes : une rampe à gauche, du silence à droite.
+    // Deux secondes : une rampe à gauche, la même à l'envers à droite.
     let path = std::env::temp_dir().join(format!("ear-track-{}.wav", std::process::id()));
     let spec = hound::WavSpec {
         channels: 2,
@@ -1399,7 +1399,7 @@ fn a_soundtrack_plays_its_file_in_time_with_the_song() {
     let mut writer = hound::WavWriter::create(&path, spec).unwrap();
     for frame in 0..96_000 {
         writer.write_sample(frame as f32 / 96_000.0).unwrap();
-        writer.write_sample(0.0f32).unwrap();
+        writer.write_sample(-(frame as f32) / 96_000.0).unwrap();
     }
     writer.finalize().unwrap();
 
@@ -1430,8 +1430,9 @@ fn a_soundtrack_plays_its_file_in_time_with_the_song() {
     assert_eq!(peak(&left), 0.0);
     let [left, right] = stereo(&patch, 3.0, playing(0.0));
     assert!((left[48_000] - 0.5).abs() < 1e-3, "{}", left[48_000]);
-    assert_eq!(peak(&right), 0.0);
+    assert!((right[48_000] + 0.5).abs() < 1e-3, "{}", right[48_000]);
     assert_eq!(peak(&left[97_000..]), 0.0, "le son est fini");
+    assert_eq!(peak(&right[97_000..]), 0.0, "le son est fini");
     // La lecture placée au deuxième temps, à 120 : une demi-seconde plus loin.
     let [left, _] = stereo(&patch, 0.5, playing(1.0));
     assert!((left[4_800] - 0.3).abs() < 1e-3, "{}", left[4_800]);

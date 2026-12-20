@@ -1650,7 +1650,11 @@ impl Processor {
         // Modules à deux canaux : gauche et droite.
         if matches!(
             self,
-            Processor::Output(_) | Processor::Pan(_) | Processor::Reverb(_) | Processor::Chorus(_)
+            Processor::Output(_)
+                | Processor::Pan(_)
+                | Processor::Reverb(_)
+                | Processor::Chorus(_)
+                | Processor::Soundtrack(_)
         ) && let [left, right, ..] = outputs
         {
             let (left, right) = (&mut left[..len], &mut right[..len]);
