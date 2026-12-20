@@ -5,6 +5,7 @@
 
 mod audition;
 mod connector;
+mod cues;
 mod error;
 mod factory;
 mod form;
@@ -26,6 +27,7 @@ use serde::{Deserialize, Serialize};
 
 pub use audition::{Audition, AuditionSound};
 pub use connector::{Connector, PortInfo};
+pub use cues::Cues;
 pub use error::PatchError;
 pub use factory::factory_presets;
 pub use form::{DEFAULT_SECTION_BARS, Form, FormPart, MAX_SONG_BARS, TimeSignature, parse_form};
@@ -82,7 +84,8 @@ pub use script::{ScriptError, from_script, to_script};
 /// - 17 : vu-mètre ; niveau général du mixeur.
 /// - 18 : chiffrage de mesure.
 /// - 19 : module « Phrases », et appels de phrases dans les motifs.
-pub const FORMAT_VERSION: u32 = 19;
+/// - 20 : motifs qui attendent leur départ, et départs posés dans la frise.
+pub const FORMAT_VERSION: u32 = 20;
 
 /// Identifiant stable d'un nœud : jamais réutilisé au sein d'un patch.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -136,6 +139,10 @@ pub struct Node {
     /// l'échelle 1), quand elle a été étirée.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub program_size: Option<[f32; 2]>,
+    /// Mesures où le départ d'un motif qui l'attend est donné, telles que
+    /// [`Cues`] les écrit (vide : aucune).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    cues: String,
     /// Module coupé : il n'est pas calculé, et tout se passe comme si rien
     /// n'était branché à ses sorties. Avant la version 14, la liste des
     /// sorties coupées : une seule suffit à couper le module.
@@ -227,6 +234,7 @@ impl Node {
             folder: None,
             collapsed: false,
             program_size: None,
+            cues: String::new(),
             muted: false,
             bypassed: false,
         };
@@ -268,6 +276,17 @@ impl Node {
     /// vide pour les autres.
     pub fn program(&self) -> &str {
         &self.program
+    }
+
+    /// Mesures où le départ du module est donné (voir [`Cues`]).
+    pub fn cues(&self) -> Cues {
+        Cues::parse(&self.cues).unwrap_or_default()
+    }
+
+    /// Le module est un « Motif » ou des « Percussions » qui attendent leur
+    /// départ pour jouer.
+    pub fn is_cued(&self) -> bool {
+        self.kind.plays_pattern() && self.param("cued").is_some_and(|value| value >= 0.5)
     }
 
     /// Motif déroulé d'un module « Motif » ou « Percussions » ; muet pour les autres. Le texte
@@ -1022,6 +1041,20 @@ impl Patch {
         let node = self.node_mut(id)?;
         check_program(node.kind, &program).map_err(|e| PatchError::InvalidProgram(id, e))?;
         node.program = program;
+        Ok(())
+    }
+
+    /// Remplace les départs d'un « Motif » ou de « Percussions » (voir
+    /// [`Cues`]) ; vide : plus aucun. Un texte illisible est refusé, avec la
+    /// raison.
+    pub fn set_cues(&mut self, id: NodeId, cues: &str) -> Result<(), PatchError> {
+        let node = self.node_mut(id)?;
+        if !node.kind.plays_pattern() {
+            let reason = format!("le module « {} » n'a pas de départs", node.kind.label());
+            return Err(PatchError::InvalidProgram(id, reason));
+        }
+        let cues = Cues::parse(cues).map_err(|e| PatchError::InvalidProgram(id, e.message))?;
+        node.cues = cues.write();
         Ok(())
     }
 

@@ -6,6 +6,7 @@ use std::f32::consts::{PI, TAU};
 
 use ear_patch::{ClipNote, DRUMS};
 
+use crate::cue::Cue;
 use crate::dsp::{ClockReader, Context, MAX_BLOCK, MAX_INPUTS, Smoothed};
 use crate::effects::{Module, white};
 
@@ -296,6 +297,8 @@ pub(crate) struct Percussion {
     /// Position à l'échantillon précédent ; `None` à l'arrêt.
     previous: Option<f64>,
     pub(crate) clock: ClockReader,
+    /// Départ qu'attend le module, s'il en attend un.
+    pub(crate) cue: Cue,
     noise: u32,
     sample_rate: f32,
     /// Rang dans la banque de mesures, où publier la position de lecture.
@@ -317,6 +320,7 @@ impl Percussion {
             decay: 1.0,
             previous: None,
             clock: ClockReader::default(),
+            cue: Cue::default(),
             noise: NOISE_SEED,
             sample_rate: 48_000.0,
             slot,
@@ -438,6 +442,7 @@ impl Module for Percussion {
             1 => self.level.set(value),
             2 => self.tune = value,
             3 => self.decay = value,
+            7 => self.cue.set_live(value >= 0.5),
             _ => {}
         }
     }
@@ -458,6 +463,7 @@ impl Module for Percussion {
         self.tunes = old.tunes;
         self.previous = old.previous;
         self.clock = old.clock.clone();
+        self.cue.adopt(&old.cue);
         self.noise = old.noise;
         self.level.adopt(&old.level);
     }
@@ -465,6 +471,7 @@ impl Module for Percussion {
     fn reset(&mut self) {
         self.hits.fill_with(Hit::silent);
         self.previous = None;
+        self.cue.reset();
         self.noise = NOISE_SEED;
     }
 
@@ -477,23 +484,25 @@ impl Module for Percussion {
     ) {
         let transport = ctx.transport;
         let step = transport.tempo / 60.0 / f64::from(ctx.sample_rate);
-        let mut position = transport.beats;
+        let mut position;
+        let mut at = None;
         for (i, out) in out.iter_mut().enumerate() {
             position = if connected[0] {
                 self.clock.beats(inputs[0][i], transport.playing)
             } else {
                 transport.beats + step * i as f64
             };
-            if transport.playing {
-                self.advance(position);
-            } else {
-                self.previous = None;
+            // Des percussions qui attendent leur départ se taisent jusque-là.
+            at = self.cue.position(position, transport.playing, self.length);
+            match at {
+                Some(at) if transport.playing => self.advance(at),
+                _ => self.previous = None,
             }
             *out = self.mix();
         }
         if let (Some(slot), Some(meters)) = (self.slot, ctx.meters) {
-            let position = position.rem_euclid(self.length);
-            meters.set_pattern_position(slot, transport.playing.then_some(position));
+            let position = at.map(|at| at.rem_euclid(self.length));
+            meters.set_pattern_position(slot, position.filter(|_| transport.playing));
         }
     }
 }

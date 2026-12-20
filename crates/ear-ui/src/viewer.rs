@@ -25,6 +25,49 @@ use crate::{
 const COLUMN_WIDTH: f32 = 62.0;
 /// Largeur du champ de fichier de l'échantillonneur, avant mise à l'échelle.
 const SAMPLE_FIELD_WIDTH: f32 = 200.0;
+/// Départs d'un motif qui attend le sien : les mesures où il est donné
+/// d'avance, celles qu'on pose dans la frise. Renvoie le texte à appliquer,
+/// en quittant le champ ; illisible, il est gardé, avec la raison.
+fn show_cues(id: NodeId, applied: &str, ui: &mut Ui, scale: f32) -> Option<String> {
+    let memory = ui.id().with(("ear-cues", id.0));
+    let mut draft = ui
+        .data(|d| d.get_temp::<String>(memory))
+        .unwrap_or_else(|| applied.to_owned());
+    let error = ear_patch::Cues::parse(&draft).err();
+    let response = ui
+        .horizontal(|ui| {
+            ui.label(egui::RichText::new("Départs").small())
+                .on_hover_text(
+                    "Mesures où le départ est donné : « 1 5-12 17 ». Une mesure seule joue le \
+                 texte une fois ; sur une suite de mesures, il reprend tant que sa fin y \
+                 tombe. Ils se posent aussi dans la frise, d'un clic ou d'un glisser sur \
+                 la piste.",
+                );
+            ui.add(
+                egui::TextEdit::singleline(&mut draft)
+                    .hint_text("aucun · ex. : 1 5-12")
+                    .desired_width(CUES_WIDTH * scale),
+            )
+        })
+        .inner;
+    if let Some(error) = &error {
+        let text = egui::RichText::new(&error.message).small();
+        ui.colored_label(ui.visuals().error_fg_color, text);
+    }
+    if response.lost_focus() && error.is_none() {
+        ui.data_mut(|d| d.remove::<String>(memory));
+        return (draft.trim() != applied).then_some(draft);
+    }
+    if response.has_focus() || error.is_some() {
+        ui.data_mut(|d| d.insert_temp(memory, draft));
+    } else {
+        ui.data_mut(|d| d.remove::<String>(memory));
+    }
+    None
+}
+
+/// Largeur du champ des départs d'un motif, avant mise à l'échelle.
+const CUES_WIDTH: f32 = 150.0;
 /// Largeur de la colonne d'un pas de séquenceur, avant mise à l'échelle.
 const STEP_WIDTH: f32 = 40.0;
 
@@ -1525,6 +1568,13 @@ impl Viewer<'_> {
         let program = node.param("program").unwrap_or(0.0).max(0.0) as usize;
         let looping = node.param("loop").is_none_or(|value| value >= 0.5);
         let muted = node.muted;
+        // Un motif qui attend son départ : ses départs, et le réglage qui le
+        // donne.
+        let module = node.kind;
+        let cued = node.is_cued();
+        let cues = node.cues().write();
+        let start = node.kind.params().iter().position(|p| p.id == "start");
+        let started = node.param("start").unwrap_or(0.0);
         // Une phrase appelée que le morceau n'a pas, ou qui ne se lit pas
         // ici : le texte s'applique quand même, elle reste muette.
         let missing = (error.is_none() && node.kind.plays_pattern() && draft.contains('$'))
@@ -1582,7 +1632,9 @@ impl Viewer<'_> {
         };
         let small = |text: &str| egui::RichText::new(text).small();
         let mut rhythm = None;
+        let (mut set_cued, mut set_start) = (None, None);
         ui.add_space(4.0 * scale);
+        let header_left = ui.cursor().left();
         ui.horizontal(|ui| {
             let (title, syntax) = match node.kind {
                 ModuleKind::Pattern => ("Motif", PATTERN_SYNTAX),
@@ -1605,7 +1657,52 @@ impl Viewer<'_> {
                     }
                 });
             }
+            // Un motif peut attendre son départ ; la coche « Départ » le donne
+            // tant qu'elle tient, et sa prise est dessous, sur le bord.
+            if let Some(start) = start {
+                let mut waits = cued;
+                ui.checkbox(&mut waits, small("Attend")).on_hover_text(
+                    "Attend le départ : le module ne joue plus de lui-même. Un départ le \
+                     lance au début de la mesure suivante ; il joue son texte une fois, et \
+                     ne le reprend que si le départ est encore donné à sa fin.",
+                );
+                if waits != cued {
+                    set_cued = Some(waits);
+                }
+                // Sa prise ne doit pas tomber sur celle d'un réglage : la coche
+                // se place après la dernière colonne qui en a une.
+                let mut columns = module.params()[..start].iter();
+                let jacks = columns
+                    .rposition(|param| !param.structural)
+                    .map_or(0, |last| last + 1);
+                let clear = header_left + jacks as f32 * COLUMN_WIDTH * scale;
+                ui.add_space((clear - ui.cursor().left()).max(0.0));
+                // Câblée, la coche montre ce qu'elle reçoit.
+                let driven = self.driven_params.get(&(id, start)).copied();
+                let shown = driven.unwrap_or(started) >= 0.5;
+                let mut on = shown;
+                let tick = ui
+                    .add_enabled(cued, egui::Checkbox::new(&mut on, small("Départ")))
+                    .on_hover_text(
+                        "Donne le départ tant qu'elle est cochée : le texte commence à la \
+                         mesure suivante et reprend à chaque fin ; décochée, il va au bout \
+                         puis se tait. Sa prise, dessous, reçoit un câble : une touche, une \
+                         courbe, un autre motif.",
+                    )
+                    .on_disabled_hover_text("Cochez d'abord « Attend ».");
+                if on != shown {
+                    set_start = Some(started < 0.5);
+                }
+                let x = tick.rect.left() + ui.spacing().icon_width / 2.0;
+                if let Some(anchor) = self.jacks.anchors.get(&id) {
+                    self.jacks.spots.insert((id, start), (x - anchor.x) / scale);
+                }
+            }
         });
+        let new_cues = match cued {
+            true => show_cues(id, &cues, ui, scale),
+            false => None,
+        };
         let commit_key = ui.memory(|m| m.has_focus(edit_id))
             && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter));
         let error_span = error.as_ref().or(missing.as_ref()).map(|e| e.span.clone());
@@ -1801,6 +1898,18 @@ impl Viewer<'_> {
             && self.patch.set_program(id, draft.clone()).is_ok()
         {
             self.changes.push(Change::Structure);
+        }
+        if let Some(cues) = new_cues
+            && self.patch.set_cues(id, &cues).is_ok()
+        {
+            self.changes.push(Change::Structure);
+        }
+        for (name, wanted) in [("cued", set_cued), ("start", set_start)] {
+            let params = module.params();
+            let index = params.iter().position(|param| param.id == name);
+            if let (Some(index), Some(wanted)) = (index, wanted) {
+                self.set_param(id, index, &params[index], f32::from(u8::from(wanted)));
+            }
         }
         if let Some(text) = rhythm
             && text != applied
@@ -2556,7 +2665,10 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
                     ModuleKind::Phrases => kind.params().len(),
                     _ => usize::from(has_menu),
                 };
-                self.show_params(id, kind, first..kind.params().len(), ui, scale);
+                // L'attente du départ d'un motif est près de son texte.
+                let params = kind.params();
+                let last = params.iter().position(|param| param.id == "cued");
+                self.show_params(id, kind, first..last.unwrap_or(params.len()), ui, scale);
             }
             if kind.modulable_params().next().is_some() {
                 ui.add_space(BORDER_SPOT * scale);

@@ -446,6 +446,14 @@ impl Parser {
                 let _ = patch.set_label(id, Some(text));
                 return Ok(());
             }
+            (_, "cues") if kind.plays_pattern() => {
+                let Some(Token::Text(text)) = self.next() else {
+                    return error(line, "« cues » s'écrit entre guillemets");
+                };
+                return patch
+                    .set_cues(id, &text)
+                    .or_else(|e| error(line, e.to_string()));
+            }
             (_, "program") if kind.has_program() => {
                 let Some(Token::Text(text)) = self.next() else {
                     return error(line, "« program » s'écrit entre guillemets");
@@ -755,6 +763,9 @@ fn write_level(patch: &Patch, indent: usize, out: &mut String) {
                     .map(|n| format!("{}:{}:{}", n.start, n.length, n.note))
                     .collect();
                 settings.push(format!("notes=[{}]", notes.join(", ")));
+            }
+            if !node.cues().is_empty() {
+                settings.push(format!("cues={}", quote(&node.cues().write())));
             }
             if !node.program().is_empty() {
                 settings.push(format!("program={}", quote(node.program())));

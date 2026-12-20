@@ -10,6 +10,7 @@
 //!    libéré hors du thread audio.
 //! 3. [`EngineHandle::set_param`] change un paramètre sans recompiler.
 
+mod cue;
 mod dsp;
 mod effects;
 mod engine;

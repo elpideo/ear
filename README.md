@@ -339,6 +339,26 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   batterie, et une boîte à rythmes joue des notes par la batterie de General
   MIDI qui lui ressemble. L'écoute suit le tempo et la mesure du morceau. Le
   plugin ne l'a pas encore.
+- Un « Motif » ou des « Percussions » peuvent **attendre leur départ**, comme
+  un musicien attend le geste du chef : avec « Attend le départ », le module
+  ne joue plus de lui-même. Un départ le lance au début de la mesure
+  suivante ; il joue son texte une fois, et ne le reprend que si le départ
+  est encore donné à sa fin. Le départ se donne de deux façons, qui
+  s'ajoutent :
+  - la coche « Départ » du module, tant qu'elle tient (décochée avant la
+    fin, le texte ne joue qu'une fois), ou sa prise, sous la coche : un
+    câble (une touche de clavier, une courbe, un autre motif), une macro, ou
+    la commande à distance (`set_param`, réglage `start`) ;
+  - d'avance, mesure par mesure : le champ « Départs » du module
+    (`1 5-12 17` : une fois à la mesure 1, tenu de la mesure 5 à la mesure
+    12, une fois à la mesure 17), ou la frise, où un clic sur la piste pose
+    ou retire un départ et un glisser le tient sur plusieurs mesures. En
+    script : `cues="1 5-12"`.
+
+  La frise ne dessine les notes d'un tel module que là où il joue, et
+  souligne les mesures où son départ est donné. Dans ses pistes, le clic
+  pose les départs : la lecture se place alors par la règle des mesures. Un
+  module qui attend son départ s'écrit sans sections.
 - La **frise** montre le morceau dans le temps : en haut ses sections, puis
   une ligne par « Motif », « Percussions » ou « Piano roll » (ceux des
   groupes compris), avec ses notes là où elles jouent. Un clic dans la

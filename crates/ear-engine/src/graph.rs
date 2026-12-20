@@ -635,6 +635,7 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
         let segments = node.segments_in(form.bar());
         let pattern = &patterns[nodes.len()];
         let pattern_notes = node.played_from(pattern);
+        let cues = node.cues();
         nodes.push(GraphNode {
             id: flat_node.id,
             processors: (0..node_voices)
@@ -659,6 +660,7 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
                         pattern.voices(),
                         voice,
                     );
+                    processor.set_cues(node.is_cued(), cues.zones(), form.bar());
                     processor
                 })
                 .collect(),

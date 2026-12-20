@@ -12,6 +12,7 @@ use ear_patch::{
     SEQUENCER_STEPS, Segment,
 };
 
+use crate::cue::Cue;
 use crate::effects::{Delay, Distortion, Math, Mixer, Module, Noise, Reverb, SampleData, Sampler};
 use crate::engine::Transport;
 use crate::instrument::InstrumentVoice;
@@ -534,6 +535,8 @@ pub(crate) struct PianoRoll {
     /// Rang du module « Motif » dans la banque de mesures, où il publie sa
     /// position de lecture.
     slot: Option<usize>,
+    /// Départ qu'attend le « Motif », s'il en attend un.
+    cue: Cue,
 }
 
 impl PianoRoll {
@@ -562,6 +565,7 @@ impl PianoRoll {
             gate: 1.0,
             transpose: 0.0,
             slot: None,
+            cue: Cue::default(),
         }
     }
 
@@ -616,17 +620,18 @@ impl PianoRoll {
     ) {
         let transport = ctx.transport;
         let beats_per_sample = transport.tempo / 60.0 / f64::from(ctx.sample_rate);
-        let mut position = 0.0;
+        let mut position = None;
         for (i, (pitch, gate)) in pitch.iter_mut().zip(gate.iter_mut()).enumerate() {
             let beats = match clock {
                 Some(clock) => self.clock.beats(clock[i], transport.playing),
                 None => transport.beats + beats_per_sample * i as f64,
             };
-            position = beats.rem_euclid(self.length);
-            let current = if transport.playing {
-                self.note_at(position)
-            } else {
-                None
+            // Un motif qui attend son départ se tait jusque-là.
+            let at = self.cue.position(beats, transport.playing, self.length);
+            position = at.map(|at| at.rem_euclid(self.length));
+            let current = match position {
+                Some(position) if transport.playing => self.note_at(position),
+                _ => None,
             };
             if let Some(index) = current {
                 let note = f32::from(self.notes[index].note) + self.transpose;
@@ -650,7 +655,7 @@ impl PianoRoll {
             self.playing = current;
         }
         if let (Some(slot), Some(meters)) = (self.slot, ctx.meters) {
-            meters.set_pattern_position(slot, transport.playing.then_some(position));
+            meters.set_pattern_position(slot, position.filter(|_| transport.playing));
         }
     }
 }
@@ -1182,6 +1187,17 @@ impl Processor {
         }
     }
 
+    /// Dit à un module « Motif » ou « Percussions » s'il attend son départ,
+    /// et les mesures où il est donné d'avance (voir [`ear_patch::Cues`]) ;
+    /// sans effet ailleurs.
+    pub fn set_cues(&mut self, cued: bool, zones: &[(u64, u64)], bar: f64) {
+        match self {
+            Processor::Pattern(roll) => roll.cue.set(cued, zones, bar),
+            Processor::Percussion(percussion) => percussion.cue.set(cued, zones, bar),
+            _ => {}
+        }
+    }
+
     pub fn set_param(&mut self, index: usize, value: f32) {
         with_module!(self, module => return module.set_param(index, value), _ => {});
         if let Processor::Sequencer(sequencer) = self {
@@ -1222,6 +1238,7 @@ impl Processor {
             }
             (Processor::Pattern(roll), 0) => roll.gate = f64::from(value).clamp(0.0, 1.0),
             (Processor::Pattern(roll), 1) => roll.transpose = value.round(),
+            (Processor::Pattern(roll), 5) => roll.cue.set_live(value >= 0.5),
             (Processor::Tempo(tempo), 0) => tempo.timeline.start = value,
             (Processor::Tempo(tempo), 1) => tempo.timeline.looping = value >= 0.5,
             (Processor::Curve(curve), 0) => curve.timeline.looping = value >= 0.5,
@@ -1348,6 +1365,7 @@ impl Processor {
                 new.velocity = old.velocity;
                 new.controls = old.controls;
                 new.clock = old.clock.clone();
+                new.cue.adopt(&old.cue);
             }
             (Processor::Sequencer(new), Processor::Sequencer(old)) => {
                 new.clock = old.clock.clone();
@@ -1485,6 +1503,7 @@ impl Processor {
                 roll.pitch = 0.0;
                 roll.velocity = 1.0;
                 roll.controls = [0.0; 3];
+                roll.cue.reset();
             }
             Processor::Transcriber(transcriber) => transcriber.reset(),
             Processor::SurroundPan(pan) => pan.reset(),

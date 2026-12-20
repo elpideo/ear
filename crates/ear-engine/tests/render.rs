@@ -1272,3 +1272,59 @@ fn a_pattern_plays_the_phrases_it_calls() {
     patch.set_program(phrases, "theme: f4".to_owned()).unwrap();
     assert!((at(&render(&patch), 1.5) - 17.0 / 12.0).abs() < 1e-6);
 }
+
+#[test]
+fn a_pattern_that_waits_plays_only_on_its_cues() {
+    let playing = Transport {
+        playing: true,
+        tempo: 120.0,
+        beats: 0.0,
+    };
+    // Une mesure de deux secondes, dont le gate reste ouvert.
+    let (mut patch, pattern) = pattern_patch("c4", "gate");
+    let gates = |patch: &Patch| -> Vec<bool> {
+        let gate = render_with(patch, SR, 12.0, &[], playing).unwrap();
+        let middle = |bar: usize| gate[(bar * 2 + 1) * SR as usize];
+        (0..6).map(|bar| middle(bar) > 0.5).collect()
+    };
+    assert_eq!(gates(&patch), [true; 6]);
+    // Il attend son départ : sans départ, il se tait.
+    patch.set_param(pattern, "cued", 1.0).unwrap();
+    assert_eq!(gates(&patch), [false; 6]);
+    // Un départ à la mesure 2, et un autre tenu sur les mesures 4 et 5.
+    patch.set_cues(pattern, "2 4-5").unwrap();
+    assert_eq!(gates(&patch), [false, true, false, true, true, false]);
+    // Un texte de deux mesures va au bout, puis reprend tant que le départ
+    // dure à sa fin.
+    patch.set_program(pattern, "<c4 d4>".to_owned()).unwrap();
+    assert_eq!(gates(&patch), [false, true, true, true, true, false]);
+    // Le réglage « Départ », tenu : il joue dès le début, en boucle.
+    patch.set_cues(pattern, "").unwrap();
+    patch.set_param(pattern, "start", 1.0).unwrap();
+    assert_eq!(gates(&patch), [true; 6]);
+}
+
+#[test]
+fn percussions_that_wait_strike_only_on_their_cues() {
+    let playing = Transport {
+        playing: true,
+        tempo: 120.0,
+        beats: 0.0,
+    };
+    let mut patch = Patch::new();
+    let drums = patch.add_node(ModuleKind::Percussion, [0.0, 0.0]);
+    let out = patch.add_node(ModuleKind::Output, [0.0, 0.0]);
+    patch.set_program(drums, "bd*4".to_owned()).unwrap();
+    patch
+        .connect(PortRef::new(drums, "out"), PortRef::new(out, "in"))
+        .unwrap();
+    patch.set_param(drums, "cued", 1.0).unwrap();
+    patch.set_cues(drums, "3").unwrap();
+    let sound = render_with(&patch, SR, 8.0, &[], playing).unwrap();
+    // Deux secondes par mesure : rien avant la troisième, puis les coups.
+    assert!(peak(seconds(&sound, 0.0, 3.9)) < 1e-4);
+    assert!(peak(seconds(&sound, 4.0, 4.5)) > 0.05);
+    assert!(peak(seconds(&sound, 5.5, 6.0)) > 0.05);
+    // La mesure d'après, plus de coup : seulement la fin du dernier.
+    assert!(peak(seconds(&sound, 7.0, 8.0)) < 1e-2);
+}

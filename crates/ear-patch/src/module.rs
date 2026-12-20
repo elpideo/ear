@@ -801,7 +801,13 @@ const PATTERN_PARAMS: &[Param] = &[
         .stepped()
         .structural(),
     Param::continuous("human", "Humain", 0.0, 1.0, 0.0, "", Linear).structural(),
+    CUED,
+    START,
 ];
+/// Le module ne joue que sur un départ (voir [`crate::Cues`]) ; et ce
+/// départ, donné tant que le réglage est à « Oui ».
+const CUED: Param = Param::choice("cued", "Attend le départ", NO_YES, 0).structural();
+const START: Param = Param::choice("start", "Départ", NO_YES, 0);
 
 /// Nombre de sinusoïdes du module « Harmoniques », fondamentale comprise.
 /// Leurs niveaux sont ses premiers réglages.
@@ -841,6 +847,8 @@ const PERCUSSION_PARAMS: &[Param] = &[
         .stepped()
         .structural(),
     Param::continuous("human", "Humain", 0.0, 1.0, 0.0, "", Linear).structural(),
+    CUED,
+    START,
 ];
 
 /// Réglages de l'instrument. En changer demande de charger ses sons : le

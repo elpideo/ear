@@ -281,6 +281,10 @@ autonome »).
 - [x] Frise : sections, une ligne par source de notes, position de lecture
 - [x] Lecture placée d'un clic dans la frise, section bouclée d'un clic
 - [x] Pistes coupées ou seules (« M », « S ») depuis la frise
+- [x] Motifs et percussions qui attendent leur départ : coche et prise
+  « Départ », départs posés d'avance dans la frise (clic, glisser)
+- [ ] Départs : un bouton pour un seul départ, et motif par sections lancé
+  sur un départ
 - [ ] Tonalité et grille d'accords partagées : notes en degrés, accords
   nommés, transposition du morceau
 - [x] Chiffrage de mesure du morceau (3/4, 6/8, 7/8…), réglé dans la barre

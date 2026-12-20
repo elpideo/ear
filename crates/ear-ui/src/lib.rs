@@ -136,6 +136,9 @@ pub struct PatchEditor {
     timeline_scroll: Option<f32>,
     /// Défilement de la frise à la dernière image, en pixels.
     timeline_offset: f32,
+    /// Glisser en cours dans une piste de la frise qui attend son départ :
+    /// le rang de la piste et la mesure où il a commencé.
+    timeline_cue_drag: Option<(usize, u64)>,
     /// Motifs déjà déroulés sur la forme du morceau.
     patterns: timeline::PatternCache,
     /// Chiffrage du morceau à la dernière image.
@@ -341,6 +344,7 @@ impl PatchEditor {
             timeline_zoom_step: None,
             timeline_scroll: None,
             timeline_offset: 0.0,
+            timeline_cue_drag: None,
             patterns: timeline::PatternCache::default(),
             signature: ear_patch::TimeSignature::default(),
             playhead: None,

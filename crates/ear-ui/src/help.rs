@@ -118,7 +118,13 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
              s'applique par Ctrl+Entrée (⌘+Entrée) ou en quittant le champ. Pendant la \
              lecture, les notes jouées s'allument dans le texte. Le motif boucle dès \
              qu'il se répète, et il a autant de voix que de notes jouées ensemble. Les \
-             règles d'écriture sont listées plus bas.",
+             règles d'écriture sont listées plus bas. Avec « Attend le départ », il ne joue plus de lui-même : un départ le lance au \
+             début de la mesure suivante, il joue son texte une fois, et ne le reprend que \
+             si le départ est encore donné à sa fin. Le départ se donne par la coche \
+             « Départ » ou sa prise, tant qu'elle tient (un câble, une macro, la commande \
+             à distance) : décochée avant la fin, le texte ne joue qu'une fois. Il se \
+             donne aussi d'avance, mesure par mesure, dans le champ « Départs » et dans \
+             la frise.",
             "Se branche comme un clavier : « Hauteur » vers un oscillateur, « Gate » vers \
              une enveloppe. Pour les nuances, « Vélocité » vers l'entrée de même nom de \
              l'enveloppe. Il ne joue que pendant la lecture ; branché sur la sortie \
@@ -157,7 +163,13 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
              tout prêts, à modifier ensuite. Le texte s'applique par Ctrl+Entrée \
              (⌘+Entrée) ou en quittant le champ ; pendant la lecture, les coups joués \
              s'allument. Un charleston fermé étouffe l'ouvert. Les noms et les règles \
-             d'écriture sont listés plus bas.",
+             d'écriture sont listés plus bas. Avec « Attend le départ », il ne joue plus de lui-même : un départ le lance au \
+             début de la mesure suivante, il joue son texte une fois, et ne le reprend que \
+             si le départ est encore donné à sa fin. Le départ se donne par la coche \
+             « Départ » ou sa prise, tant qu'elle tient (un câble, une macro, la commande \
+             à distance) : décochée avant la fin, le texte ne joue qu'une fois. Il se \
+             donne aussi d'avance, mesure par mesure, dans le champ « Départs » et dans \
+             la frise.",
             "Sa sortie est un son : branchez-la directement sur la sortie générale, un \
              mixeur ou un effet, sans oscillateur ni enveloppe. Il ne joue que pendant la \
              lecture ; branché sur la sortie « Position » d'un module « Tempo », il joue à \
@@ -1100,6 +1112,18 @@ pub(crate) fn param_help(kind: ModuleKind, param: &str) -> Option<&'static str> 
             "Graine du hasard (« ? », « | ») : chaque valeur donne un autre tirage, \
              toujours le même pour une valeur donnée."
         }
+        (ModuleKind::Pattern | ModuleKind::Percussion, "cued") => {
+            "Coché, le module ne joue plus de lui-même : il attend qu'on lui donne le \
+             départ, joue alors son texte une fois à partir de la mesure suivante, et ne \
+             le reprend que si le départ est encore donné à sa fin. Les départs se posent \
+             aussi d'avance, dans le champ « Départs » et dans la frise."
+        }
+        (ModuleKind::Pattern | ModuleKind::Percussion, "start") => {
+            "Donne le départ à un module qui l'attend, tant que la coche tient : le texte \
+             commence à la mesure suivante et reprend à chaque fin. Sa prise reçoit un \
+             câble (un clavier, une courbe, un autre motif) : au-dessus de la moitié, le \
+             départ est donné. Sans « Attend le départ », il ne change rien."
+        }
         (ModuleKind::Pattern | ModuleKind::Percussion, "human") => {
             "Jeu moins mécanique : chaque note part un peu en retard (jusqu'à 20 ms à 120 à \
              la noire) et un peu moins fort, par des écarts tirés au hasard. Ils sont les \
@@ -1536,7 +1560,9 @@ pub(crate) fn show_general_help(ui: &mut Ui) {
          place la lecture ; un clic sur une section la joue en boucle, un second la libère. \
          « M » coupe une piste, « S » la laisse seule. « − » et « + », ou Ctrl + molette \
          (⌘ + molette) sur la frise, la réduisent ou la grossissent ; pendant la lecture, \
-         elle défile pour garder la position de lecture à l'écran.",
+         elle défile pour garder la position de lecture à l'écran. Sur la piste d'un \
+         module qui attend son départ, un clic pose ou retire un départ et un glisser le \
+         tient sur plusieurs mesures ; la lecture se place alors par la règle des mesures.",
         "Dans un Motif ou des Percussions, une ligne « A: » ouvre ce que le module joue dans \
          la section A du morceau. Changer la forme suffit alors à réarranger le morceau.",
         "Le bouton « 4/4 » de la barre de lecture règle le chiffrage de mesure : les \
