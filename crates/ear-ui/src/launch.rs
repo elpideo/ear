@@ -69,7 +69,34 @@ pub struct TrackInfo {
     pub muted: bool,
 }
 
+/// Un bouton de la « Box », pour qui la montre ailleurs que dans la fenêtre
+/// (une surface de contrôle, par exemple).
+#[derive(Clone, Debug, PartialEq)]
+pub struct BoxButton {
+    /// Ce que le bouton lance : un groupe de pistes, ou une piste seule.
+    pub slot: BoxSlot,
+    pub title: String,
+    /// Nombre de pistes lancées par le bouton.
+    pub tracks: usize,
+    /// Son départ est tenu : le bouton est allumé.
+    pub lit: bool,
+    pub muted: bool,
+}
+
 impl PatchEditor {
+    /// Les boutons de la « Box », dans l'ordre où elle les range.
+    pub fn box_buttons(&mut self, patch: &Patch) -> Vec<BoxButton> {
+        let items = ordered(self.box_items(patch), patch.box_order());
+        let button = |item: BoxItem| BoxButton {
+            slot: item.slot,
+            title: item.title,
+            tracks: item.tracks,
+            lit: item.active,
+            muted: item.muted,
+        };
+        items.into_iter().map(button).collect()
+    }
+
     /// Les pistes du morceau, dans l'ordre de la frise.
     pub fn track_infos(&mut self, patch: &Patch) -> Vec<TrackInfo> {
         let items = self.box_items(patch);

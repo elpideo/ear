@@ -253,7 +253,8 @@ struct EarApp {
     /// Position d'où part la lecture, en temps : un moteur rouvert la
     /// reçoit de nouveau.
     start: f64,
-    /// Pilotage par le serveur MCP ; `None` si une autre instance l'a.
+    /// Pilotage par le serveur MCP et par le plugin Stream Deck ; `None` si
+    /// une autre instance l'a.
     remote: Option<remote::Remote>,
     /// Le patch tel qu'enregistré dans la session, et quand il a changé.
     saved: Patch,
@@ -490,7 +491,7 @@ impl EarApp {
         }
     }
 
-    /// Répond aux demandes du serveur MCP.
+    /// Répond aux demandes du serveur MCP et du plugin Stream Deck.
     fn serve_remote(&mut self) {
         let requests: Vec<remote::Request> = match &self.remote {
             Some(remote) => remote.pending().collect(),
@@ -502,7 +503,8 @@ impl EarApp {
         }
     }
 
-    /// Traite une demande du serveur MCP ; voir `ear-mcp` pour les outils.
+    /// Traite une demande du serveur MCP (voir `ear-mcp` pour les outils) ou
+    /// du plugin Stream Deck (`deck`, voir `streamdeck/`).
     fn remote_call(&mut self, tool: &str, args: &serde_json::Value) -> Result<String, String> {
         use serde_json::json;
         let mut changes = Vec::new();
@@ -622,12 +624,7 @@ impl EarApp {
                     }
                     self.patch.set_playback_loop(region);
                 }
-                // La boucle d'abord : une lecture lancée en même temps part
-                // de son début.
-                self.send_loop();
-                let tempo = f64::from(self.patch.tempo());
-                let sent = self.handle.lock().set_playback(self.playing, tempo);
-                self.sent_tempo = sent.is_ok().then_some(tempo);
+                self.send_playback();
                 let playback_loop = self.patch.playback_loop();
                 format!(
                     "{} à {} bpm, en {} ; boucle {} (mesures {} à {}).",
@@ -648,6 +645,22 @@ impl EarApp {
                 tracks_report(&mut self.editor, &self.patch)
             }
             "export" => self.remote_export(args)?,
+            "deck" => {
+                if let Some(slot) = args.get("press") {
+                    changes = deck_press(&mut self.editor, &mut self.patch, slot)?;
+                }
+                let play = match &args["play"] {
+                    serde_json::Value::Bool(play) => Some(*play),
+                    serde_json::Value::String(play) if play == "toggle" => Some(!self.playing),
+                    _ => None,
+                };
+                if let Some(play) = play {
+                    self.playing = play;
+                    self.send_playback();
+                }
+                let beats = self.handle.lock().meters().beats();
+                deck_report(&mut self.editor, &self.patch, self.playing, beats).to_string()
+            }
             "describe_modules" => {
                 let text = ear_ui::describe_modules(args["kind"].as_str());
                 if text.is_empty() {
@@ -758,6 +771,15 @@ impl EarApp {
         if self.sent_end != Some(end) && handle.set_end(end).is_ok() {
             self.sent_end = Some(end);
         }
+    }
+
+    /// Donne au moteur la boucle, puis la lecture et le tempo. La boucle
+    /// d'abord : une lecture lancée en même temps part de son début.
+    fn send_playback(&mut self) {
+        self.send_loop();
+        let tempo = f64::from(self.patch.tempo());
+        let sent = self.handle.lock().set_playback(self.playing, tempo);
+        self.sent_tempo = sent.is_ok().then_some(tempo);
     }
 
     /// Boucle de lecture : l'activer, sur tout le morceau ou de sa mesure de
@@ -1165,6 +1187,76 @@ fn tracks_report(editor: &mut PatchEditor, patch: &Patch) -> String {
     serde_json::to_string_pretty(&report).unwrap_or_default()
 }
 
+/// Demande `deck` : ce qu'une surface de contrôle (le plugin Stream Deck)
+/// montre d'Ear. La lecture, la mesure et le temps joués (comptés de 1,
+/// absents à l'arrêt), et les boutons de la « Box » dans leur ordre, chacun
+/// avec ce qui le désigne auprès de `press` : son groupe de pistes, ou sa
+/// piste.
+fn deck_report(
+    editor: &mut PatchEditor,
+    patch: &Patch,
+    playing: bool,
+    beats: Option<f64>,
+) -> serde_json::Value {
+    use ear_patch::BoxSlot;
+    use serde_json::json;
+    let buttons: Vec<serde_json::Value> = editor
+        .box_buttons(patch)
+        .into_iter()
+        .map(|button| {
+            let mut shown = json!({
+                "title": button.title,
+                "tracks": button.tracks,
+                "lit": button.lit,
+                "muted": button.muted,
+            });
+            match button.slot {
+                BoxSlot::Group(id) => shown["group"] = json!(id),
+                BoxSlot::Track(key) => {
+                    shown["track"] = json!(key.iter().map(|id| id.0).collect::<Vec<_>>());
+                }
+            }
+            shown
+        })
+        .collect();
+    let signature = patch.time_signature();
+    let step = 4.0 / f64::from(signature.unit);
+    let place = beats.filter(|beats| *beats >= 0.0).map(|beats| {
+        let bar = (beats / signature.bar()).floor();
+        let beat = ((beats - bar * signature.bar()) / step).floor();
+        (bar as u64 + 1, beat as u64 + 1)
+    });
+    json!({
+        "playing": playing,
+        "bar": place.map(|(bar, _)| bar),
+        "beat": place.map(|(_, beat)| beat),
+        "buttons": buttons,
+    })
+}
+
+/// Demande `deck`, « press » : un appui sur le bouton de la « Box » que
+/// désigne `slot` (`{"group": …}` ou `{"track": […]}`), comme un clic.
+fn deck_press(
+    editor: &mut PatchEditor,
+    patch: &mut Patch,
+    slot: &serde_json::Value,
+) -> Result<Vec<ear_ui::Change>, String> {
+    use ear_patch::{BoxSlot, NodeId, TrackKey};
+    let group = slot["group"].as_u64().map(|id| BoxSlot::Group(id as u32));
+    let track = slot["track"].as_array().and_then(|ids| {
+        let key: Option<TrackKey> = ids.iter().map(|id| id.as_u64().map(NodeId)).collect();
+        key.map(BoxSlot::Track)
+    });
+    let slot = group
+        .or(track)
+        .ok_or("« press » : un bouton, par son « group » ou sa « track »")?;
+    let buttons = editor.box_buttons(patch);
+    let button = buttons.iter().find(|button| button.slot == slot);
+    let lit = button.ok_or("ce bouton n'est plus dans la Box")?.lit;
+    editor.set_box_button(patch, &slot, !lit);
+    Ok(vec![ear_ui::Change::Structure])
+}
+
 /// Outil `ear_tracks` : groupes de pistes, départs et boutons de la
 /// « Box ». Sans « action », rien ne change.
 fn remote_tracks(
@@ -1529,5 +1621,68 @@ mod tests {
         assert_eq!(call(&mut patch, rename).1["groups"][0]["name"], "Pont");
         let dissolve = json!({ "action": "dissolve", "group": group });
         assert_eq!(call(&mut patch, dissolve).1["groups"], json!([]));
+    }
+
+    #[test]
+    fn a_control_surface_shows_the_box_and_presses_its_buttons() {
+        use ear_patch::BoxSlot;
+        use serde_json::json;
+        let mut patch = Patch::new();
+        let ids = [0.0, 300.0, 600.0].map(|y| patch.add_node(ModuleKind::Pattern, [0.0, y]).0);
+        let dir = std::env::temp_dir().join(format!("ear-app-deck-{}", std::process::id()));
+        let mut editor = PatchEditor::new(&patch, dir);
+        let key = |id: u64| vec![ear_patch::NodeId(id)];
+        let group = patch.group_tracks(&[key(ids[0]), key(ids[1])]).unwrap();
+        patch.rename_track_group(group, "Refrain");
+        // Les boutons dans l'ordre choisi dans la « Box » : la piste seule
+        // d'abord, puis le groupe.
+        patch.set_box_order(vec![BoxSlot::Track(key(ids[2])), BoxSlot::Group(group)]);
+        let report = deck_report(&mut editor, &patch, false, None);
+        assert_eq!(report["playing"], false);
+        assert_eq!(report["bar"], json!(null));
+        let buttons = report["buttons"].as_array().unwrap();
+        assert_eq!(buttons.len(), 2);
+        assert_eq!(buttons[0]["track"], json!([ids[2]]));
+        assert_eq!(buttons[0]["lit"], true, "une piste qui tourne seule");
+        assert_eq!(buttons[1]["group"], group);
+        assert_eq!(buttons[1]["title"], "Refrain");
+        assert_eq!(buttons[1]["tracks"], 2);
+        assert_eq!(buttons[1]["lit"], false);
+        // Un appui allume le bouton, le suivant l'éteint.
+        let lit = |editor: &mut PatchEditor, patch: &Patch, rank: usize| {
+            deck_report(editor, patch, true, None)["buttons"][rank]["lit"].clone()
+        };
+        let press = json!({ "group": group });
+        let changes = deck_press(&mut editor, &mut patch, &press);
+        assert_eq!(changes, Ok(vec![ear_ui::Change::Structure]));
+        assert_eq!(lit(&mut editor, &patch, 1), true);
+        deck_press(&mut editor, &mut patch, &press).unwrap();
+        assert_eq!(lit(&mut editor, &patch, 1), false);
+        let press = json!({ "track": [ids[2]] });
+        deck_press(&mut editor, &mut patch, &press).unwrap();
+        assert_eq!(lit(&mut editor, &patch, 0), false);
+        deck_press(&mut editor, &mut patch, &press).unwrap();
+        assert_eq!(lit(&mut editor, &patch, 0), true);
+        // Un bouton disparu, ou mal désigné, est refusé.
+        let refused = |editor: &mut PatchEditor, patch: &mut Patch, slot| {
+            deck_press(editor, patch, &slot).unwrap_err()
+        };
+        assert!(refused(&mut editor, &mut patch, json!({ "group": 99 })).contains("plus dans"));
+        assert!(refused(&mut editor, &mut patch, json!({ "track": [ids[0]] })).contains("plus"));
+        assert!(refused(&mut editor, &mut patch, json!({})).contains("« press »"));
+        // La mesure et le temps joués, comptés de 1 : en 4/4, puis en 6/8,
+        // où les temps sont des croches.
+        let place = |patch: &Patch, editor: &mut PatchEditor, beats: f64| {
+            let report = deck_report(editor, patch, true, Some(beats));
+            (
+                report["bar"].as_u64().unwrap(),
+                report["beat"].as_u64().unwrap(),
+            )
+        };
+        assert_eq!(place(&patch, &mut editor, 0.0), (1, 1));
+        assert_eq!(place(&patch, &mut editor, 9.5), (3, 2));
+        patch.set_time_signature("6/8".parse().unwrap());
+        assert_eq!(place(&patch, &mut editor, 3.0), (2, 1));
+        assert_eq!(place(&patch, &mut editor, 5.75), (2, 6));
     }
 }

@@ -562,6 +562,34 @@ cargo build --release -p ear-mcp
 claude mcp add ear -- "$PWD/target/release/ear-mcp"
 ```
 
+### Stream Deck
+
+`streamdeck/fr.elpideo.ear.sdPlugin` est un plugin pour l'application
+Stream Deck d'Elgato (macOS) : le Stream Deck devient la Box d'Ear, avec
+les commandes de lecture. Ses actions sont dans la catégorie « Ear » :
+
+- « Bouton de la Box » montre un bouton de la Box : plein quand il est
+  allumé, cerné sinon, orange pour un groupe de pistes, vert pour une piste
+  seule. Un appui le lance à la prochaine mesure, un autre l'arrête. Rien à
+  régler : les touches qui portent cette action se remplissent dans l'ordre
+  de la Box, de gauche à droite puis de haut en bas, et suivent ce qui
+  change dans Ear (boutons rangés, renommés, pistes ajoutées).
+- « Lecture / Arrêt » lance ou arrête la lecture ; en lecture, la touche
+  montre la mesure et le temps joués, et s'allume au premier temps.
+- « Arrêt » arrête la lecture.
+
+Il passe par la même connexion locale que le serveur MCP (`ear.sock`) : Ear
+doit être lancé ; sinon les touches affichent « Ear fermé », et le
+retrouvent seules à son ouverture. Pour l'installer, le lier dans le
+dossier des plugins, puis relancer l'application Stream Deck :
+
+```sh
+ln -s "$PWD/streamdeck/fr.elpideo.ear.sdPlugin" "$HOME/Library/Application Support/com.elgato.StreamDeck/Plugins/"
+```
+
+Il n'a ni dépendance ni étape de construction ; ses tests :
+`node --test streamdeck/test/`.
+
 ## Licence
 
 Ear est distribué sous licence [GPLv3 ou ultérieure](LICENSE).

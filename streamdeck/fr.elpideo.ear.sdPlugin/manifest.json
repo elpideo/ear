@@ -1,0 +1,70 @@
+{
+	"UUID": "fr.elpideo.ear",
+	"Name": "Ear",
+	"Version": "0.1.0.0",
+	"Author": "elpideo",
+	"Description": "Pilote Ear depuis le Stream Deck : les boutons de la « Box », la lecture et l'arrêt.",
+	"URL": "https://github.com/elpideo/ear",
+	"Icon": "imgs/plugin",
+	"Category": "Ear",
+	"CategoryIcon": "imgs/category",
+	"CodePath": "bin/plugin.js",
+	"SDKVersion": 2,
+	"Software": {
+		"MinimumVersion": "6.5"
+	},
+	"OS": [
+		{
+			"Platform": "mac",
+			"MinimumVersion": "12"
+		}
+	],
+	"Nodejs": {
+		"Version": "20"
+	},
+	"Actions": [
+		{
+			"UUID": "fr.elpideo.ear.box",
+			"Name": "Bouton de la Box",
+			"Tooltip": "Un bouton de la « Box » d'Ear. Les touches qui portent cette action se remplissent dans l'ordre de la Box, de gauche à droite puis de haut en bas : un appui lance le bouton à la prochaine mesure, un autre l'arrête.",
+			"Icon": "imgs/action-box",
+			"Controllers": ["Keypad"],
+			"UserTitleEnabled": false,
+			"SupportedInMultiActions": false,
+			"States": [
+				{
+					"Image": "imgs/key-box",
+					"ShowTitle": false
+				}
+			]
+		},
+		{
+			"UUID": "fr.elpideo.ear.play",
+			"Name": "Lecture / Arrêt",
+			"Tooltip": "Lance ou arrête la lecture d'Ear. En lecture, la touche montre la mesure et le temps joués.",
+			"Icon": "imgs/action-play",
+			"Controllers": ["Keypad"],
+			"UserTitleEnabled": false,
+			"States": [
+				{
+					"Image": "imgs/key-play",
+					"ShowTitle": false
+				}
+			]
+		},
+		{
+			"UUID": "fr.elpideo.ear.stop",
+			"Name": "Arrêt",
+			"Tooltip": "Arrête la lecture d'Ear.",
+			"Icon": "imgs/action-stop",
+			"Controllers": ["Keypad"],
+			"UserTitleEnabled": false,
+			"States": [
+				{
+					"Image": "imgs/key-stop",
+					"ShowTitle": false
+				}
+			]
+		}
+	]
+}

@@ -31,7 +31,7 @@ use egui_snarl::{NodeId as SnarlId, Snarl};
 
 pub use help::describe_modules;
 pub use history::History;
-pub use launch::TrackInfo;
+pub use launch::{BoxButton, TrackInfo};
 pub use presets::{NodePresetStore, PresetError, PresetStore};
 pub use theme::{ACCENT, apply_theme};
 use viewer::{Viewer, build_snarl};

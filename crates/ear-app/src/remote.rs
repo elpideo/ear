@@ -1,6 +1,7 @@
-//! Pilotage à distance : le serveur MCP `ear-mcp` envoie ses demandes à
-//! l'application ouverte par une connexion locale (un fichier `ear.sock`
-//! dans le dossier des données d'Ear, réservé à l'utilisateur). Chaque
+//! Pilotage à distance : le serveur MCP `ear-mcp` et le plugin Stream Deck
+//! (`streamdeck/`) envoient leurs demandes à l'application ouverte par une
+//! connexion locale (un fichier `ear.sock` dans le dossier des données
+//! d'Ear, réservé à l'utilisateur). Chaque
 //! demande est une ligne JSON `{"tool": …, "args": {…}}` ; la réponse, une
 //! ligne `{"ok": true, "text": …}` ou `{"ok": false, "error": …}`.
 //!
