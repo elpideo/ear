@@ -1506,6 +1506,10 @@ pub fn describe_modules(only: Option<&str>) -> String {
                 ));
             }
         }
+        out.push_str("Réglages écrits en texte dans un script, entre guillemets :\n");
+        for (name, text) in script_texts(kind) {
+            out.push_str(&format!("- {name} : {text}\n"));
+        }
         let gestures = module_gestures(kind);
         if !gestures.is_empty() {
             out.push_str("Gestes dans l'interface :\n");
@@ -1522,6 +1526,52 @@ pub fn describe_modules(only: Option<&str>) -> String {
         out.push('\n');
     }
     out
+}
+
+/// Ce qu'un script écrit en texte pour un module de ce type, en plus de
+/// ses réglages chiffrés : le nom du réglage et son rôle.
+fn script_texts(kind: ModuleKind) -> Vec<(&'static str, &'static str)> {
+    let mut texts = vec![("label", "nom donné au module, par exemple label=\"Basse\".")];
+    if kind.has_program() {
+        texts.push((
+            "program",
+            "texte du module (voir ses règles d'écriture) ; « \\n » pour un saut de ligne.",
+        ));
+    }
+    if kind.takes_cues() {
+        texts.push((
+            "cues",
+            "mesures où le départ est donné, comptées de 1 : cues=\"1 5-12\" lance le module \
+             à la mesure 1, puis de la mesure 5 à la mesure 12 comprise. Sans effet si le \
+             réglage « cued » (attend le départ) n'est pas à 1.",
+        ));
+    }
+    match kind {
+        ModuleKind::Sampler | ModuleKind::Soundtrack => texts.push((
+            "sample",
+            "chemin complet du fichier son (WAV, MP3, Ogg Vorbis, FLAC pour la bande son), \
+             par exemple sample=\"/Users/moi/Sons/pluie.mp3\".",
+        )),
+        ModuleKind::Recorder | ModuleKind::SurroundRecorder => {
+            texts.push(("folder", "dossier où écrire les fichiers ; sans lui, Musique/Ear."));
+            texts.push(("file", "nom des fichiers, sans extension."));
+        }
+        ModuleKind::Output
+        | ModuleKind::SurroundOutput
+        | ModuleKind::Keyboard
+        | ModuleKind::MidiInput
+        | ModuleKind::MidiOutput => texts.push((
+            "device",
+            "nom de l'appareil audio ou MIDI du module ; sans lui, celui que l'application a choisi.",
+        )),
+        ModuleKind::PianoRoll => texts.push((
+            "notes",
+            "les notes, sans guillemets : notes=[début:durée:note, …], en temps et en numéros \
+             MIDI, par exemple notes=[0:1:60, 1:0.5:64].",
+        )),
+        _ => {}
+    }
+    texts
 }
 
 /// Contenu de la fenêtre d'aide d'un module.

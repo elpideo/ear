@@ -275,6 +275,101 @@ impl Patch {
             })
     }
 
+    /// Module de ce patch qui tient la place du module `id` de `old`.
+    ///
+    /// `names` sont les noms que le script de ce patch donne à ses modules.
+    /// Un script tiré de celui de `old` en garde les noms (« pattern2 »…) :
+    /// le module se retrouve au sien, et un nom disparu dit que le module a
+    /// été retiré. Sans nom repris (un script écrit à la main, ou un groupe
+    /// de modules), c'est le module du même type et du même nom s'il n'y en
+    /// a qu'un, sinon celui du même type et du même rang parmi ceux de ce
+    /// type.
+    fn counterpart(&self, old: &Patch, id: NodeId, names: &[(String, NodeId)]) -> Option<NodeId> {
+        let node = old.node(id)?;
+        let old_names = crate::script::names_of(old);
+        let kept = |(name, _): &&(String, NodeId)| old_names.iter().any(|(_, old)| old == name);
+        if names.iter().any(|entry| kept(&entry)) {
+            let (_, name) = old_names.iter().find(|(known, _)| *known == id)?;
+            let (_, found) = names.iter().find(|(other, _)| other == name)?;
+            return self
+                .node(*found)
+                .is_some_and(|n| n.kind == node.kind)
+                .then_some(*found);
+        }
+        let same = |other: &&Node| other.kind == node.kind;
+        if node.label.is_some() {
+            let named = |other: &&Node| same(other) && other.label == node.label;
+            let mut found = self.nodes().iter().filter(named);
+            if let (Some(only), None) = (found.next(), found.next())
+                && old.nodes().iter().filter(named).count() == 1
+            {
+                return Some(only.id);
+            }
+        }
+        let rank = old.nodes().iter().filter(same).position(|n| n.id == id)?;
+        self.nodes().iter().filter(same).nth(rank).map(|n| n.id)
+    }
+
+    /// La piste `key` de `old`, dans ce patch.
+    fn track_counterpart(
+        &self,
+        old: &Patch,
+        key: &[NodeId],
+        names: &[(String, NodeId)],
+    ) -> Option<TrackKey> {
+        let (&first, rest) = key.split_first()?;
+        let id = self.counterpart(old, first, names)?;
+        let mut found = vec![id];
+        if !rest.is_empty() {
+            let inner = self.node(id)?.inner()?;
+            let old_inner = old.node(first)?.inner()?;
+            found.extend(inner.track_counterpart(old_inner, rest, &[])?);
+        }
+        Some(found)
+    }
+
+    /// Reprend de `old` ce qu'un script ne dit pas : les groupes de pistes,
+    /// leurs départs, les boutons allumés et l'ordre de la « Box », et
+    /// l'ordre des pistes de la frise. `names` : les noms du script (voir
+    /// [`crate::from_script_named`]). Une piste qui n'a plus son module est
+    /// oubliée.
+    pub fn adopt_tracks(&mut self, old: &Patch, names: &[(String, NodeId)]) {
+        let found = |keys: &[TrackKey]| -> Vec<TrackKey> {
+            let mut all: Vec<TrackKey> = Vec::new();
+            for key in keys {
+                if let Some(key) = self.track_counterpart(old, key, names)
+                    && !all.contains(&key)
+                {
+                    all.push(key);
+                }
+            }
+            all
+        };
+        let groups: Vec<TrackGroup> = old
+            .track_groups
+            .iter()
+            .map(|group| TrackGroup {
+                tracks: found(&group.tracks),
+                ..group.clone()
+            })
+            .collect();
+        let launched = found(&old.launched);
+        let order = found(old.track_order());
+        let slots: Vec<BoxSlot> = old
+            .box_order
+            .iter()
+            .filter_map(|slot| match slot {
+                BoxSlot::Group(id) => Some(BoxSlot::Group(*id)),
+                BoxSlot::Track(key) => self.track_counterpart(old, key, names).map(BoxSlot::Track),
+            })
+            .collect();
+        self.track_groups = groups;
+        self.launched = launched;
+        self.box_order = slots;
+        self.set_track_order(order);
+        self.prune_tracks();
+    }
+
     /// Oublie les pistes dont le module n'existe plus, et les groupes ainsi
     /// vidés. Renvoie `true` si quelque chose a été oublié.
     pub fn prune_tracks(&mut self) -> bool {
@@ -389,5 +484,52 @@ mod tests {
         patch.remove_node(lead[0]).unwrap();
         assert!(patch.prune_tracks());
         assert!(patch.track_groups().is_empty() && patch.box_order().is_empty());
+    }
+
+    #[test]
+    fn a_patch_rewritten_as_a_script_keeps_its_groups_and_its_box() {
+        let (mut patch, [bass, lead, drums]) = song();
+        patch.set_label(lead[0], Some("Thème".to_owned())).unwrap();
+        let group = patch.group_tracks(&[bass.clone(), lead.clone()]).unwrap();
+        patch.set_track_group_cues(group, &Cues::parse("3-4").unwrap());
+        patch.set_track_group_live(group, true);
+        patch.launch_track(&drums, true);
+        patch.set_box_order(vec![BoxSlot::Track(drums.clone()), BoxSlot::Group(group)]);
+        patch.set_track_order(vec![drums.clone(), bass.clone(), lead.clone()]);
+        // Le même patch, relu de son script : tout revient.
+        let script = crate::to_script(&patch);
+        let (mut same, names) = crate::from_script_named(&script).unwrap();
+        assert!(same.track_groups().is_empty());
+        same.adopt_tracks(&patch, &names);
+        let kept = same.track_group(group).unwrap();
+        assert_eq!((kept.name.as_str(), kept.live), ("Groupe 1", true));
+        assert_eq!(kept.cues().write(), "3-4");
+        assert_eq!(kept.tracks.len(), 2);
+        assert_eq!(same.launched().len(), 1);
+        assert_eq!(same.box_order().len(), 2);
+        assert_eq!(same.track_order().len(), 3);
+        // La basse (« pattern1 ») retirée de ce script, un module ajouté :
+        // les autres se retrouvent à leur nom.
+        let lines: Vec<&str> = script
+            .lines()
+            .filter(|line| !line.starts_with("pattern1 "))
+            .collect();
+        let edited = format!("nouveau = pattern()\n{}", lines.join("\n"));
+        let (mut less, names) = crate::from_script_named(&edited).unwrap();
+        less.adopt_tracks(&patch, &names);
+        let (theme, kit) = (vec![less.nodes()[1].id], vec![less.nodes()[2].id]);
+        assert_eq!(less.track_group(group).unwrap().tracks, [theme]);
+        assert_eq!(less.launched(), std::slice::from_ref(&kit));
+        assert_eq!(less.box_order()[0], BoxSlot::Track(kit));
+        // Un script écrit à la main, avec ses propres noms : le thème se
+        // retrouve à son nom, les autres à leur rang.
+        let script = "nouveau = oscillator()\n\
+                      basse = pattern(cued=1)\n\
+                      theme = pattern(label=\"Thème\", cued=1)";
+        let (mut other, names) = crate::from_script_named(script).unwrap();
+        other.adopt_tracks(&patch, &names);
+        let (low, theme) = (vec![other.nodes()[1].id], vec![other.nodes()[2].id]);
+        assert_eq!(other.track_group(group).unwrap().tracks, [low, theme]);
+        assert!(other.launched().is_empty(), "plus de troisième motif");
     }
 }

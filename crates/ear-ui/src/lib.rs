@@ -31,6 +31,7 @@ use egui_snarl::{NodeId as SnarlId, Snarl};
 
 pub use help::describe_modules;
 pub use history::History;
+pub use launch::TrackInfo;
 pub use presets::{NodePresetStore, PresetError, PresetStore};
 pub use theme::{ACCENT, apply_theme};
 use viewer::{Viewer, build_snarl};
@@ -346,7 +347,7 @@ impl SongFormat {
 }
 
 /// Le patch, ou l'un de ses groupes, a un module « Sortie 5.1 ».
-fn has_surround_output(patch: &Patch) -> bool {
+pub fn has_surround_output(patch: &Patch) -> bool {
     patch.nodes().iter().any(|node| {
         node.kind == ModuleKind::SurroundOutput || node.inner().is_some_and(has_surround_output)
     })
@@ -1228,7 +1229,7 @@ impl PatchEditor {
         source: &str,
         patch: &mut Patch,
     ) -> Result<Vec<Change>, ear_patch::ScriptError> {
-        let mut new = ear_patch::from_script(source)?;
+        let (mut new, names) = ear_patch::from_script_named(source)?;
         new.set_playback_loop(patch.playback_loop());
         let _ = new.set_form(patch.form_text().to_owned());
         new.set_time_signature(patch.time_signature());
@@ -1236,6 +1237,8 @@ impl PatchEditor {
         if new.tempo_module().is_none() {
             new.set_tempo(patch.tempo());
         }
+        // Le script ne dit rien des groupes de pistes ni de la « Box ».
+        new.adopt_tracks(patch, &names);
         let changes = self.load_patch(new, patch);
         // Le même projet, réécrit : la vue reste où elle est.
         self.reframe = false;

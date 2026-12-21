@@ -4,7 +4,7 @@
 //! reprennent tant qu'il est allumé ; un autre clic les arrête à la mesure
 //! suivante.
 
-use ear_patch::{BoxSlot, Patch};
+use ear_patch::{BoxSlot, Patch, TrackKey};
 use egui::{Align2, Color32, FontId, Rect, Sense, Stroke, Ui, pos2, vec2};
 
 use crate::theme::ACCENT;
@@ -50,6 +50,64 @@ fn cell_at(at: egui::Pos2, origin: egui::Pos2, columns: usize, count: usize) -> 
     let column = ((at.x - origin.x) / step).floor().max(0.0) as usize;
     let row = ((at.y - origin.y) / step).floor().max(0.0) as usize;
     (row * columns + column.min(columns - 1)).min(count.saturating_sub(1))
+}
+
+/// Une piste du morceau, telle que la frise et la « Box » la montrent.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TrackInfo {
+    /// Les groupes de modules à traverser, puis le module.
+    pub key: TrackKey,
+    pub title: String,
+    /// Son groupe de pistes, si elle en a un.
+    pub group: Option<u32>,
+    /// Elle attend son départ pour jouer.
+    pub waits: bool,
+    /// Mesures où son propre départ est donné.
+    pub cues: String,
+    /// Son bouton de la « Box » est allumé : le sien, ou celui de son groupe.
+    pub lit: bool,
+    pub muted: bool,
+}
+
+impl PatchEditor {
+    /// Les pistes du morceau, dans l'ordre de la frise.
+    pub fn track_infos(&mut self, patch: &Patch) -> Vec<TrackInfo> {
+        let items = self.box_items(patch);
+        let lit = |slot: BoxSlot| items.iter().any(|item| item.slot == slot && item.active);
+        let mut infos = Vec::new();
+        for (key, title, muted) in self.track_titles(patch) {
+            let Some(node) = patch.track_node(&key) else {
+                continue;
+            };
+            let group = patch.group_of_track(&key).map(|group| group.id);
+            infos.push(TrackInfo {
+                title,
+                group,
+                waits: node.is_cued(),
+                cues: node.cues().write(),
+                lit: match group {
+                    Some(id) => lit(BoxSlot::Group(id)),
+                    None => lit(BoxSlot::Track(key.clone())),
+                },
+                muted,
+                key,
+            });
+        }
+        infos
+    }
+
+    /// Allume ou éteint le bouton `slot` de la « Box », comme un clic.
+    /// Renvoie `false` si ce bouton n'existe pas.
+    pub fn set_box_button(&mut self, patch: &mut Patch, slot: &BoxSlot, on: bool) -> bool {
+        let items = self.box_items(patch);
+        let Some(item) = items.iter().find(|item| item.slot == *slot) else {
+            return false;
+        };
+        if item.active != on {
+            toggle(patch, item);
+        }
+        true
+    }
 }
 
 impl PatchEditor {

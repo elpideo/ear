@@ -260,6 +260,8 @@ struct EarApp {
     changed_at: Option<Instant>,
     /// Écriture des enregistrements.
     recorders: Recorders,
+    /// Ce qu'Ear a dit du dernier export, pour l'assistant qui l'a demandé.
+    last_export: Option<String>,
     /// Titre donné à la fenêtre, et fichier du projet retenu.
     title: String,
     noted_project: Option<PathBuf>,
@@ -316,6 +318,7 @@ impl EarApp {
             },
             changed_at: None,
             recorders: Recorders::new(),
+            last_export: None,
         }
     }
 
@@ -530,6 +533,18 @@ impl EarApp {
                     "audio_output": self.output.as_ref().map(|o| o.name.clone()),
                     "midi_keyboards": self.midi.connected(),
                     "midi_outputs": self.midi_out.connected(),
+                    "track_groups": self.patch.track_groups().len(),
+                    "box_lit": self
+                        .editor
+                        .track_infos(&self.patch)
+                        .iter()
+                        .filter(|track| track.lit)
+                        .map(|track| track.title.clone())
+                        .collect::<Vec<_>>(),
+                    "export": {
+                        "running": self.recorders.is_exporting(),
+                        "last": self.last_export,
+                    },
                 });
                 serde_json::to_string_pretty(&status).unwrap_or_default()
             }
@@ -656,6 +671,11 @@ impl EarApp {
                     playback_loop.end
                 )
             }
+            "tracks" => {
+                changes = remote_tracks(&mut self.editor, &mut self.patch, args)?;
+                tracks_report(&mut self.editor, &self.patch)
+            }
+            "export" => self.remote_export(args)?,
             "describe_modules" => {
                 let text = ear_ui::describe_modules(args["kind"].as_str());
                 if text.is_empty() {
@@ -673,6 +693,49 @@ impl EarApp {
             &mut self.resync,
         );
         Ok(text)
+    }
+
+    /// Outil `ear_export` : lance l'écriture du morceau dans un fichier.
+    fn remote_export(&mut self, args: &serde_json::Value) -> Result<String, String> {
+        let file = PathBuf::from(args["file"].as_str().ok_or("« file » manquant")?);
+        if !file.is_absolute() {
+            return Err("« file » : un chemin complet, depuis la racine".to_owned());
+        }
+        let extension = file.extension().and_then(|e| e.to_str()).unwrap_or("");
+        let extension = extension.to_ascii_lowercase();
+        if !["wav", "mp3", "ogg"].contains(&extension.as_str()) {
+            return Err("« file » finit par .wav, .mp3 ou .ogg : c'est le format".to_owned());
+        }
+        let surround = args["surround"].as_bool().unwrap_or(false);
+        if surround && extension != "wav" {
+            return Err("le 5.1 ne s'exporte qu'en WAV".to_owned());
+        }
+        if surround && !ear_ui::has_surround_output(&self.patch) {
+            return Err("le patch n'a pas de module « Sortie 5.1 »".to_owned());
+        }
+        if !file.parent().is_some_and(|folder| folder.is_dir()) {
+            return Err("le dossier de « file » n'existe pas".to_owned());
+        }
+        if file.exists() && args["overwrite"].as_bool() != Some(true) {
+            return Err(
+                "ce fichier existe déjà : « overwrite » à true pour le remplacer".to_owned(),
+            );
+        }
+        if self.recorders.is_exporting() {
+            return Err("un export est déjà en cours".to_owned());
+        }
+        self.last_export = None;
+        let request = ear_ui::RecorderRequest::Export {
+            file: file.clone(),
+            surround,
+        };
+        self.recorders
+            .handle(request, &self.patch, f64::from(self.patch.tempo()));
+        Ok(format!(
+            "Export lancé vers {} : il prend quelques secondes. ear_status dit quand il est \
+             fini (« export »).",
+            file.display()
+        ))
     }
 
     /// Retient la position de départ que la frise vient de donner.
@@ -1013,6 +1076,7 @@ impl eframe::App for EarApp {
                 .handle(request, &self.patch, f64::from(self.patch.tempo()));
         }
         if let Some(message) = self.recorders.take_export_message() {
+            self.last_export = Some(message.clone());
             self.editor.set_status(message);
         }
         self.recorders.sync(&self.patch);
@@ -1028,6 +1092,153 @@ impl Drop for EarApp {
     fn drop(&mut self) {
         self.autosave(true);
     }
+}
+
+/// Les pistes du morceau, leurs groupes et les boutons de la « Box »,
+/// pour l'assistant.
+fn tracks_report(editor: &mut PatchEditor, patch: &Patch) -> String {
+    use serde_json::json;
+    let tracks: Vec<serde_json::Value> = editor
+        .track_infos(patch)
+        .iter()
+        .map(|track| {
+            json!({
+                "track": track.key.iter().map(|id| id.0).collect::<Vec<_>>(),
+                "name": track.title,
+                "group": track.group,
+                "waits_for_cue": track.waits,
+                "cues": track.cues,
+                "lit": track.lit,
+                "muted": track.muted,
+            })
+        })
+        .collect();
+    let groups: Vec<serde_json::Value> = patch
+        .track_groups()
+        .iter()
+        .map(|group| {
+            let key = |key: &ear_patch::TrackKey| key.iter().map(|id| id.0).collect::<Vec<_>>();
+            json!({
+                "group": group.id,
+                "name": group.name,
+                "tracks": group.tracks.iter().map(key).collect::<Vec<_>>(),
+                "cues": group.cues().write(),
+                "lit": group.live,
+            })
+        })
+        .collect();
+    let report = json!({ "tracks": tracks, "groups": groups });
+    serde_json::to_string_pretty(&report).unwrap_or_default()
+}
+
+/// Outil `ear_tracks` : groupes de pistes, départs et boutons de la
+/// « Box ». Sans « action », rien ne change.
+fn remote_tracks(
+    editor: &mut PatchEditor,
+    patch: &mut Patch,
+    args: &serde_json::Value,
+) -> Result<Vec<ear_ui::Change>, String> {
+    use ear_patch::{BoxSlot, Cues, NodeId, TrackKey};
+    let Some(action) = args["action"].as_str() else {
+        return Ok(Vec::new());
+    };
+    // Une piste : l'identifiant d'un module du patch principal, ou la
+    // liste « track » que donne l'outil.
+    let known = editor.track_infos(patch);
+    let key = |value: &serde_json::Value| -> Result<TrackKey, String> {
+        let key: Option<TrackKey> = match value {
+            serde_json::Value::Array(ids) => ids.iter().map(|id| id.as_u64().map(NodeId)).collect(),
+            other => other.as_u64().map(|id| vec![NodeId(id)]),
+        };
+        let key = key.filter(|key| !key.is_empty());
+        let key = key.ok_or("« track » : l'identifiant d'une piste (champ « track »)")?;
+        match known.iter().any(|track| track.key == key) {
+            true => Ok(key),
+            false => Err("cette piste n'existe pas (voir la liste sans « action »)".to_owned()),
+        }
+    };
+    let group = |patch: &Patch| -> Result<u32, String> {
+        let id = args["group"]
+            .as_u64()
+            .ok_or("« group » : le numéro d'un groupe")? as u32;
+        match patch.track_group(id) {
+            Some(_) => Ok(id),
+            None => Err(format!("pas de groupe {id}")),
+        }
+    };
+    let cues = || -> Result<Cues, String> {
+        let text = args["cues"]
+            .as_str()
+            .ok_or("« cues » : un texte, par exemple « 1 5-12 »")?;
+        Cues::parse(text).map_err(|e| format!("départs refusés, {}", e.message))
+    };
+    match action {
+        "group" => {
+            let wanted = args["tracks"]
+                .as_array()
+                .ok_or("« tracks » : une liste de pistes")?;
+            let keys = wanted.iter().map(&key).collect::<Result<Vec<_>, _>>()?;
+            let id = patch.group_tracks(&keys).ok_or("aucune piste à grouper")?;
+            if let Some(name) = args["name"].as_str() {
+                patch.rename_track_group(id, name);
+            }
+        }
+        "add" => {
+            let (id, key) = (group(patch)?, key(&args["track"])?);
+            patch.add_track_to_group(id, &key, None);
+        }
+        "ungroup" => {
+            let key = key(&args["track"])?;
+            if !patch.ungroup_track(&key) {
+                return Err("cette piste n'est dans aucun groupe".to_owned());
+            }
+        }
+        "dissolve" => {
+            let id = group(patch)?;
+            patch.remove_track_group(id);
+        }
+        "rename" => {
+            let id = group(patch)?;
+            let name = args["name"].as_str().ok_or("« name » manquant")?;
+            if !patch.rename_track_group(id, name) {
+                return Err("un groupe a un nom".to_owned());
+            }
+        }
+        "cues" if args.get("group").is_some() => {
+            let (id, cues) = (group(patch)?, cues()?);
+            patch.set_track_group_cues(id, &cues);
+        }
+        "cues" => {
+            let (key, cues) = (key(&args["track"])?, cues()?);
+            let (id, path) = key.split_last().ok_or("piste vide")?;
+            let level = patch.subpatch_mut(path).ok_or("piste introuvable")?;
+            level
+                .set_cues(*id, &cues.write())
+                .map_err(|e| e.to_string())?;
+            // Des départs n'ont d'effet que sur une piste qui attend.
+            let _ = level.set_param(*id, "cued", 1.0);
+        }
+        "launch" => {
+            let on = args["on"].as_bool().ok_or("« on » : true ou false")?;
+            let slot = match args.get("group") {
+                Some(_) => BoxSlot::Group(group(patch)?),
+                None => {
+                    let key = key(&args["track"])?;
+                    if patch.group_of_track(&key).is_some() {
+                        return Err("cette piste est dans un groupe : c'est le groupe \
+                                    qui se lance (« group »)"
+                            .to_owned());
+                    }
+                    BoxSlot::Track(key)
+                }
+            };
+            if !editor.set_box_button(patch, &slot, on) {
+                return Err("ce bouton n'existe pas".to_owned());
+            }
+        }
+        other => return Err(format!("action inconnue : {other}")),
+    }
+    Ok(vec![ear_ui::Change::Structure])
 }
 
 #[cfg(test)]
@@ -1162,5 +1373,84 @@ mod tests {
         let mut outer = Patch::new();
         outer.add_subpatch(patch, None, [0.0, 0.0]);
         assert_eq!(wanted_output(&outer).as_deref(), Some("Casque"));
+    }
+
+    #[test]
+    fn an_assistant_groups_tracks_sets_their_cues_and_presses_the_box() {
+        use serde_json::json;
+        let mut patch = Patch::new();
+        let ids = [0.0, 300.0, 600.0].map(|y| patch.add_node(ModuleKind::Pattern, [0.0, y]).0);
+        let dir = std::env::temp_dir().join(format!("ear-app-tests-{}", std::process::id()));
+        let mut editor = PatchEditor::new(&patch, dir);
+        let mut call = |patch: &mut Patch, args: serde_json::Value| {
+            let changes = remote_tracks(&mut editor, patch, &args);
+            let report = tracks_report(&mut editor, patch);
+            let report: serde_json::Value = serde_json::from_str(&report).unwrap();
+            (changes, report)
+        };
+        // Sans action : la liste, rien ne change.
+        let (changes, report) = call(&mut patch, json!({}));
+        assert_eq!(changes, Ok(Vec::new()));
+        assert_eq!(report["tracks"].as_array().unwrap().len(), 3);
+        assert_eq!(report["tracks"][0]["track"], json!([ids[0]]));
+        assert_eq!(report["groups"], json!([]));
+        // Un groupe de deux pistes, nommé, avec ses départs.
+        let grouped = json!({ "action": "group", "tracks": [ids[0], [ids[1]]], "name": "Refrain" });
+        let (changes, report) = call(&mut patch, grouped);
+        assert_eq!(changes, Ok(vec![ear_ui::Change::Structure]));
+        let group = report["groups"][0]["group"].as_u64().unwrap();
+        assert_eq!(report["groups"][0]["name"], "Refrain");
+        assert_eq!(report["tracks"][1]["group"], group);
+        assert_eq!(report["tracks"][1]["waits_for_cue"], true);
+        let cues = json!({ "action": "cues", "group": group, "cues": "3-4 9" });
+        assert_eq!(call(&mut patch, cues).1["groups"][0]["cues"], "3-4 9");
+        // Son bouton de la « Box », allumé.
+        let lit = json!({ "action": "launch", "group": group, "on": true });
+        let (_, report) = call(&mut patch, lit);
+        assert_eq!(report["groups"][0]["lit"], true);
+        assert_eq!(report["tracks"][0]["lit"], true);
+        assert_eq!(
+            report["tracks"][2]["lit"], true,
+            "une piste qui tourne seule"
+        );
+        // La piste seule : ses propres départs, puis son bouton.
+        let cues = json!({ "action": "cues", "track": ids[2], "cues": "2" });
+        let (_, report) = call(&mut patch, cues);
+        assert_eq!(report["tracks"][2]["cues"], "2");
+        assert_eq!(report["tracks"][2]["lit"], false, "elle attend désormais");
+        let on = json!({ "action": "launch", "track": [ids[2]], "on": true });
+        assert_eq!(call(&mut patch, on).1["tracks"][2]["lit"], true);
+        let off = json!({ "action": "launch", "track": ids[2], "on": false });
+        assert_eq!(call(&mut patch, off).1["tracks"][2]["lit"], false);
+        // Ce qui est refusé dit pourquoi.
+        for (args, reason) in [
+            (
+                json!({ "action": "launch", "track": ids[0], "on": true }),
+                "groupe",
+            ),
+            (
+                json!({ "action": "add", "group": 9, "track": ids[2] }),
+                "pas de groupe 9",
+            ),
+            (json!({ "action": "ungroup", "track": 99 }), "n'existe pas"),
+            (
+                json!({ "action": "cues", "group": group, "cues": "x" }),
+                "refusés",
+            ),
+            (json!({ "action": "danser" }), "inconnue"),
+        ] {
+            let error = call(&mut patch, args).0.unwrap_err();
+            assert!(error.contains(reason), "{error}");
+        }
+        // Entrée, sortie, puis le groupe défait.
+        let add = json!({ "action": "add", "group": group, "track": ids[2] });
+        let (_, report) = call(&mut patch, add);
+        assert_eq!(report["groups"][0]["tracks"].as_array().unwrap().len(), 3);
+        let out = json!({ "action": "ungroup", "track": ids[2] });
+        assert_eq!(call(&mut patch, out).1["tracks"][2]["group"], json!(null));
+        let rename = json!({ "action": "rename", "group": group, "name": "Pont" });
+        assert_eq!(call(&mut patch, rename).1["groups"][0]["name"], "Pont");
+        let dissolve = json!({ "action": "dissolve", "group": group });
+        assert_eq!(call(&mut patch, dissolve).1["groups"], json!([]));
     }
 }

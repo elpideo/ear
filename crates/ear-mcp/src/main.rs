@@ -104,6 +104,8 @@ fn tool_target(name: &str) -> Option<&'static str> {
         "ear_set_program" => "set_program",
         "ear_transport" => "transport",
         "ear_describe_modules" => "describe_modules",
+        "ear_tracks" => "tracks",
+        "ear_export" => "export",
         _ => return None,
     })
 }
@@ -117,7 +119,7 @@ fn tools() -> Value {
     json!([
         {
             "name": "ear_status",
-            "description": "État d'Ear : projet, lecture en cours, tempo, chiffrage de mesure, position de lecture (en temps), boucle, forme du morceau, sortie audio, claviers MIDI.",
+            "description": "État d'Ear : projet, lecture en cours, tempo, chiffrage de mesure, position de lecture (en temps), boucle, forme du morceau, sortie audio, claviers MIDI, nombre de groupes de pistes, pistes dont le bouton de la « Box » est allumé, et export (en cours, et ce qu'Ear a dit du dernier).",
             "inputSchema": { "type": "object", "properties": {} },
         },
         {
@@ -127,7 +129,7 @@ fn tools() -> Value {
         },
         {
             "name": "ear_set_patch",
-            "description": "Remplace tout le patch par celui que décrit un script (même format que ear_get_patch : `nom = type(réglage=valeur, program=\"…\", label=\"…\") @ x, y`, puis `a.sortie -> b.entrée`). La boucle de lecture est gardée. Annulable dans Ear.",
+            "description": "Remplace tout le patch par celui que décrit un script (même format que ear_get_patch : `nom = type(réglage=valeur, program=\"…\", label=\"…\") @ x, y`, puis `a.sortie -> b.entrée`). La boucle de lecture, la forme, les groupes de pistes et la « Box » sont gardés : une piste se retrouve au nom que son module porte dans le script de ear_get_patch (« pattern2 »…), donc garder ces noms ; un module retiré emporte sa piste. Les réglages en texte (label, program, cues, sample…) sont décrits par ear_describe_modules. Annulable dans Ear.",
             "inputSchema": {
                 "type": "object",
                 "properties": { "script": { "type": "string", "description": "Script complet du patch." } },
@@ -149,7 +151,7 @@ fn tools() -> Value {
         },
         {
             "name": "ear_set_program",
-            "description": "Remplace le texte d'un module à programme : « Motif » (mini-notation de Strudel, par exemple « <c3 e3> [g3 b3]:v0.6 » ; « :x », « :y », « :z » de -1 à 1 vers les sorties « x », « y », « z »), « Percussions » (même notation avec bd sd rim cp hh oh lt mt ht cr rd cb sh tb, par exemple « bd sd, hh*8:v0.6 » ; « :3 » : variante, « :d0.5 » : résonance), « Phrases » (des suites nommées, une ligne « nom: » par phrase, par exemple « theme: c4 e4 g4 » ; un Motif ou des Percussions l'appellent par « $theme », « $theme+12 » pour la transposer, « $theme*2 »…), « Tempo » ou « Courbe ». Un texte invalide est refusé avec l'erreur.",
+            "description": "Remplace le texte d'un module à programme : « Motif » (mini-notation de Strudel, par exemple « <c3 e3> [g3 b3]:v0.6 » ; « :x », « :y », « :z » de -1 à 1 vers les sorties « x », « y », « z »), « Percussions » (même notation avec bd sd rim cp hh oh lt mt ht cr rd cb sh tb, par exemple « bd sd, hh*8:v0.6 » ; « :3 » : variante, « :d0.5 » : résonance), « Phrases » (des suites nommées, une ligne « nom: » par phrase, par exemple « theme: c4 e4 g4 » ; un Motif ou des Percussions l'appellent par « $theme », « $theme+12 » pour la transposer, « $theme*2 »…), « Tempo » ou « Courbe ». Un texte invalide est refusé avec l'erreur. Les mesures où un module part (ses départs) ne sont pas dans ce texte : voir ear_tracks.",
             "inputSchema": {
                 "type": "object",
                 "properties": { "node": node, "text": { "type": "string" } },
@@ -177,6 +179,35 @@ fn tools() -> Value {
                         },
                     },
                 },
+            },
+        },
+        {
+            "name": "ear_tracks",
+            "description": "Pistes du morceau (les modules qui jouent : motif, percussions, piano roll, séquenceur, bande son), groupes de pistes et boutons de la « Box ». Sans « action » : la liste des pistes (track, nom, groupe, attend son départ, départs, bouton allumé, coupée) et des groupes (group, nom, pistes, départs, bouton allumé) ; elle est aussi renvoyée après chaque action. Un départ lance une piste au début d'une mesure ; elle joue son texte une fois, et le reprend tant que le départ est encore donné. Une piste groupée ou lancée attend désormais son départ au lieu de tourner en boucle. Actions : « group » (réunit « tracks » dans un nouveau groupe, nommé « name » si donné ; pas de groupe dans un groupe), « add » (ajoute « track » à « group »), « ungroup » (sort « track » de son groupe), « dissolve » (défait « group », ses pistes restent), « rename » (« group », « name »), « cues » (pose les départs « cues » de « group », ou de « track »), « launch » (allume ou éteint, selon « on », le bouton de la « Box » de « group » ou d'une « track » sans groupe : allumé, les pistes partent à la prochaine mesure et reprennent ; éteint, elles s'arrêtent à la prochaine mesure). Annulable dans Ear.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["group", "add", "ungroup", "dissolve", "rename", "cues", "launch"] },
+                    "track": { "description": "Une piste : le champ « track » de la liste (les groupes de modules à traverser, puis le module), ou l'identifiant d'un module du patch principal.", "type": ["integer", "array"], "items": { "type": "integer" } },
+                    "tracks": { "type": "array", "description": "Des pistes, pour « group ».", "items": { "type": ["integer", "array"], "items": { "type": "integer" } } },
+                    "group": { "type": "integer", "description": "Numéro d'un groupe (champ « group » de la liste)." },
+                    "name": { "type": "string", "description": "Nom du groupe." },
+                    "cues": { "type": "string", "description": "Mesures où le départ est donné, comptées de 1, seules ou en suites : « 1 5-12 17 ». Vide : aucun." },
+                    "on": { "type": "boolean", "description": "Pour « launch » : allumer (true) ou éteindre (false)." },
+                },
+            },
+        },
+        {
+            "name": "ear_export",
+            "description": "Écrit dans un fichier ce qui arrive aux modules « Sortie », d'un bout à l'autre du morceau, sans le faire entendre : WAV, MP3 (256 kbit/s) ou Ogg Vorbis, selon l'extension de « file ». Ce qu'on joue au clavier n'y est pas ; sans forme ni source de notes, l'export dure trente secondes. Le rendu prend quelques secondes et se poursuit après la réponse : ear_status dit quand il est fini (« export »).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "file": { "type": "string", "description": "Chemin complet du fichier, finissant par .wav, .mp3 ou .ogg ; son dossier doit exister." },
+                    "surround": { "type": "boolean", "description": "Écrire les six canaux de la « Sortie 5.1 » (WAV seulement) au lieu de la stéréo." },
+                    "overwrite": { "type": "boolean", "description": "Remplacer le fichier s'il existe ; sans cela, l'export est refusé." },
+                },
+                "required": ["file"],
             },
         },
         {
@@ -276,7 +307,7 @@ mod tests {
         );
         let reply = ask(json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).unwrap();
         let tools = reply["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 7);
+        assert_eq!(tools.len(), 9);
         for tool in tools {
             let name = tool["name"].as_str().unwrap();
             assert!(tool_target(name).is_some(), "{name}");

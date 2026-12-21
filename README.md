@@ -549,7 +549,10 @@ La sortie audio et le clavier MIDI se choisissent dans les modules
 `ear-mcp` permet à un assistant (Claude, par exemple) de piloter
 l'application ouverte : lire et remplacer le patch (au format script),
 régler un module, écrire un Motif, lancer la lecture, régler le tempo et la
-boucle, et lire la documentation des modules. Il passe par une connexion
+boucle, grouper des pistes, poser leurs départs, allumer ou éteindre les
+boutons de la Box, exporter le morceau (WAV, MP3, Ogg Vorbis, 5.1), et
+lire la documentation des modules. Un patch remplacé par script garde ses
+groupes de pistes et sa Box. Il passe par une connexion
 locale qu'ouvre Ear (`ear.sock`, dans le dossier de données d'Ear, réservée
 à l'utilisateur) : Ear doit être lancé. Ses modifications s'annulent dans
 Ear.

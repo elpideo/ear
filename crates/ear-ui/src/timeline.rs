@@ -1093,6 +1093,16 @@ impl PatchEditor {
         arrange(patch, shown, &form)
     }
 
+    /// Les pistes de la frise, de haut en bas : ce qui les désigne, leur
+    /// titre, et si elles sont coupées.
+    pub(crate) fn track_titles(&mut self, patch: &Patch) -> Vec<(TrackKey, String, bool)> {
+        let rows = self.track_rows(patch);
+        let tracks = rows.iter().filter(|track| track.head.is_none());
+        tracks
+            .map(|track| (track.key(), track.title.clone(), track.muted))
+            .collect()
+    }
+
     /// Boutons de la « Box » : un par groupe de pistes et un par piste sans
     /// groupe, dans l'ordre de la frise.
     pub(crate) fn box_items(&mut self, patch: &Patch) -> Vec<BoxItem> {

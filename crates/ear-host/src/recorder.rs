@@ -285,6 +285,11 @@ impl Recorders {
         }
     }
 
+    /// Un export du morceau est en cours.
+    pub fn is_exporting(&self) -> bool {
+        self.lock().exporting
+    }
+
     /// Ce qu'il y a de neuf à dire du dernier export, une fois.
     pub fn take_export_message(&self) -> Option<String> {
         self.lock().export_message.take()

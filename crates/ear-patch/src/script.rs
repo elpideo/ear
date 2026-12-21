@@ -666,15 +666,22 @@ impl Parser {
 
 /// Lit un script et construit le patch qu'il décrit.
 pub fn from_script(source: &str) -> Result<Patch> {
+    from_script_named(source).map(|(patch, _)| patch)
+}
+
+/// Comme [`from_script`], avec le nom que le script donne à chaque module
+/// du patch principal.
+pub fn from_script_named(source: &str) -> Result<(Patch, Vec<(String, NodeId)>)> {
     let mut parser = Parser {
         tokens: tokenize(source)?,
         position: 0,
     };
-    let (patch, _) = parser.level(true)?;
+    let (patch, names) = parser.level(true)?;
     patch
         .validate()
         .or_else(|e| error(parser.line(), e.to_string()))?;
-    Ok(patch)
+    let names = names.into_iter().map(|n| (n.name, n.id)).collect();
+    Ok((patch, names))
 }
 
 /// Port d'arrivée d'un câble, écrit comme dans un script : une prise de
@@ -702,7 +709,7 @@ fn write_value(param: &Param, value: f32) -> String {
 }
 
 /// Noms donnés aux modules d'un niveau : le type suivi d'un numéro.
-fn names_of(patch: &Patch) -> Vec<(NodeId, String)> {
+pub(crate) fn names_of(patch: &Patch) -> Vec<(NodeId, String)> {
     let mut names: Vec<(NodeId, String)> = Vec::new();
     for node in patch.nodes() {
         let count = patch

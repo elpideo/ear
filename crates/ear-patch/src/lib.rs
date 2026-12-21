@@ -57,7 +57,7 @@ pub use phrases::{Phrases, phrase_names, read_phrases};
 pub use program::{
     BEATS_PER_BAR, ProgramError, Segment, Unit, parse_program, parse_program_in, write_program,
 };
-pub use script::{ScriptError, from_script, to_script};
+pub use script::{ScriptError, from_script, from_script_named, to_script};
 pub use sound::SoundRegion;
 pub use tracks::{BoxSlot, TrackGroup, TrackKey, TrackStart};
 

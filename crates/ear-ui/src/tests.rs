@@ -3007,3 +3007,15 @@ fn the_workspace_never_paints_over_a_panel_beside_it() {
     }
     assert!(widest > 100.0 && widest <= 401.0, "{widest}");
 }
+
+#[test]
+fn the_module_documentation_tells_what_a_script_writes_as_text() {
+    let soundtrack = describe_modules(Some("soundtrack"));
+    assert!(soundtrack.contains("- sample : "), "{soundtrack}");
+    assert!(soundtrack.contains("- cues : "), "{soundtrack}");
+    let pattern = describe_modules(Some("pattern"));
+    assert!(pattern.contains("- program : ") && pattern.contains("- cues : "));
+    assert!(!pattern.contains("- sample : "));
+    assert!(describe_modules(Some("recorder")).contains("- folder : "));
+    assert!(!describe_modules(Some("filter")).contains("- cues : "));
+}
