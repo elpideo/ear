@@ -38,6 +38,12 @@ struct Source {
     /// Source à une voix mêlée aux voix d'une source polyphonique (voir
     /// [`CompiledGraph`]) : seule la première voix du nœud la reçoit.
     joins_voices: bool,
+    /// Du son qui ne vient pas d'une chaîne jouée par les notes
+    /// (percussions, bande son, micro…) : quand il arrive dans une telle
+    /// chaîne, il en réveille les voix endormies.
+    outside: bool,
+    /// Ce son s'entendait au dernier bloc.
+    heard: bool,
 }
 
 /// Durée du fondu d'un module que sa prise coupe ou rétablit, en secondes.
@@ -538,15 +544,18 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
     let (roles, used) = roles(&flat, patch.tempo_module().map(|id| id.0));
     let connect = |link: &Link, nodes: &[GraphNode]| {
         let source = nodes.get(link.node).ok_or(PatchError::Cycle)?;
+        let audio = source.kind.outputs()[link.output].kind == SignalKind::Audio;
         Ok(Source {
             node: link.node,
             mutes: link.mutes.clone(),
-            audio: source.kind.outputs()[link.output].kind == SignalKind::Audio,
+            audio,
             curve: source.kind == ModuleKind::Curve,
             buffer: source.first_buffer + link.output,
             stride: source.buffer_count,
             voices: source.processors.len(),
             joins_voices: false,
+            outside: audio && !source.chain,
+            heard: false,
         })
     };
     for (flat_node, &role) in flat.nodes.iter().zip(&roles) {
@@ -1113,6 +1122,28 @@ impl CompiledGraph {
             let (sources, rest) = self.buffers.split_at_mut(node.first_buffer);
             let polyphonic = node.processors.len() > 1;
             let shown = if polyphonic { self.lead } else { 0 };
+            if node.chain {
+                // Un son venu d'ailleurs que des notes commence (un coup de
+                // percussions, une bande son) : aucun gate ne l'annonce, et
+                // les voix endormies qu'il traverse se réveillent pour lui.
+                for source in node.inputs.iter_mut().flatten().filter(|s| s.outside) {
+                    let (from, to) = gain(mutes, &source.mutes);
+                    let sounding = (from > 0.0 || to > 0.0)
+                        && (0..source.voices).any(|voice| {
+                            let buffer = &sources[source.buffer + voice * source.stride];
+                            buffer[..len].iter().any(|x| x.abs() > SILENCE)
+                        });
+                    let heard = std::mem::replace(&mut source.heard, sounding);
+                    if sounding && !heard {
+                        let reached = match source.joins_voices {
+                            true => 1,
+                            false => node.processors.len(),
+                        };
+                        self.asleep[..reached].fill(false);
+                        self.quiet[..reached].fill(0);
+                    }
+                }
+            }
             for voice in 0..node.processors.len() {
                 let first = voice * node.buffer_count;
                 if node.chain && self.asleep[voice] && !gate_open[voice] {

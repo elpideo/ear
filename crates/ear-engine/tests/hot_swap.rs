@@ -470,3 +470,69 @@ fn a_soundtrack_released_from_the_box_plays_to_the_end_of_its_bar() {
     );
     assert!(at(4.3) < 1e-3, "encore là après la mesure : {}", at(4.3));
 }
+
+#[test]
+fn percussions_are_heard_through_a_sleeping_chain() {
+    // Un synthé joué au clavier et des percussions dans le même mixeur :
+    // sans note, la chaîne du clavier dort, mixeur compris.
+    let mut patch = Patch::new();
+    let keyboard = patch.add_node(ModuleKind::Keyboard, [0.0, 0.0]);
+    let osc = patch.add_node(ModuleKind::Oscillator, [0.0, 0.0]);
+    let envelope = patch.add_node(ModuleKind::Envelope, [0.0, 0.0]);
+    let vca = patch.add_node(ModuleKind::Vca, [0.0, 0.0]);
+    let drums = patch.add_node(ModuleKind::Percussion, [0.0, 0.0]);
+    let mixer = patch.add_node(ModuleKind::Mixer, [0.0, 0.0]);
+    let out = patch.add_node(ModuleKind::Output, [0.0, 0.0]);
+    patch.set_param(out, "volume", 1.0).unwrap();
+    patch.set_program(drums, "bd*4".to_owned()).unwrap();
+    for (from, to) in [
+        (PortRef::new(keyboard, "pitch"), PortRef::new(osc, "pitch")),
+        (
+            PortRef::new(keyboard, "gate"),
+            PortRef::new(envelope, "gate"),
+        ),
+        (PortRef::new(osc, "out"), PortRef::new(vca, "in")),
+        (PortRef::new(envelope, "out"), PortRef::new(vca, "cv")),
+        (PortRef::new(vca, "out"), PortRef::new(mixer, "in1")),
+        (PortRef::new(drums, "out"), PortRef::new(mixer, "in2")),
+        (PortRef::new(mixer, "out"), PortRef::new(out, "in")),
+    ] {
+        patch.connect(from, to).unwrap();
+    }
+    let (mut handle, mut engine) = engine(SR);
+    engine.install(compile(&patch).unwrap());
+    let second = SR as usize / BLOCK;
+    let peak = |heard: &[f32], from: f32, to: f32| {
+        heard[(from * SR) as usize..(to * SR) as usize]
+            .iter()
+            .fold(0.0f32, |m, x| m.max(x.abs()))
+    };
+    // À l'arrêt, rien ; la lecture lancée, les percussions s'entendent sans
+    // qu'une note ait réveillé le mixeur.
+    let mut heard = run(&mut engine, second);
+    handle.set_playback(true, 120.0).unwrap();
+    heard.extend(run(&mut engine, second));
+    assert_eq!(peak(&heard, 0.0, 0.9), 0.0);
+    assert!(peak(&heard, 1.0, 1.9) > 0.1, "{}", peak(&heard, 1.0, 1.9));
+
+    // Elles attendent leur départ : la lecture commence en silence, et la
+    // chaîne s'endort.
+    patch.set_param(drums, "cued", 1.0).unwrap();
+    let (mut handle, mut engine) = ear_engine::engine(SR);
+    engine.install(compile(&patch).unwrap());
+    handle.set_playback(true, 120.0).unwrap();
+    let mut heard = run(&mut engine, 3 * second);
+    // Leur bouton de la « Box » allumé au milieu de la deuxième mesure
+    // (deux secondes à 120) : elles partent à la troisième, et reprennent.
+    patch.launch_track(&[drums], true);
+    handle.set_patch(&patch).unwrap();
+    heard.extend(run(&mut engine, 5 * second));
+    // Éteint dans la cinquième : elles vont au bout de la mesure.
+    patch.launch_track(&[drums], false);
+    handle.set_patch(&patch).unwrap();
+    heard.extend(run(&mut engine, 4 * second));
+    assert_eq!(peak(&heard, 0.0, 3.9), 0.0, "rien avant la mesure suivante");
+    assert!(peak(&heard, 4.0, 6.0) > 0.1, "lancées à la mesure suivante");
+    assert!(peak(&heard, 6.0, 7.9) > 0.1, "elles reprennent");
+    assert!(peak(&heard, 10.5, 11.9) < 1e-3, "puis se taisent");
+}
