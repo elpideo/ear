@@ -1,6 +1,6 @@
 //! Presets fournis avec Ear.
 
-use crate::{ClipNote, ModuleKind, NodeId, Patch, PortRef};
+use crate::{BoxSlot, ClipNote, ModuleKind, NodeId, Patch, PlaybackLoop, PortRef};
 
 /// Petit constructeur de patch, pour écrire les presets lisiblement.
 struct Builder {
@@ -61,8 +61,8 @@ impl Builder {
 
 use ModuleKind::{
     Chorus, Compressor, Delay, Envelope, Filter, Instrument, Keyboard, Lfo, Mixer, Noise,
-    Oscillator, Output, Pattern, Percussion, Phaser, PianoRoll, Reverb, Sequencer, SurroundOutput,
-    SurroundPan, Tempo, Vca, Wavetable,
+    Oscillator, Output, Pan, Pattern, Percussion, Phaser, PianoRoll, Reverb, Sequencer,
+    SurroundOutput, SurroundPan, Tempo, Vca, Wavetable,
 };
 
 const SAW: f32 = 1.0;
@@ -546,6 +546,244 @@ fn song() -> Patch {
     b.patch
 }
 
+// « Ambiant » : la mineur, fa, do, sol, une mesure par accord.
+
+const AMBIENT_ARPEGGIO: &str = "\
+<[a3 e4 a4 c5 e4 a4 c5 e4]:v0.7
+ [f3 c4 f4 a4 c4 f4 a4 c4]:v0.7
+ [c4 g4 c5 e5 g4 c5 e5 g4]:v0.7
+ [g3 d4 g4 b4 d4 g4 b4 d4]:v0.7>";
+
+const AMBIENT_MELODY: &str = "\
+<[e5@2 d5 c5]
+ [a4@2 c5 f5]
+ [e5@2 g5 e5]
+ [d5@3 b4]>";
+
+const AMBIENT_COUNTER: &str = "\
+<[a3 c4 e4 [c4 e4]]:v0.8
+ [f3 a3 c4 [a3 c4]]:v0.8
+ [g3 c4 e4 [c4 g4]]:v0.8
+ [g3 b3 d4 [b3 g3]]:v0.8>";
+
+const AMBIENT_TRUMPET: &str = "\
+<[~ a4@2 c5]:v0.75
+ [c5@3 a4]:v0.75
+ [~ g4@2 e5]:v0.75
+ d5:v0.75>";
+
+const AMBIENT_PAD: &str = "<[a3,c4,e4] [a3,c4,f4] [g3,c4,e4] [g3,b3,d4]>";
+
+const AMBIENT_BASS: &str = "\
+<[a1@2 ~ a1 e2@2 a1 c2]
+ [f1@2 ~ f1 c2@2 f1 a1]
+ [c2@2 ~ c2 g2@2 c2 e2]
+ [g1@2 ~ g1 d2@2 g1 b1]>";
+
+const AMBIENT_SIMPLE_DRUMS: &str = "\
+bd ~ sd ~,
+hh*4:v0.4";
+
+const AMBIENT_BUSY_DRUMS: &str = "\
+bd ~ ~ [~ bd] ~ ~ bd ~,
+~ ~ rim ~ ~ rim ~ [rim rim:v0.5],
+sh*16:v0.35,
+~ oh:d0.5:v0.5 ~ ~ ~ oh:d0.5:v0.5 ~ ~,
+<~ ~ ~ [~ ~ ~ ~ ~ lt mt ht]>";
+
+/// Quatre mesures qui tournent, pour la « Box » : deux groupes de mélodies,
+/// deux percussions, une nappe et une basse, chacun à sa place entre la
+/// gauche et la droite.
+fn ambient() -> Patch {
+    let mut b = Builder::new();
+    let add = |b: &mut Builder, kind: ModuleKind, name: &str, params: &[(&str, f32)]| {
+        let id = b.add(kind, params);
+        b.patch
+            .set_label(id, Some(name.to_owned()))
+            .expect("nom de preset valide");
+        id
+    };
+    let write = |b: &mut Builder, id: NodeId, text: &str| {
+        b.patch
+            .set_program(id, text.to_owned())
+            .expect("programme de preset valide");
+    };
+    b.add(Tempo, &[("bpm", 120.0)]);
+
+    // Mélodies, sur des instruments General MIDI : texte, nom de la piste,
+    // instrument, son rang, son niveau, sa place.
+    let melodies = [
+        (
+            AMBIENT_ARPEGGIO,
+            "Guitare 1 · arpège",
+            "Guitare nylon",
+            24.0,
+            0.9,
+            -0.6,
+        ),
+        (
+            AMBIENT_MELODY,
+            "Guitare 2 · mélodie",
+            "Guitare claire",
+            27.0,
+            0.8,
+            0.6,
+        ),
+        (
+            AMBIENT_COUNTER,
+            "Guitare 3 · contre-chant",
+            "Guitare jazz",
+            26.0,
+            0.9,
+            -0.35,
+        ),
+        (
+            AMBIENT_TRUMPET,
+            "Trompette · chant",
+            "Trompette",
+            56.0,
+            0.6,
+            0.35,
+        ),
+        (AMBIENT_BASS, "Basse", "Basse aux doigts", 33.0, 1.0, 0.0),
+    ];
+    let mut tracks = Vec::new();
+    let mut pans = Vec::new();
+    for (text, name, instrument, program, level, place) in melodies {
+        let notes = add(&mut b, Pattern, name, &[]);
+        write(&mut b, notes, text);
+        let params = [("program", program), ("level", level)];
+        let sound = add(&mut b, Instrument, instrument, &params);
+        for port in ["pitch", "gate", "velocity"] {
+            b.wire((notes, port), (sound, port));
+        }
+        let pan = add(
+            &mut b,
+            Pan,
+            &format!("Pan · {instrument}"),
+            &[("pan", place)],
+        );
+        b.wire((sound, "out"), (pan, "in"));
+        tracks.push(notes);
+        pans.push(pan);
+    }
+    let [arpeggio, melody, counter, trumpet, bass] = tracks[..] else {
+        unreachable!("cinq mélodies");
+    };
+    let bass_pan = pans.pop().expect("la basse");
+
+    // Deux percussions : l'une simple, l'autre plus travaillée.
+    let drums = [
+        (
+            AMBIENT_SIMPLE_DRUMS,
+            "Percussions simples",
+            0.0,
+            0.7,
+            0.0,
+            -0.2,
+        ),
+        (
+            AMBIENT_BUSY_DRUMS,
+            "Percussions travaillées",
+            1.0,
+            0.6,
+            0.3,
+            0.25,
+        ),
+    ];
+    let mut base = Vec::new();
+    for (text, name, kit, level, human, place) in drums {
+        let params = [("kit", kit), ("level", level), ("human", human)];
+        let hits = add(&mut b, Percussion, name, &params);
+        write(&mut b, hits, text);
+        let pan = add(&mut b, Pan, &format!("Pan · {name}"), &[("pan", place)]);
+        b.wire((hits, "out"), (pan, "in"));
+        tracks.push(hits);
+        base.push(pan);
+    }
+
+    // Une nappe : un accord par mesure, à l'attaque lente.
+    let pad = add(&mut b, Pattern, "Synthé · nappe", &[]);
+    write(&mut b, pad, AMBIENT_PAD);
+    let osc = b.add(Oscillator, &[("waveform", SAW)]);
+    let filter = b.add(Filter, &[("cutoff", 900.0), ("resonance", 0.15)]);
+    let env = b.add(
+        Envelope,
+        &[
+            ("attack", 0.35),
+            ("decay", 0.6),
+            ("sustain", 0.8),
+            ("release", 1.2),
+        ],
+    );
+    let vca = b.add(Vca, &[("gain", 0.5)]);
+    let pad_pan = add(&mut b, Pan, "Pan · Synthé", &[("pan", 0.1)]);
+    b.wire((pad, "pitch"), (osc, "pitch"));
+    b.wire((pad, "gate"), (env, "gate"));
+    b.chain(&[osc, filter, vca]);
+    b.wire((env, "out"), (vca, "cv"));
+    b.wire((vca, "out"), (pad_pan, "in"));
+    base.extend([pad_pan, bass_pan]);
+
+    // Un panoramique sort deux canaux et un mixeur n'en mêle qu'un : les
+    // mixeurs vont par deux, un par côté, comme les réverbes.
+    let out = b.add(Output, &[("volume", 0.5)]);
+    for (side, port, input) in [("gauche", "out", "in"), ("droite", "right", "right")] {
+        let levels = [("level2", 0.8), ("level3", 0.9)];
+        let melodies = add(&mut b, Mixer, &format!("Mélodies · {side}"), &levels);
+        let levels = [
+            ("level1", 0.9),
+            ("level2", 0.9),
+            ("level3", 0.8),
+            ("level4", 0.65),
+        ];
+        let rest = add(&mut b, Mixer, &format!("Base · {side}"), &levels);
+        for (mixer, sounds) in [(melodies, &pans), (rest, &base)] {
+            for (index, &pan) in sounds.iter().enumerate() {
+                b.wire((pan, port), (mixer, &format!("in{}", index + 1)));
+            }
+        }
+        let all = add(
+            &mut b,
+            Mixer,
+            &format!("Général · {side}"),
+            &[("master", 0.8)],
+        );
+        b.wire((melodies, "out"), (all, "in1"));
+        b.wire((rest, "out"), (all, "in2"));
+        let room = [("size", 0.75), ("damping", 0.5), ("mix", 0.3)];
+        let reverb = add(&mut b, Reverb, &format!("Réverbe · {side}"), &room);
+        b.wire((all, "out"), (reverb, "in"));
+        // Chaque réverbe ne donne que son côté.
+        b.wire((reverb, port), (out, input));
+    }
+
+    // Les boutons de la « Box » : les deux groupes, puis les pistes seules.
+    // Tout est allumé au chargement, et tourne sur les quatre mesures.
+    let mut patch = b.finish();
+    let groups = [
+        ("Guitares", [arpeggio, melody]),
+        ("Guitare et trompette", [counter, trumpet]),
+    ];
+    let mut order = Vec::new();
+    for (name, members) in groups {
+        let keys = members.map(|id| vec![id]);
+        let group = patch.group_tracks(&keys).expect("pistes de preset");
+        patch.rename_track_group(group, name);
+        patch.set_track_group_live(group, true);
+        order.push(BoxSlot::Group(group));
+    }
+    let alone = [tracks[5], tracks[6], pad, bass];
+    order.extend(alone.map(|id| BoxSlot::Track(vec![id])));
+    patch.set_box_order(order);
+    patch.set_playback_loop(PlaybackLoop {
+        enabled: true,
+        whole: true,
+        ..PlaybackLoop::default()
+    });
+    patch
+}
+
 /// Les presets fournis, avec leur nom.
 pub fn factory_presets() -> Vec<(&'static str, Patch)> {
     vec![
@@ -561,5 +799,6 @@ pub fn factory_presets() -> Vec<(&'static str, Patch)> {
         ("Accords", chords()),
         ("Manège 5.1", merry_go_round()),
         ("Morceau", song()),
+        ("Ambiant", ambient()),
     ]
 }

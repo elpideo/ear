@@ -923,11 +923,14 @@ mod tests {
 
         for (name, patch) in patches {
             let script = to_script(&patch);
-            let mut read =
-                from_script(&script).unwrap_or_else(|e| panic!("{name} : {e}\n{script}"));
+            let (mut read, names) =
+                from_script_named(&script).unwrap_or_else(|e| panic!("{name} : {e}\n{script}"));
             // La forme du morceau n'est pas dans le script : elle reste
-            // celle du patch où il s'applique.
+            // celle du patch où il s'applique, comme la boucle de lecture,
+            // les groupes de pistes et la « Box ».
             read.set_form(patch.form_text().to_owned()).unwrap();
+            read.set_playback_loop(patch.playback_loop());
+            read.adopt_tracks(&patch, &names);
             assert_eq!(read, patch, "{name}\n{script}");
             assert_eq!(to_script(&read), script, "{name}");
         }

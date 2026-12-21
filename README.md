@@ -444,7 +444,9 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   sur un bouton allumé les arrête au début de la prochaine mesure. Une piste
   lancée ou arrêtée ainsi attend désormais son départ (« Attend » se
   coche). Les boutons se rangent en les glissant, et leur ordre est gardé
-  avec le projet. Application autonome seulement.
+  avec le projet. Le preset fourni « Ambiant » en donne un exemple : six
+  boutons, dont deux groupes, sur quatre mesures qui tournent. Application
+  autonome seulement.
 - Le module « Bande son » joue un fichier son (WAV, MP3, Ogg Vorbis, FLAC)
   calé sur le morceau : une ambiance, une voix, une prise. « Choisir… »
   ouvre le sélecteur de fichiers. « Début » dit où le son commence dans le
