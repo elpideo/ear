@@ -113,8 +113,9 @@ fn tool_target(name: &str) -> Option<&'static str> {
 /// Outils proposés à l'assistant.
 fn tools() -> Value {
     let node = json!({
-        "type": "integer",
-        "description": "Identifiant du module dans le patch principal (champ « id » de ear_get_patch).",
+        "type": ["integer", "array"],
+        "items": { "type": "integer" },
+        "description": "Le module : son identifiant dans le patch principal (champ « id » de ear_get_patch), ou, pour un module rangé dans un groupe de modules, son champ « node » (les groupes à ouvrir, puis le module).",
     });
     json!([
         {
@@ -124,7 +125,7 @@ fn tools() -> Value {
         },
         {
             "name": "ear_get_patch",
-            "description": "Patch affiché : son script (le format texte d'Ear, modifiable puis renvoyé par ear_set_patch) et la liste de ses modules (id, type, nom, réglages, programme).",
+            "description": "Patch affiché : son script (le format texte d'Ear, modifiable puis renvoyé par ear_set_patch) et la liste de ses modules (id, type, nom, réglages, programme). Un groupe de modules donne aussi les siens dans « modules », chacun avec le champ « node » qui le désigne auprès de ear_set_param et de ear_set_program.",
             "inputSchema": { "type": "object", "properties": {} },
         },
         {
@@ -138,7 +139,7 @@ fn tools() -> Value {
         },
         {
             "name": "ear_set_param",
-            "description": "Règle un réglage d'un module du patch principal (identifiants des réglages : ear_describe_modules). La valeur est ramenée dans ses limites ; la valeur retenue est renvoyée.",
+            "description": "Règle un réglage d'un module, y compris dans un groupe de modules (identifiants des réglages : ear_describe_modules). La valeur est ramenée dans ses limites ; la valeur retenue est renvoyée.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

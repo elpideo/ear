@@ -505,12 +505,6 @@ impl EarApp {
     /// Traite une demande du serveur MCP ; voir `ear-mcp` pour les outils.
     fn remote_call(&mut self, tool: &str, args: &serde_json::Value) -> Result<String, String> {
         use serde_json::json;
-        let node = |args: &serde_json::Value| {
-            args["node"]
-                .as_u64()
-                .map(ear_patch::NodeId)
-                .ok_or("« node » : l'identifiant d'un module du patch principal")
-        };
         let mut changes = Vec::new();
         let text = match tool {
             "status" => {
@@ -549,28 +543,7 @@ impl EarApp {
                 serde_json::to_string_pretty(&status).unwrap_or_default()
             }
             "get_patch" => {
-                let modules: Vec<serde_json::Value> = self
-                    .patch
-                    .nodes()
-                    .iter()
-                    .map(|n| {
-                        let params: serde_json::Map<String, serde_json::Value> = n
-                            .kind
-                            .params()
-                            .iter()
-                            .zip(n.param_values())
-                            .map(|(p, v)| (p.id.to_owned(), json!(v)))
-                            .collect();
-                        json!({
-                            "id": n.id.0,
-                            "kind": n.kind.id(),
-                            "name": n.label.clone().unwrap_or_else(|| n.kind.label().to_owned()),
-                            "params": params,
-                            "program": (n.kind.has_program()).then(|| n.program().to_owned()),
-                            "position": n.position,
-                        })
-                    })
-                    .collect();
+                let modules = modules_report(&self.patch, &[]);
                 let patch = json!({
                     "script": ear_patch::to_script(&self.patch),
                     "modules": modules,
@@ -590,20 +563,19 @@ impl EarApp {
                 )
             }
             "set_param" => {
-                let id = node(args)?;
+                let (level, id) = module_level(&mut self.patch, &args["node"])?;
                 let param = args["param"].as_str().ok_or("« param » manquant")?;
                 let value = args["value"].as_f64().ok_or("« value » : un nombre")? as f32;
-                let set = self
-                    .patch
+                let set = level
                     .set_param(id, param, value)
                     .map_err(|e| e.to_string())?;
                 changes.push(ear_ui::Change::Structure);
                 format!("{param} = {set}")
             }
             "set_program" => {
-                let id = node(args)?;
+                let (level, id) = module_level(&mut self.patch, &args["node"])?;
                 let text = args["text"].as_str().ok_or("« text » manquant")?;
-                self.patch
+                level
                     .set_program(id, text.to_owned())
                     .map_err(|e| e.to_string())?;
                 changes.push(ear_ui::Change::Structure);
@@ -1094,6 +1066,68 @@ impl Drop for EarApp {
     }
 }
 
+/// Modules d'un patch pour l'assistant, ceux des groupes de modules
+/// compris : `path` est la suite des groupes ouverts pour arriver à ce patch.
+/// Le champ « node » désigne le module auprès des autres outils : son
+/// identifiant dans le patch principal, le chemin jusqu'à lui dans un groupe.
+fn modules_report(patch: &Patch, path: &[ear_patch::NodeId]) -> Vec<serde_json::Value> {
+    use serde_json::json;
+    let describe = |n: &Node| {
+        let params: serde_json::Map<String, serde_json::Value> = n
+            .kind
+            .params()
+            .iter()
+            .zip(n.param_values())
+            .map(|(p, v)| (p.id.to_owned(), json!(v)))
+            .collect();
+        let mut module = json!({
+            "id": n.id.0,
+            "kind": n.kind.id(),
+            "name": n.label.clone().unwrap_or_else(|| n.kind.label().to_owned()),
+            "params": params,
+            "program": (n.kind.has_program()).then(|| n.program().to_owned()),
+            "position": n.position,
+        });
+        let here: Vec<ear_patch::NodeId> = path.iter().copied().chain([n.id]).collect();
+        if !path.is_empty() {
+            module["node"] = json!(here.iter().map(|id| id.0).collect::<Vec<_>>());
+        }
+        if let Some(inner) = n.inner() {
+            module["modules"] = json!(modules_report(inner, &here));
+        }
+        module
+    };
+    patch.nodes().iter().map(describe).collect()
+}
+
+/// Patch où se trouve le module que désigne `node`, et son identifiant
+/// là : un identifiant du patch principal, ou la liste des groupes de
+/// modules à ouvrir suivie du module (champ « node » de `get_patch`).
+fn module_level<'a>(
+    patch: &'a mut Patch,
+    node: &serde_json::Value,
+) -> Result<(&'a mut Patch, ear_patch::NodeId), String> {
+    use ear_patch::NodeId;
+    let key: Option<Vec<NodeId>> = match node {
+        serde_json::Value::Array(ids) => ids.iter().map(|id| id.as_u64().map(NodeId)).collect(),
+        other => other.as_u64().map(|id| vec![NodeId(id)]),
+    };
+    let wrong = "« node » : l'identifiant d'un module, ou le chemin jusqu'à lui dans ses groupes (champ « node » de ear_get_patch)";
+    let key = key.ok_or(wrong)?;
+    let (id, path) = key.split_last().ok_or(wrong)?;
+    for (depth, group) in path.iter().enumerate() {
+        match patch.subpatch(&path[..depth]).and_then(|p| p.node(*group)) {
+            None => return Err(format!("pas de module {} à cet endroit", group.0)),
+            Some(found) if found.inner().is_none() => {
+                return Err(format!("le module {} n'est pas un groupe", group.0));
+            }
+            Some(_) => {}
+        }
+    }
+    let level = patch.subpatch_mut(path).ok_or(wrong)?;
+    Ok((level, *id))
+}
+
 /// Les pistes du morceau, leurs groupes et les boutons de la « Box »,
 /// pour l'assistant.
 fn tracks_report(editor: &mut PatchEditor, patch: &Patch) -> String {
@@ -1373,6 +1407,49 @@ mod tests {
         let mut outer = Patch::new();
         outer.add_subpatch(patch, None, [0.0, 0.0]);
         assert_eq!(wanted_output(&outer).as_deref(), Some("Casque"));
+    }
+
+    #[test]
+    fn an_assistant_reaches_the_modules_inside_a_group() {
+        use serde_json::json;
+        let mut patch = Patch::new();
+        let outside = patch.add_node(ModuleKind::Filter, [0.0, 0.0]);
+        let filter = patch.add_node(ModuleKind::Filter, [0.0, 300.0]);
+        let pattern = patch.add_node(ModuleKind::Pattern, [0.0, 600.0]);
+        let group = patch.group(&[filter, pattern]).expect("un groupe");
+        let inner = patch.node(group).unwrap().inner().unwrap();
+        let ids: Vec<_> = inner.nodes().iter().map(|n| (n.kind, n.id)).collect();
+        let inside = |kind| ids.iter().find(|(k, _)| *k == kind).unwrap().1;
+        let (filter, pattern) = (inside(ModuleKind::Filter), inside(ModuleKind::Pattern));
+        // La liste donne, pour chaque module d'un groupe, de quoi le désigner.
+        let modules = json!(modules_report(&patch, &[]));
+        let listed = modules.as_array().unwrap();
+        let shown = listed.iter().find(|m| m["id"] == group.0).unwrap();
+        let nodes: Vec<_> = shown["modules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["node"].clone())
+            .collect();
+        assert!(nodes.contains(&json!([group.0, filter.0])), "{nodes:?}");
+        assert!(listed.iter().all(|m| m.get("node").is_none()));
+        // Un réglage et un programme, dans le groupe puis dehors.
+        let (level, id) = module_level(&mut patch, &json!([group.0, filter.0])).unwrap();
+        assert_eq!(level.set_param(id, "cutoff", 440.0), Ok(440.0));
+        let (level, id) = module_level(&mut patch, &json!([group.0, pattern.0])).unwrap();
+        level.set_program(id, "c3 e3".to_owned()).unwrap();
+        let (level, id) = module_level(&mut patch, &json!(outside.0)).unwrap();
+        assert_eq!(level.set_param(id, "cutoff", 880.0), Ok(880.0));
+        let inner = patch.node(group).unwrap().inner().unwrap();
+        assert_eq!(inner.node(filter).unwrap().param("cutoff"), Some(440.0));
+        assert_eq!(inner.node(pattern).unwrap().program(), "c3 e3");
+        assert_eq!(patch.node(outside).unwrap().param("cutoff"), Some(880.0));
+        // Un chemin qui ne mène nulle part est refusé, avec la raison.
+        let refused = |patch: &mut Patch, node| module_level(patch, &node).err().unwrap();
+        assert!(refused(&mut patch, json!([outside.0, filter.0])).contains("pas un groupe"));
+        assert!(refused(&mut patch, json!([99, filter.0])).contains("pas de module 99"));
+        assert!(refused(&mut patch, json!("filtre")).contains("« node »"));
+        assert!(refused(&mut patch, json!([])).contains("« node »"));
     }
 
     #[test]
