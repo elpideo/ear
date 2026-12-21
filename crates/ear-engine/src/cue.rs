@@ -39,6 +39,15 @@ pub(crate) struct Cue {
     bar: f64,
     /// Le réglage « Départ » est à « Oui » (coche, câble, macro).
     live: bool,
+    /// Le départ est tenu d'ailleurs : par le groupe de la piste, ou par son
+    /// bouton de la « Box ».
+    launch: bool,
+    /// Ce départ vient d'être lâché : le texte s'arrête au prochain début
+    /// de mesure, sans aller à son bout, sauf si un autre départ y est donné.
+    halt: bool,
+    /// Le module vient de se mettre à attendre son départ en pleine lecture :
+    /// ce qu'il jouait en boucle continue jusque-là.
+    seamless: bool,
     /// Il l'a été depuis le dernier début de mesure : un départ bref compte
     /// pour la mesure qui vient.
     pending: bool,
@@ -56,6 +65,9 @@ impl Default for Cue {
             texts: Vec::new(),
             bar: 4.0,
             live: false,
+            launch: false,
+            halt: false,
+            seamless: false,
             pending: false,
             run: None,
             previous: None,
@@ -108,22 +120,44 @@ impl Cue {
         self.pending |= live;
     }
 
-    /// Reprend le texte en cours d'un module recompilé.
+    /// Tient le départ d'ailleurs que du réglage « Départ » : le groupe de
+    /// la piste, ou son bouton de la « Box ».
+    pub fn set_launch(&mut self, launch: bool) {
+        self.launch = launch;
+        self.pending |= launch;
+    }
+
+    /// Un départ est tenu.
+    fn held(&self) -> bool {
+        self.live || self.launch
+    }
+
+    /// Reprend le texte en cours d'un module recompilé. À appeler une fois
+    /// l'attente et les départs réglés.
     pub fn adopt(&mut self, old: &Self) {
-        self.pending = old.pending;
+        let waits = self.enabled && !old.enabled;
+        let released = old.launch && !self.launch;
+        self.pending = match released {
+            true => self.live,
+            false => old.pending || self.held(),
+        };
+        self.halt = old.halt || released || waits;
+        self.seamless = waits;
         self.run = old.run;
         self.previous = old.previous;
     }
 
     pub fn reset(&mut self) {
-        self.pending = self.live;
+        self.pending = self.held();
+        self.halt = false;
+        self.seamless = false;
         self.run = None;
         self.previous = None;
     }
 
     fn given(&self, beats: f64) -> bool {
         let zones = self.zones.iter();
-        self.live
+        self.held()
             || self.pending
             || zones
                 .clone()
@@ -161,7 +195,9 @@ impl Cue {
         if !playing {
             self.run = None;
             self.previous = None;
-            self.pending = self.live;
+            self.pending = self.held();
+            self.halt = false;
+            self.seamless = false;
             return None;
         }
         let line = (beats / self.bar + NEAR).floor() * self.bar;
@@ -175,14 +211,19 @@ impl Cue {
                 {
                     self.run = self.given(end).then(|| self.start(end, length));
                     if self.run.is_some() {
-                        self.pending = self.live;
+                        self.pending = self.held();
                     }
                 }
                 if previous < line - NEAR {
+                    // Un départ lâché depuis la dernière mesure : le texte
+                    // s'arrête ici.
+                    if std::mem::take(&mut self.halt) && !self.given(line) {
+                        self.run = None;
+                    }
                     if self.run.is_none() && self.given(line) {
                         self.run = Some(self.start(line, length));
                     }
-                    self.pending = self.live;
+                    self.pending = self.held();
                 }
             }
             // Elle commence, ou elle a sauté : ce qui joue là d'après les
@@ -190,10 +231,19 @@ impl Cue {
             // début de mesure.
             None => {
                 self.run = self.run_at(beats, length);
-                if self.run.is_none() && (self.live || self.pending) && beats - line < LATE {
+                if self.run.is_none() && (self.held() || self.pending) && beats - line < LATE {
                     self.run = Some(self.start(line, length));
-                    self.pending = self.live;
+                    self.pending = self.held();
                 }
+                // Il tournait en boucle : son tour en cours continue.
+                if self.run.is_none() && self.seamless && length > 0.0 {
+                    self.run = Some(Run {
+                        start: (beats / length).floor() * length,
+                        offset: 0.0,
+                        length,
+                    });
+                }
+                self.seamless = false;
             }
         }
         self.previous = Some(beats);
@@ -330,5 +380,52 @@ mod tests {
         let mut held = cued(&[]);
         held.set_live(true);
         assert_eq!(held.position(0.0, true, 8.0), Some(0.0));
+    }
+
+    #[test]
+    fn a_held_launch_repeats_the_text_and_stops_on_the_next_bar_once_released() {
+        // Le bouton de la « Box » : un texte de deux mesures.
+        let mut cue = cued(&[]);
+        assert_eq!(play(&mut cue, 0.0, 1.0, 8.0), None);
+        cue.set_launch(true);
+        // Il part au début de la mesure suivante, et reprend tant qu'on le
+        // tient.
+        assert_eq!(play(&mut cue, 1.01, 3.9, 8.0), None);
+        assert_eq!(play(&mut cue, 3.91, 4.0, 8.0), Some(0.0));
+        let at = play(&mut cue, 4.01, 13.0, 8.0).unwrap();
+        assert!((at - 1.0).abs() < 1e-6, "{at}");
+        // Lâché au milieu d'une mesure (le module est recompilé) : il finit
+        // la mesure, pas le texte.
+        let mut released = cued(&[]);
+        released.adopt(&cue);
+        let at = play(&mut released, 13.01, 15.9, 8.0).unwrap();
+        assert!((at - 3.9).abs() < 1e-6, "{at}");
+        assert_eq!(play(&mut released, 15.91, 30.0, 8.0), None);
+        assert!(!released.running());
+
+        // Repris avant la mesure suivante : rien ne s'arrête.
+        let mut cue = cued(&[]);
+        cue.set_launch(true);
+        play(&mut cue, 0.0, 1.0, 8.0);
+        let mut released = cued(&[]);
+        released.adopt(&cue);
+        let mut again = cued(&[]);
+        again.set_launch(true);
+        again.adopt(&released);
+        let at = play(&mut again, 1.01, 6.0, 8.0).unwrap();
+        assert!((at - 6.0).abs() < 1e-6, "{at}");
+    }
+
+    #[test]
+    fn a_looping_module_told_to_wait_stops_on_the_next_bar() {
+        // Il tournait en boucle : sa position était celle de la lecture.
+        let mut looping = Cue::default();
+        assert_eq!(looping.position(9.0, true, 8.0), Some(9.0));
+        let mut waiting = cued(&[]);
+        waiting.adopt(&looping);
+        // Son tour continue jusqu'à la fin de la mesure, puis il se tait.
+        let at = play(&mut waiting, 9.01, 11.9, 8.0).unwrap();
+        assert!((at - 3.9).abs() < 1e-6, "{at}");
+        assert_eq!(play(&mut waiting, 11.91, 20.0, 8.0), None);
     }
 }

@@ -9,6 +9,7 @@ mod help;
 mod history;
 mod keys;
 mod knob;
+mod launch;
 mod meter;
 mod phrase;
 mod presets;
@@ -144,6 +145,11 @@ pub struct PatchEditor {
     timeline_offset: f32,
     /// Glisser en cours dans la frise.
     timeline_drag: Option<timeline::Gesture>,
+    /// Ligne de la frise dont le menu (clic droit) est ouvert.
+    timeline_menu: Option<timeline::MenuTarget>,
+    /// Groupe de pistes qu'on renomme : son numéro, le nom en cours de
+    /// frappe, et si le champ vient de s'ouvrir.
+    group_rename: Option<(u32, String, bool)>,
     /// Module copié, tel que [`ear_patch::Node::to_clip`] l'écrit.
     clipboard: Option<String>,
     /// Module que le plan de travail doit montrer : son niveau, puis lui.
@@ -379,6 +385,8 @@ impl PatchEditor {
             timeline_scroll: None,
             timeline_offset: 0.0,
             timeline_drag: None,
+            timeline_menu: None,
+            group_rename: None,
             clipboard: None,
             focus: None,
             patterns: timeline::PatternCache::default(),
@@ -1707,10 +1715,21 @@ impl PatchEditor {
                 changes.push(Change::Structure);
             }
         }
+        // Les lignes d'outils dans leur propre cadre : plus larges que le
+        // panneau, elles élargiraient la place offerte au plan de travail,
+        // qui déborderait alors sur le panneau voisin.
+        let offered = ui.available_rect_before_wrap();
+        let mut top = ui.new_child(egui::UiBuilder::new().max_rect(offered));
         if !self.separate_toolbar {
-            self.toolbar(ui, patch, &mut changes);
+            self.toolbar(&mut top, patch, &mut changes);
         }
-        self.navigation(ui, patch, &selected, &mut changes);
+        self.navigation(&mut top, patch, &selected, &mut changes);
+        let used = top.min_rect();
+        let kept = egui::Rect::from_min_max(
+            offered.min,
+            egui::pos2(used.right().min(offered.right()), used.bottom()),
+        );
+        ui.allocate_rect(kept, egui::Sense::hover());
         self.script_window(ui, patch, &mut changes);
         self.sound_window(ui, patch, &mut changes);
         self.new_project_window(ui, patch, &mut changes);
@@ -2010,6 +2029,7 @@ impl PatchEditor {
         // les câbles branchés dessus, dehors.
         if changes.contains(&Change::Structure) {
             patch.prune_macros();
+            patch.prune_tracks();
             if patch.prune_connectors() {
                 self.rebuild(patch);
             }

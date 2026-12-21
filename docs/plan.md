@@ -317,6 +317,12 @@ autonome »).
   seule, fenêtre d'édition (bande qui défile sous la tête de lecture,
   glisser sonore, placer le début et la fin) et piste de volume dans la
   frise
+- [x] Groupes de pistes dans la frise (clic droit « Grouper », glisser une
+  piste dans un groupe, nom modifiable, pas de groupe dans un groupe) : les
+  départs posés sur le groupe lancent toutes ses pistes
+- [x] « Box » : à droite du plan de travail, un bouton carré par groupe et
+  par piste seule ; un clic lance à la prochaine mesure et tient le départ,
+  un autre arrête à la prochaine mesure ; boutons rangés en les glissant
 
 État du jalon 5 : tout est couvert par des tests automatiques, sauf ce qui
 demande un écran ou un périphérique : l'application a été lancée sans

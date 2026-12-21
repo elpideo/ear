@@ -8,8 +8,9 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use ear_patch::{
-    CueRun, CueText, Cues, Form, MAX_SONG_BARS, ModuleKind, Node, NodeId, PIANO_ROLL_BARS, Patch,
-    Pattern, PatternNote, PlaybackLoop, SEQUENCER_RATES, SEQUENCER_STEPS, SoundRegion, parse_form,
+    BoxSlot, CueRun, CueText, Cues, Form, MAX_SONG_BARS, ModuleKind, Node, NodeId, PIANO_ROLL_BARS,
+    Patch, Pattern, PatternNote, PlaybackLoop, SEQUENCER_RATES, SEQUENCER_STEPS, SoundRegion,
+    TrackKey, parse_form,
 };
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
 
@@ -127,6 +128,156 @@ struct Track {
     runs: Vec<CueRun>,
     /// Bande son : la piste montre son volume plutôt que des notes.
     sound: Option<SoundCurve>,
+    /// La ligne est l'en-tête d'un groupe de pistes : son numéro.
+    head: Option<u32>,
+    /// La piste est dans ce groupe, dont elle reçoit ces départs.
+    member: Option<(u32, Cues)>,
+}
+
+/// Bouton de la « Box ».
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct BoxItem {
+    pub slot: BoxSlot,
+    pub title: String,
+    /// Nombre de pistes lancées par le bouton.
+    pub tracks: usize,
+    /// Son départ est tenu : le bouton est allumé.
+    pub active: bool,
+    pub muted: bool,
+}
+
+/// Ce que la frise range de haut en bas : un groupe et ses pistes, ou une
+/// piste seule.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Item {
+    Group(u32, Vec<TrackKey>),
+    Track(TrackKey),
+}
+
+/// Place de chaque ligne de la frise : son rang dans `items`, et, pour une
+/// piste d'un groupe, son rang dans le groupe.
+fn places(items: &[Item]) -> Vec<(usize, Option<usize>)> {
+    let mut places = Vec::new();
+    for (rank, item) in items.iter().enumerate() {
+        places.push((rank, None));
+        if let Item::Group(_, tracks) = item {
+            places.extend((0..tracks.len()).map(|member| (rank, Some(member))));
+        }
+    }
+    places
+}
+
+/// Ce que devient la frise quand la ligne `row` est lâchée devant la ligne
+/// `slot` (ou après la dernière), le pointeur sur la ligne `over`. Une piste
+/// lâchée sur un groupe y entre, lâchée ailleurs elle en sort ; un groupe se
+/// déplace entier, et n'entre jamais dans un autre.
+fn rearrange(items: &[Item], row: usize, slot: usize, over: Option<usize>) -> Vec<Item> {
+    let places = places(items);
+    let mut out = items.to_vec();
+    let Some(&(from, member)) = places.get(row) else {
+        return out;
+    };
+    // Rang, dans `items`, de ce qui se trouve à la ligne `slot` : une piste
+    // d'un groupe renvoie après son groupe.
+    let item_at = |slot: usize| match places.get(slot) {
+        None => items.len(),
+        Some(&(item, Some(_))) => item + 1,
+        Some(&(item, None)) => item,
+    };
+    let key = match (&items[from], member) {
+        (Item::Group(..), None) => {
+            let target = item_at(slot);
+            let moved = out.remove(from);
+            let target = if target > from { target - 1 } else { target };
+            out.insert(target.min(out.len()), moved);
+            return out;
+        }
+        (Item::Group(_, tracks), Some(member)) => tracks[member].clone(),
+        (Item::Track(key), _) => key.clone(),
+    };
+    // Dans un groupe : le pointeur est sur une de ses pistes, ou sur la
+    // moitié basse de son en-tête.
+    let into = over
+        .and_then(|over| places.get(over).copied())
+        .and_then(|(item, at)| {
+            let head = places.iter().position(|place| *place == (item, None))?;
+            let group = matches!(items[item], Item::Group(..));
+            (group && (at.is_some() || slot > head)).then(|| (item, slot.saturating_sub(head + 1)))
+        });
+    match into {
+        Some((item, at)) if item == from => {
+            if let (Item::Group(_, tracks), Some(member)) = (&mut out[item], member) {
+                let moved = tracks.remove(member);
+                let at = if at > member { at - 1 } else { at };
+                tracks.insert(at.min(tracks.len()), moved);
+            }
+            return out;
+        }
+        Some((item, at)) => {
+            if let Item::Group(_, tracks) = &mut out[item] {
+                tracks.insert(at.min(tracks.len()), key);
+            }
+        }
+        None => out.insert(item_at(slot), Item::Track(key)),
+    }
+    // La piste quitte sa place d'avant, que l'ajout a pu décaler.
+    let shifted = into.is_none() && item_at(slot) <= from;
+    let from = from + usize::from(shifted);
+    match (&mut out[from], member) {
+        (Item::Group(_, tracks), Some(member)) => {
+            tracks.remove(member);
+            if tracks.is_empty() {
+                out.remove(from);
+            }
+        }
+        _ => {
+            out.remove(from);
+        }
+    }
+    out
+}
+
+/// Écrit dans le patch l'ordre et les groupes de `items`. Renvoie `true` si
+/// une piste a changé de groupe.
+fn apply_items(patch: &mut Patch, items: &[Item]) -> bool {
+    let mut regrouped = false;
+    let mut order = Vec::new();
+    for item in items {
+        match item {
+            Item::Group(id, tracks) => {
+                for key in tracks {
+                    let inside = patch.group_of_track(key).map(|group| group.id) == Some(*id);
+                    if !inside {
+                        regrouped |= patch.add_track_to_group(*id, key, None);
+                    }
+                }
+                patch.set_track_group_order(*id, tracks);
+                order.extend(tracks.iter().cloned());
+            }
+            Item::Track(key) => {
+                regrouped |= patch.ungroup_track(key);
+                order.push(key.clone());
+            }
+        }
+    }
+    patch.set_track_order(order);
+    regrouped
+}
+
+/// Ce que demande le menu d'une ligne de la frise (clic droit).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum MenuTarget {
+    /// Une piste, et son groupe si elle en a un.
+    Track(TrackKey, Option<u32>),
+    Group(u32),
+}
+
+enum MenuAction {
+    Group(TrackKey),
+    AddTo(u32, TrackKey),
+    Leave(TrackKey),
+    Rename(u32),
+    Dissolve(u32),
 }
 
 /// Volume d'une bande son au fil de ce qu'elle joue.
@@ -287,8 +438,76 @@ fn tracks(
             texts,
             runs,
             sound,
+            head: None,
+            member: None,
         });
     }
+}
+
+/// Range les pistes par groupes : l'en-tête d'un groupe vient à la place de
+/// sa première piste, et ses pistes le suivent. Une piste groupée joue
+/// aussi sur les départs de son groupe.
+fn arrange(patch: &Patch, shown: Vec<Track>, form: &Form) -> Vec<Track> {
+    let keys: Vec<TrackKey> = shown.iter().map(Track::key).collect();
+    let mut pool: Vec<Option<Track>> = shown.into_iter().map(Some).collect();
+    let mut rows = Vec::new();
+    for index in 0..pool.len() {
+        let Some(track) = pool[index].take() else {
+            continue;
+        };
+        let Some(group) = patch.group_of_track(&keys[index]) else {
+            rows.push(track);
+            continue;
+        };
+        pool[index] = Some(track);
+        let cues = group.cues();
+        let mut members = Vec::new();
+        for key in &group.tracks {
+            let at = keys.iter().position(|other| other == key);
+            let Some(mut track) = at.and_then(|at| pool[at].take()) else {
+                continue;
+            };
+            if let Some(own) = &track.cues {
+                let all = own.union(&cues);
+                track.runs = all.runs(&track.texts, track.length, form.bar(), MAX_SONG_BARS);
+            }
+            track.member = Some((group.id, cues.clone()));
+            members.push(track);
+        }
+        rows.push(Track {
+            path: Vec::new(),
+            id: NodeId(0),
+            title: group.name.clone(),
+            muted: members.iter().all(|track| track.muted),
+            notes: Arc::new(Unfolded::new(Pattern {
+                notes: Vec::new(),
+                cycles: 1,
+                bar: form.bar(),
+            })),
+            length: form.bar(),
+            cues: Some(cues),
+            texts: Vec::new(),
+            runs: Vec::new(),
+            sound: None,
+            head: Some(group.id),
+            member: None,
+        });
+        rows.extend(members);
+    }
+    rows
+}
+
+/// Ce que la frise range, d'après ses lignes.
+fn items_of(rows: &[Track]) -> Vec<Item> {
+    let mut items = Vec::new();
+    for track in rows {
+        match (track.head, &track.member, items.last_mut()) {
+            (Some(id), ..) => items.push(Item::Group(id, Vec::new())),
+            (None, Some(_), Some(Item::Group(_, tracks))) => tracks.push(track.key()),
+            _ => items.push(Item::Track(track.key())),
+        }
+    }
+    items
 }
 
 /// Couleur de la section de rang `rank` parmi les sections du morceau.
@@ -297,6 +516,18 @@ fn section_color(rank: usize) -> Color32 {
     // confondent pas, même nombreuses.
     let hue = (0.08 + rank as f32 * 0.381_966).fract();
     egui::ecolor::Hsva::new(hue, 0.55, 0.62, 1.0).into()
+}
+
+/// Les pistes de rangs `kept` sont seules à jouer : toutes les autres sont
+/// coupées, et il y en a d'autres.
+fn alone(shown: &[Track], kept: &[usize]) -> bool {
+    let tracks = || {
+        shown
+            .iter()
+            .enumerate()
+            .filter(|(_, track)| track.head.is_none())
+    };
+    tracks().count() > kept.len() && tracks().all(|(row, track)| track.muted != kept.contains(&row))
 }
 
 /// Pas des numéros de mesure : assez large pour qu'ils ne se touchent pas.
@@ -337,8 +568,9 @@ pub(crate) enum Gesture {
 enum Pending {
     /// Le départ de la piste, tenu d'une mesure à une autre.
     Cue(usize, u64, u64),
-    /// La piste, glissée devant celle de ce rang (ou après la dernière).
-    Track(usize, usize),
+    /// La ligne, glissée devant celle de ce rang (ou après la dernière), le
+    /// pointeur sur cette ligne-ci.
+    Track(usize, usize, Option<usize>),
 }
 
 /// Place de la frise à l'écran.
@@ -381,6 +613,12 @@ impl Layout {
                 vec2(BUTTON, BUTTON),
             )
         })
+    }
+
+    /// Ligne sous l'ordonnée `y`.
+    fn row_at(&self, y: f32) -> Option<usize> {
+        let row = ((y - self.row_top(0)) / ROW).floor();
+        (row >= 0.0 && (row as usize) < self.tracks).then_some(row as usize)
     }
 
     /// Rang où tomberait une piste lâchée à l'ordonnée `y` : devant la piste
@@ -436,32 +674,16 @@ impl PatchEditor {
         // ne doit pas faire croire à `show` que le patch a changé sans lui.
         let synced = *patch == self.mirror;
         let before = (patch.form_text().to_owned(), patch.playback_loop());
+        let groups_before = patch.track_groups().to_vec();
         self.form_field(ui, patch, &mut changes);
-        let form_text = patch.form_text().to_owned();
+        self.rename_group(ui, patch);
         let form = patch.form();
-        let mut shown = Vec::new();
-        tracks(
-            patch,
-            &[],
-            "",
-            (&form_text, &form),
-            (&mut self.patterns, &self.sounds, patch.tempo()),
-            &mut shown,
-        );
+        let shown = self.track_rows(patch);
         if shown.is_empty() {
             ui.weak(
                 "Aucune piste : ajoutez un module « Motif », « Percussions », « Piano roll », \
                  « Séquenceur » ou « Bande son ».",
             );
-        }
-        // L'ordre choisi d'abord ; les autres pistes suivent, de haut en bas.
-        let order = patch.track_order();
-        if !order.is_empty() {
-            let rank = |track: &Track| {
-                let key = track.key();
-                order.iter().position(|other| *other == key)
-            };
-            shown.sort_by_key(|track| rank(track).unwrap_or(usize::MAX));
         }
         let playback_loop = patch.playback_loop();
         let bars = if form.is_empty() {
@@ -493,6 +715,7 @@ impl PatchEditor {
         let mut clicked = None;
         let mut double_clicked = None;
         let mut dropped = None;
+        let mut menu_action = None;
         let mut area = egui::ScrollArea::both()
             .id_salt("ear-timeline")
             .auto_shrink([false, false]);
@@ -556,15 +779,16 @@ impl PatchEditor {
                 };
             }
             let pointer = response.interact_pointer_pos();
-            let pending = match (self.timeline_drag, pointer) {
-                (Some(Gesture::Cue(row, from)), Some(at)) if row < shown.len() => {
-                    Some(Pending::Cue(row, from, layout.bar_at(at.x)))
-                }
-                (Some(Gesture::Track(row)), Some(at)) if row < shown.len() => {
-                    Some(Pending::Track(row, layout.slot_at(at.y)))
-                }
-                _ => None,
-            };
+            let pending =
+                match (self.timeline_drag, pointer) {
+                    (Some(Gesture::Cue(row, from)), Some(at)) if row < shown.len() => {
+                        Some(Pending::Cue(row, from, layout.bar_at(at.x)))
+                    }
+                    (Some(Gesture::Track(row)), Some(at)) if row < shown.len() => Some(
+                        Pending::Track(row, layout.slot_at(at.y), layout.row_at(at.y)),
+                    ),
+                    _ => None,
+                };
             if response.drag_stopped() {
                 dropped = pending;
                 self.timeline_drag = None;
@@ -602,6 +826,15 @@ impl PatchEditor {
                             shown[*row].title
                         )
                     }
+                    Spot::Mute(row) if shown[*row].head.is_some() => {
+                        "Couper toutes les pistes du groupe.".to_owned()
+                    }
+                    Spot::Name(row) if shown[*row].head.is_some() => format!(
+                        "Groupe « {} » : ses départs, posés dans ses mesures, lancent toutes \
+                         ses pistes. Double-clic : le renommer. Glisser : le déplacer. Clic \
+                         droit : le renommer ou le défaire.",
+                        shown[*row].title
+                    ),
                     Spot::Mute(_) => "Couper cette piste.".to_owned(),
                     Spot::Solo(_) => {
                         "Solo : couper toutes les autres pistes ; cliquer encore pour les \
@@ -610,7 +843,8 @@ impl PatchEditor {
                     }
                     Spot::Name(row) => format!(
                         "{} : {}. Double-clic : montrer le module sur le plan de \
-                         travail. Glisser : déplacer la piste parmi les autres.",
+                         travail. Glisser : déplacer la piste, ou la poser dans un groupe. \
+                         Clic droit : la grouper.",
                         shown[*row].title,
                         match &shown[*row].sound {
                             Some(sound) => format!(
@@ -627,10 +861,63 @@ impl PatchEditor {
                 .interact_pointer_pos()
                 .and_then(|at| layout.spot(at, &form));
             if response.double_clicked() {
-                double_clicked = spot;
+                double_clicked = spot.clone();
             } else if response.clicked() {
-                clicked = spot;
+                clicked = spot.clone();
             }
+            // Clic droit sur une ligne : grouper, sortir du groupe, renommer.
+            if response.secondary_clicked() {
+                let row = match spot {
+                    Some(Spot::Name(row) | Spot::Cue(row, _)) => Some(row),
+                    Some(Spot::Mute(row) | Spot::Solo(row)) => Some(row),
+                    _ => response
+                        .interact_pointer_pos()
+                        .and_then(|at| layout.row_at(at.y)),
+                };
+                self.timeline_menu = row.map(|row| match shown[row].head {
+                    Some(id) => MenuTarget::Group(id),
+                    None => {
+                        let group = shown[row].member.as_ref().map(|(id, _)| *id);
+                        MenuTarget::Track(shown[row].key(), group)
+                    }
+                });
+            }
+            let target = self.timeline_menu.clone();
+            let groups: Vec<(u32, String)> = shown
+                .iter()
+                .filter_map(|track| Some((track.head?, track.title.clone())))
+                .collect();
+            response.context_menu(|ui| match &target {
+                Some(MenuTarget::Group(id)) => {
+                    if ui.button("Renommer…").clicked() {
+                        menu_action = Some(MenuAction::Rename(*id));
+                        ui.close_menu();
+                    }
+                    if ui.button("Dégrouper").clicked() {
+                        menu_action = Some(MenuAction::Dissolve(*id));
+                        ui.close_menu();
+                    }
+                }
+                Some(MenuTarget::Track(key, group)) => {
+                    if ui.button("Grouper").clicked() {
+                        menu_action = Some(MenuAction::Group(key.clone()));
+                        ui.close_menu();
+                    }
+                    for (id, name) in groups.iter().filter(|(id, _)| Some(*id) != *group) {
+                        if ui.button(format!("Ajouter à « {name} »")).clicked() {
+                            menu_action = Some(MenuAction::AddTo(*id, key.clone()));
+                            ui.close_menu();
+                        }
+                    }
+                    if group.is_some() && ui.button("Sortir du groupe").clicked() {
+                        menu_action = Some(MenuAction::Leave(key.clone()));
+                        ui.close_menu();
+                    }
+                }
+                None => {
+                    ui.weak("Clic droit sur une piste pour la grouper.");
+                }
+            });
         });
         if let Some(zoom) = zoomed {
             self.timeline_zoom = zoom;
@@ -641,15 +928,61 @@ impl PatchEditor {
         }
         let beats = form.bar();
         let mute = |patch: &mut Patch, track: &Track, muted: bool| {
-            if let Some(level) = patch.subpatch_mut(&track.path) {
+            if track.head.is_none()
+                && let Some(level) = patch.subpatch_mut(&track.path)
+            {
                 let _ = level.set_muted(track.id, muted);
             }
         };
+        // Les pistes d'une ligne : la sienne, ou celles de son groupe.
+        let covered = |row: usize| -> Vec<usize> {
+            match shown[row].head {
+                Some(id) => (0..shown.len())
+                    .filter(|&other| shown[other].member.as_ref().is_some_and(|m| m.0 == id))
+                    .collect(),
+                None => vec![row],
+            }
+        };
         let set_cues = |patch: &mut Patch, track: &Track, cues: &Cues| {
+            if let Some(id) = track.head {
+                return patch.set_track_group_cues(id, cues);
+            }
             let level = patch.subpatch_mut(&track.path);
             level.is_some_and(|level| level.set_cues(track.id, &cues.write()).is_ok())
         };
         let mut reordered = false;
+        match menu_action {
+            Some(MenuAction::Group(key)) => {
+                // Le groupe prend la place de la piste.
+                patch.set_track_order(
+                    shown
+                        .iter()
+                        .filter(|t| t.head.is_none())
+                        .map(Track::key)
+                        .collect(),
+                );
+                if patch.group_tracks(&[key]).is_some() {
+                    changes.push(Change::Structure);
+                }
+            }
+            Some(MenuAction::AddTo(id, key)) => {
+                if patch.add_track_to_group(id, &key, None) {
+                    changes.push(Change::Structure);
+                }
+            }
+            Some(MenuAction::Leave(key)) => {
+                if patch.ungroup_track(&key) {
+                    changes.push(Change::Structure);
+                }
+            }
+            Some(MenuAction::Dissolve(id)) => {
+                if patch.remove_track_group(id) {
+                    changes.push(Change::Structure);
+                }
+            }
+            Some(MenuAction::Rename(id)) => self.start_group_rename(id, patch),
+            None => {}
+        }
         match dropped {
             Some(Pending::Cue(row, from, to)) => {
                 if let Some(mut cues) = shown[row].cues.clone() {
@@ -659,20 +992,26 @@ impl PatchEditor {
                     }
                 }
             }
-            // Lâchée devant elle-même ou juste après : rien ne bouge.
-            Some(Pending::Track(row, slot)) if slot != row && slot != row + 1 => {
-                let mut order: Vec<Vec<NodeId>> = shown.iter().map(Track::key).collect();
-                let moved = order.remove(row);
-                order.insert(if slot > row { slot - 1 } else { slot }, moved);
-                patch.set_track_order(order);
-                reordered = true;
+            // Lâchée là où elle était : rien ne bouge.
+            Some(Pending::Track(row, slot, over)) => {
+                let before = items_of(&shown);
+                let after = rearrange(&before, row, slot, over);
+                if after != before {
+                    if apply_items(patch, &after) {
+                        changes.push(Change::Structure);
+                    }
+                    reordered = true;
+                }
             }
             _ => {}
         }
         // Double-clic sur le nom d'une piste : le plan de travail montre son
-        // module.
+        // module ; sur celui d'un groupe : il se renomme.
         if let Some(Spot::Name(row)) = double_clicked {
-            self.focus = Some((shown[row].path.clone(), shown[row].id));
+            match shown[row].head {
+                Some(id) => self.start_group_rename(id, patch),
+                None => self.focus = Some((shown[row].path.clone(), shown[row].id)),
+            }
         }
         match clicked {
             Some(Spot::Cue(row, bar)) => {
@@ -703,17 +1042,17 @@ impl PatchEditor {
             }
             Some(Spot::Bar(bar)) => self.seek(bar as f64 * beats, &mut changes),
             Some(Spot::Mute(row)) => {
-                mute(patch, &shown[row], !shown[row].muted);
+                for other in covered(row) {
+                    mute(patch, &shown[other], !shown[row].muted);
+                }
                 changes.push(Change::Structure);
             }
             Some(Spot::Solo(row)) => {
                 // Déjà seule : toutes les pistes reviennent.
-                let alone = shown
-                    .iter()
-                    .enumerate()
-                    .all(|(other, track)| track.muted == (other != row));
+                let kept = covered(row);
+                let alone = alone(&shown, &kept);
                 for (other, track) in shown.iter().enumerate() {
-                    mute(patch, track, !alone && other != row);
+                    mute(patch, track, !alone && !kept.contains(&other));
                 }
                 changes.push(Change::Structure);
             }
@@ -721,11 +1060,112 @@ impl PatchEditor {
         }
         let changed = before != (patch.form_text().to_owned(), patch.playback_loop())
             || reordered
+            || groups_before != patch.track_groups()
             || changes.contains(&Change::Structure);
         if synced && changed {
             self.mirror = patch.clone();
         }
         changes
+    }
+
+    /// Lignes de la frise : les pistes du morceau dans l'ordre choisi (les
+    /// autres suivent, de haut en bas), rangées par groupes.
+    fn track_rows(&mut self, patch: &Patch) -> Vec<Track> {
+        let form_text = patch.form_text().to_owned();
+        let form = patch.form();
+        let mut shown = Vec::new();
+        tracks(
+            patch,
+            &[],
+            "",
+            (&form_text, &form),
+            (&mut self.patterns, &self.sounds, patch.tempo()),
+            &mut shown,
+        );
+        let order = patch.track_order();
+        if !order.is_empty() {
+            let rank = |track: &Track| {
+                let key = track.key();
+                order.iter().position(|other| *other == key)
+            };
+            shown.sort_by_key(|track| rank(track).unwrap_or(usize::MAX));
+        }
+        arrange(patch, shown, &form)
+    }
+
+    /// Boutons de la « Box » : un par groupe de pistes et un par piste sans
+    /// groupe, dans l'ordre de la frise.
+    pub(crate) fn box_items(&mut self, patch: &Patch) -> Vec<BoxItem> {
+        let rows = self.track_rows(patch);
+        let mut items = Vec::new();
+        for (row, track) in rows.iter().enumerate() {
+            if track.member.is_some() {
+                continue;
+            }
+            let Some(id) = track.head else {
+                let key = track.key();
+                let node = patch.track_node(&key);
+                let cued = node.is_some_and(|node| node.is_cued());
+                let held = node.is_some_and(|node| node.param("start").unwrap_or(0.0) >= 0.5);
+                items.push(BoxItem {
+                    active: !cued || held || patch.launched().contains(&key),
+                    slot: BoxSlot::Track(key),
+                    title: track.title.clone(),
+                    tracks: 1,
+                    muted: track.muted,
+                });
+                continue;
+            };
+            let members = rows[row + 1..].iter().take_while(|t| t.member.is_some());
+            items.push(BoxItem {
+                slot: BoxSlot::Group(id),
+                title: track.title.clone(),
+                tracks: members.count(),
+                active: patch.track_group(id).is_some_and(|group| group.live),
+                muted: track.muted,
+            });
+        }
+        items
+    }
+
+    /// Ouvre le champ où se renomme le groupe de pistes `id`.
+    fn start_group_rename(&mut self, id: u32, patch: &Patch) {
+        if let Some(group) = patch.track_group(id) {
+            self.group_rename = Some((id, group.name.clone(), true));
+        }
+    }
+
+    /// Champ où se renomme un groupe de pistes : Entrée applique, Échap
+    /// abandonne.
+    fn rename_group(&mut self, ui: &mut Ui, patch: &mut Patch) {
+        let Some((id, mut name, fresh)) = self.group_rename.take() else {
+            return;
+        };
+        let mut open = true;
+        let mut done = false;
+        egui::Window::new("Nom du groupe")
+            .id(egui::Id::new("ear-track-group-name"))
+            .collapsible(false)
+            .resizable(false)
+            .open(&mut open)
+            .show(ui.ctx(), |ui| {
+                ui.horizontal(|ui| {
+                    let field = ui.add(egui::TextEdit::singleline(&mut name).desired_width(180.0));
+                    if fresh {
+                        field.request_focus();
+                    }
+                    let entered =
+                        field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if ui.button("Renommer").clicked() || entered {
+                        patch.rename_track_group(id, &name);
+                        done = true;
+                    }
+                });
+            });
+        let escaped = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        if open && !done && !escaped {
+            self.group_rename = Some((id, name, false));
+        }
     }
 
     /// Place la lecture à `beats` temps du début du morceau.
@@ -823,10 +1263,13 @@ impl PatchEditor {
             |name: &str| section_color(names.iter().position(|other| *other == name).unwrap_or(0));
         let small = FontId::proportional(10.5);
 
-        // Fond des pistes, une sur deux un peu plus claire.
-        for row in 0..shown.len() {
+        // Fond des pistes, une sur deux un peu plus claire ; l'en-tête d'un
+        // groupe se détache.
+        for (row, track) in shown.iter().enumerate() {
             let top = layout.row_top(row);
-            let fill = if row % 2 == 0 {
+            let fill = if track.head.is_some() {
+                visuals.widgets.inactive.bg_fill.gamma_multiply(0.45)
+            } else if row % 2 == 0 {
                 visuals.extreme_bg_color
             } else {
                 visuals
@@ -1008,6 +1451,12 @@ impl PatchEditor {
                     color.gamma_multiply(0.85 * strength),
                 );
             };
+            // Les départs de son groupe, en retrait derrière les siens.
+            if let Some((_, group)) = &track.member {
+                for &(start, end) in group.zones() {
+                    band(start, end.min(layout.bars), 0.45);
+                }
+            }
             for &(start, end) in cues.zones() {
                 band(start, end.min(layout.bars), 1.0);
             }
@@ -1117,13 +1566,29 @@ impl PatchEditor {
         painter.rect_filled(gutter, 0.0, visuals.panel_fill);
         for (row, track) in shown.iter().enumerate() {
             let center = layout.row_top(row) + ROW / 2.0;
-            let alone = shown
-                .iter()
-                .enumerate()
-                .all(|(other, track)| track.muted == (other != row));
+            let kept: Vec<usize> = match track.head {
+                Some(id) => (0..shown.len())
+                    .filter(|&other| shown[other].member.as_ref().is_some_and(|m| m.0 == id))
+                    .collect(),
+                None => vec![row],
+            };
+            let alone = alone(shown, &kept);
+            // L'en-tête d'un groupe se détache ; ses pistes sont en retrait.
+            if track.head.is_some() {
+                let band = Rect::from_min_max(
+                    pos2(gutter.left(), layout.row_top(row)),
+                    pos2(gutter.right(), layout.row_top(row) + ROW),
+                );
+                painter.rect_filled(
+                    band,
+                    0.0,
+                    visuals.widgets.inactive.bg_fill.gamma_multiply(0.6),
+                );
+            }
+            let indent = if track.member.is_some() { 10.0 } else { 0.0 };
             let states = [
                 ("M", track.muted, visuals.warn_fg_color, Spot::Mute(row)),
-                ("S", alone && shown.len() > 1, ACCENT, Spot::Solo(row)),
+                ("S", alone, ACCENT, Spot::Solo(row)),
             ];
             for (rect, (letter, active, lit, spot)) in layout.buttons(row).into_iter().zip(states) {
                 let fill = match (active, hovered == Some(&spot)) {
@@ -1144,7 +1609,7 @@ impl PatchEditor {
                     },
                 );
             }
-            let left = layout.buttons(row)[1].right() + 6.0;
+            let left = layout.buttons(row)[1].right() + 6.0 + indent;
             let name = Rect::from_min_max(
                 pos2(left, layout.row_top(row)),
                 pos2(gutter.right() - 4.0, layout.row_top(row) + ROW),
@@ -1153,16 +1618,16 @@ impl PatchEditor {
                 pos2(left, center),
                 Align2::LEFT_CENTER,
                 &track.title,
-                FontId::proportional(11.5),
-                if track.muted {
-                    visuals.weak_text_color()
-                } else {
-                    visuals.text_color()
+                FontId::proportional(if track.head.is_some() { 12.5 } else { 11.5 }),
+                match (track.muted, track.head.is_some()) {
+                    (true, _) => visuals.weak_text_color(),
+                    (false, true) => visuals.strong_text_color(),
+                    (false, false) => visuals.text_color(),
                 },
             );
         }
         // Une piste qu'on déplace : un trait là où elle tomberait.
-        if let Some(Pending::Track(_, slot)) = pending {
+        if let Some(Pending::Track(_, slot, _)) = pending {
             let y = layout.row_top(slot);
             painter.line_segment(
                 [pos2(layout.pinned.x, y), pos2(clip.right(), y)],
@@ -1458,6 +1923,218 @@ mod tests {
         assert_eq!(cues(&patch, bass), "5");
         editor.undo(&mut patch);
         assert_eq!(cues(&patch, bass), "5 7-9");
+    }
+
+    #[test]
+    fn a_dropped_row_enters_a_group_leaves_it_or_moves_it_whole() {
+        let key = |id: u64| vec![NodeId(id)];
+        // Lignes : 0 « a », 1 groupe 7, 2 « b », 3 « c », 4 « d ».
+        let items = vec![
+            Item::Track(key(1)),
+            Item::Group(7, vec![key(2), key(3)]),
+            Item::Track(key(4)),
+        ];
+        // Lâchée là où elle est, devant ou derrière elle : rien ne bouge.
+        assert_eq!(rearrange(&items, 0, 0, Some(0)), items);
+        assert_eq!(rearrange(&items, 0, 1, Some(0)), items);
+        assert_eq!(rearrange(&items, 4, 5, Some(4)), items);
+        assert_eq!(rearrange(&items, 2, 2, Some(2)), items);
+        // Une piste seule, sur une piste du groupe : elle y entre, à cette
+        // place ; sur le bas de l'en-tête, en tête du groupe.
+        let inside = rearrange(&items, 4, 3, Some(2));
+        let group = Item::Group(7, vec![key(2), key(4), key(3)]);
+        assert_eq!(inside, [Item::Track(key(1)), group]);
+        let first = rearrange(&items, 0, 2, Some(1));
+        assert_eq!(
+            first,
+            [
+                Item::Group(7, vec![key(1), key(2), key(3)]),
+                Item::Track(key(4))
+            ]
+        );
+        // Sur le haut de l'en-tête : devant le groupe, sans y entrer.
+        let before = rearrange(&items, 4, 1, Some(1));
+        assert_eq!(before[..2], [Item::Track(key(1)), Item::Track(key(4))]);
+        // Une piste du groupe change de rang, ou en sort.
+        let swapped = rearrange(&items, 2, 4, Some(3));
+        assert_eq!(swapped[1], Item::Group(7, vec![key(3), key(2)]));
+        let out = rearrange(&items, 3, 5, Some(4));
+        assert_eq!(
+            out,
+            [
+                Item::Track(key(1)),
+                Item::Group(7, vec![key(2)]),
+                Item::Track(key(4)),
+                Item::Track(key(3)),
+            ]
+        );
+        let top = rearrange(&items, 2, 0, Some(0));
+        assert_eq!(top[0], Item::Track(key(2)));
+        assert_eq!(top[2], Item::Group(7, vec![key(3)]));
+        // La dernière piste sortie, le groupe disparaît.
+        let single = vec![Item::Group(7, vec![key(2)]), Item::Track(key(4))];
+        assert_eq!(
+            rearrange(&single, 1, 3, Some(2)),
+            [Item::Track(key(4)), Item::Track(key(2))]
+        );
+        // Un groupe se déplace entier, et n'entre pas dans un autre.
+        let moved = rearrange(&items, 1, 5, Some(4));
+        assert_eq!(moved[2], Item::Group(7, vec![key(2), key(3)]));
+        let two = vec![
+            Item::Group(7, vec![key(2), key(3)]),
+            Item::Group(8, vec![key(5)]),
+        ];
+        // Lâché au milieu d'un autre, il reste après lui ; devant lui, il
+        // passe devant.
+        assert_eq!(rearrange(&two, 3, 2, Some(1)), two);
+        assert_eq!(
+            rearrange(&two, 3, 0, Some(0)),
+            [two[1].clone(), two[0].clone()]
+        );
+        assert_eq!(
+            rearrange(&two, 0, 4, Some(4)),
+            [two[1].clone(), two[0].clone()]
+        );
+    }
+
+    #[test]
+    fn grouped_tracks_share_the_cues_set_on_their_group() {
+        let (mut patch, [bass, lead, drums]) = song();
+        patch.set_form(String::new()).unwrap();
+        let group = patch.group_tracks(&[vec![bass], vec![lead]]).unwrap();
+        let mut editor = editor(&patch);
+        let ctx = egui::Context::default();
+        draw(&ctx, &mut editor, &mut patch, Vec::new());
+        let drawn = draw(&ctx, &mut editor, &mut patch, Vec::new());
+        // L'en-tête du groupe, ses pistes, puis la piste restée seule.
+        let rows = ["Groupe 1", "Basse", "Chant", "Percussions"].map(|title| drawn.find(title));
+        assert!(
+            rows.windows(2).all(|pair| pair[0].y < pair[1].y),
+            "{rows:?}"
+        );
+        assert!(
+            rows[1].x > rows[3].x,
+            "les pistes du groupe sont en retrait"
+        );
+        // Un clic dans les mesures du groupe : son départ, que ses pistes
+        // suivent.
+        let bar = |number: &str| drawn.find(number).x + 2.0;
+        let changes = click(
+            &ctx,
+            &mut editor,
+            &mut patch,
+            pos2(bar("3"), rows[0].y + 4.0),
+        );
+        assert_eq!(changes, [Change::Structure]);
+        assert_eq!(patch.track_group(group).unwrap().cues().write(), "3");
+        let shown = editor.track_rows(&patch);
+        assert_eq!(shown[0].head, Some(group));
+        assert_eq!(shown[1].runs.len(), 1);
+        assert_eq!(shown[1].runs[0].start, 8.0);
+        // Les percussions, glissées par leur nom sur une piste du groupe : elles
+        // y entrent, et attendent désormais son départ.
+        let button = |at: Pos2, pressed| Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let mut drag = |patch: &mut Patch, from: Pos2, to: Pos2| {
+            draw(&ctx, &mut editor, patch, vec![Event::PointerMoved(from)]);
+            draw(&ctx, &mut editor, patch, vec![button(from, true)]);
+            draw(&ctx, &mut editor, patch, vec![Event::PointerMoved(to)]);
+            draw(&ctx, &mut editor, patch, vec![Event::PointerMoved(to)]);
+            draw(&ctx, &mut editor, patch, vec![button(to, false)]).changes
+        };
+        let name = |at: Pos2| pos2(at.x + 3.0, at.y + 4.0);
+        let changes = drag(&mut patch, name(rows[3]), pos2(rows[2].x, rows[2].y + 4.0));
+        assert_eq!(changes, [Change::Structure]);
+        let tracks = &patch.track_group(group).unwrap().tracks;
+        assert_eq!(tracks, &[vec![bass], vec![drums], vec![lead]]);
+        assert!(patch.node(drums).unwrap().is_cued());
+        // La basse, glissée sous la dernière ligne : elle sort du groupe.
+        let changes = drag(
+            &mut patch,
+            name(rows[1]),
+            pos2(rows[1].x, rows[3].y + ROW + 6.0),
+        );
+        assert_eq!(changes, [Change::Structure]);
+        let tracks = &patch.track_group(group).unwrap().tracks;
+        assert_eq!(tracks, &[vec![drums], vec![lead]]);
+        assert_eq!(patch.track_order().last(), Some(&vec![bass]));
+    }
+
+    #[test]
+    fn the_box_has_a_button_for_each_group_and_each_lone_track() {
+        let (mut patch, [bass, lead, drums]) = song();
+        let group = patch.group_tracks(&[vec![bass], vec![lead]]).unwrap();
+        let mut editor = editor(&patch);
+        let items = editor.box_items(&patch);
+        let slots: Vec<&BoxSlot> = items.iter().map(|item| &item.slot).collect();
+        assert_eq!(
+            slots,
+            [&BoxSlot::Group(group), &BoxSlot::Track(vec![drums])]
+        );
+        assert_eq!((items[0].title.as_str(), items[0].tracks), ("Groupe 1", 2));
+        // Le groupe attend ; les percussions tournent en boucle : leur
+        // bouton est allumé.
+        assert_eq!((items[0].active, items[1].active), (false, true));
+        // Un clic sur le groupe tient son départ, un autre le lâche.
+        crate::launch::toggle(&mut patch, &items[0]);
+        assert!(patch.track_group(group).unwrap().live);
+        let items = editor.box_items(&patch);
+        assert!(items[0].active);
+        crate::launch::toggle(&mut patch, &items[0]);
+        assert!(!patch.track_group(group).unwrap().live);
+        // Un clic sur la piste allumée l'arrête : elle attend désormais. Un
+        // autre la relance.
+        crate::launch::toggle(&mut patch, &items[1]);
+        assert!(patch.node(drums).unwrap().is_cued());
+        let items = editor.box_items(&patch);
+        assert!(!items[1].active);
+        crate::launch::toggle(&mut patch, &items[1]);
+        assert_eq!(patch.launched(), [vec![drums]]);
+        assert!(editor.box_items(&patch)[1].active);
+
+        // Dessinée, un clic sur un bouton le lance ; Annuler le rend.
+        let ctx = egui::Context::default();
+        let show = |editor: &mut PatchEditor, patch: &mut Patch, events: Vec<Event>| {
+            let mut changes = Vec::new();
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 900.0))),
+                events,
+                ..Default::default()
+            };
+            let output = ctx.run(input, |ctx| {
+                egui::SidePanel::right("ear-box")
+                    .default_width(800.0)
+                    .show(ctx, |ui| changes.extend(editor.launch_box(ui, patch)));
+                egui::CentralPanel::default()
+                    .show(ctx, |ui| changes.extend(editor.show(ui, patch)));
+            });
+            let texts = output.shapes.iter().filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some((text.galley.text().to_owned(), text.pos)),
+                _ => None,
+            });
+            (changes, texts.collect::<Vec<_>>())
+        };
+        show(&mut editor, &mut patch, Vec::new());
+        let (_, texts) = show(&mut editor, &mut patch, Vec::new());
+        let at = texts.iter().find(|(text, _)| text == "Groupe 1").unwrap().1 + vec2(2.0, 2.0);
+        let button = |pressed| Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        show(&mut editor, &mut patch, vec![Event::PointerMoved(at)]);
+        show(&mut editor, &mut patch, vec![button(true)]);
+        let (changes, _) = show(&mut editor, &mut patch, vec![button(false)]);
+        assert_eq!(changes, [Change::Structure]);
+        assert!(patch.track_group(group).unwrap().live);
+        show(&mut editor, &mut patch, Vec::new());
+        editor.undo(&mut patch);
+        assert!(!patch.track_group(group).unwrap().live);
     }
 
     #[test]

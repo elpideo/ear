@@ -376,6 +376,14 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   seule. Un double-clic sur le nom d'une piste montre son module sur le
   plan de travail, en ouvrant son groupe s'il le faut ; glisser ce nom
   déplace la piste parmi les autres, et l'ordre est gardé avec le projet.
+  Un clic droit sur une piste, « Grouper », la met dans un **groupe de
+  pistes** dont l'en-tête se place au-dessus d'elle ; glisser le nom d'une
+  autre piste sur le groupe l'y ajoute, le glisser ailleurs l'en sort (un
+  groupe ne contient pas d'autre groupe). Un double-clic sur le nom du
+  groupe le renomme, un clic droit le renomme ou le défait. Une piste
+  groupée attend son départ : les départs posés dans les mesures du groupe
+  lancent toutes ses pistes, en plus des leurs, et « M » et « S » de
+  l'en-tête coupent ou isolent le groupe entier.
   « − » et « + », ou Ctrl + molette (⌘ + molette) sur la frise, la
   réduisent ou la grossissent ; pendant la lecture, elle défile pour garder
   la position de lecture à l'écran. La frise s'affiche d'elle-même dès que
@@ -425,6 +433,15 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   ligne de l'enregistreur, sans module à poser. « Exporter en 5.1… » fait
   de même, sur six canaux, pour la « Sortie 5.1 ». Sans forme ni source de
   notes, l'export dure trente secondes. Application autonome seulement.
+- La **Box** (« ▦ Box », à côté de « ▤ Frise ») occupe la moitié droite du
+  plan de travail, et s'élargit en tirant son bord. Elle montre un bouton
+  carré par groupe de pistes et par piste sans groupe, à la manière d'une
+  grille de lancement. Un clic allume le bouton : ses pistes partent au
+  début de la prochaine mesure et reprennent tant qu'il est allumé ; un clic
+  sur un bouton allumé les arrête au début de la prochaine mesure. Une piste
+  lancée ou arrêtée ainsi attend désormais son départ (« Attend » se
+  coche). Les boutons se rangent en les glissant, et leur ordre est gardé
+  avec le projet. Application autonome seulement.
 - Le module « Bande son » joue un fichier son (WAV, MP3, Ogg Vorbis, FLAC)
   calé sur le morceau : une ambiance, une voix, une prise. « Choisir… »
   ouvre le sélecteur de fichiers. « Début » dit où le son commence dans le

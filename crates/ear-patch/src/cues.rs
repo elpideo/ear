@@ -136,6 +136,15 @@ impl Cues {
         self.zones.insert(at, (start, end));
     }
 
+    /// Ces départs et ceux de `other`, réunis.
+    pub fn union(&self, other: &Cues) -> Cues {
+        let mut all = self.clone();
+        for &(start, end) in &other.zones {
+            all.add(start, end);
+        }
+        all
+    }
+
     /// Un clic sur la mesure `bar` : il y pose un départ, ou retire la suite
     /// qui s'y trouve.
     pub fn toggle(&mut self, bar: u64) {

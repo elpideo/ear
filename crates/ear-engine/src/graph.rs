@@ -1,8 +1,10 @@
 //! Compilation d'un patch en graphe exécutable.
 
+use std::collections::HashMap;
+
 use ear_patch::{
     KEYBOARD_VOICES, MACRO_COUNT, MAX_VOICES, ModuleKind, Node, NodeId, Param, Patch, PatchError,
-    Pattern, SEQUENCER_CHORDS, SignalKind,
+    Pattern, SEQUENCER_CHORDS, SignalKind, TrackStart,
 };
 
 use crate::dsp::{Context, MAX_BLOCK, MAX_INPUTS, MAX_OUTPUTS, Played, Processor, Tempo, Voice};
@@ -500,6 +502,14 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
     // Un motif écrit par sections se déroule sur la forme du morceau, celle
     // du patch principal, où que soit son module.
     let form = patch.form();
+    // Départs que les pistes reçoivent de leur groupe ou de la « Box ».
+    let mut starts: HashMap<FlatId, TrackStart> = HashMap::new();
+    let grouped = patch.track_groups().iter().flat_map(|group| &group.tracks);
+    for key in grouped.chain(patch.launched()) {
+        if let (Some((id, path)), Some(start)) = (key.split_last(), patch.track_start(key)) {
+            starts.insert(flat_id_at(path, *id), start);
+        }
+    }
     let patterns: Vec<Pattern> = flat
         .nodes
         .iter()
@@ -643,7 +653,14 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
         let segments = node.segments_in(form.bar());
         let pattern = &patterns[nodes.len()];
         let pattern_notes = node.played_from(pattern);
-        let cues = node.cues();
+        // Ses départs, et ceux que lui donnent le groupe de sa piste ou son
+        // bouton de la « Box ».
+        let start = starts.get(&flat_node.id);
+        let cues = match start {
+            Some(start) => node.cues().union(&start.zones),
+            None => node.cues(),
+        };
+        let launch = start.is_some_and(|start| start.launch);
         let cue_texts = node.cue_texts(&form);
         nodes.push(GraphNode {
             id: flat_node.id,
@@ -671,6 +688,7 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
                         voice,
                     );
                     processor.set_cues(node.is_cued(), cues.zones(), &cue_texts, form.bar());
+                    processor.set_launch(launch);
                     processor
                 })
                 .collect(),

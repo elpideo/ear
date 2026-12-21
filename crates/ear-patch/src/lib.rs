@@ -21,6 +21,7 @@ mod program;
 mod repeats;
 mod script;
 mod sound;
+mod tracks;
 
 use std::collections::BTreeMap;
 
@@ -58,6 +59,7 @@ pub use program::{
 };
 pub use script::{ScriptError, from_script, to_script};
 pub use sound::SoundRegion;
+pub use tracks::{BoxSlot, TrackGroup, TrackKey, TrackStart};
 
 /// Version courante du format de patch sérialisé.
 ///
@@ -528,6 +530,14 @@ pub struct Patch {
     /// celui du patch principal compte.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     tracks: Vec<Vec<NodeId>>,
+    /// Groupes de pistes, pistes lancées depuis la « Box » et ordre de ses
+    /// boutons (voir [`TrackGroup`]). Seuls ceux du patch principal comptent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    track_groups: Vec<TrackGroup>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    launched: Vec<TrackKey>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    box_order: Vec<BoxSlot>,
 }
 
 /// Tempo d'un patch neuf, en battements par minute.
@@ -636,6 +646,12 @@ struct RawPatch {
     signature: TimeSignature,
     #[serde(default)]
     tracks: Vec<Vec<NodeId>>,
+    #[serde(default)]
+    track_groups: Vec<TrackGroup>,
+    #[serde(default)]
+    launched: Vec<TrackKey>,
+    #[serde(default)]
+    box_order: Vec<BoxSlot>,
 }
 
 impl RawPatch {
@@ -779,6 +795,9 @@ impl TryFrom<RawPatch> for Patch {
             signature: TimeSignature::new(raw.signature.count, raw.signature.unit)
                 .unwrap_or_default(),
             tracks: raw.tracks,
+            track_groups: raw.track_groups,
+            launched: raw.launched,
+            box_order: raw.box_order,
         };
         if patch.macros.len() < MACRO_COUNT {
             patch.macros.resize(MACRO_COUNT, None);
@@ -813,6 +832,9 @@ impl Patch {
             form: String::new(),
             signature: TimeSignature::default(),
             tracks: Vec::new(),
+            track_groups: Vec::new(),
+            launched: Vec::new(),
+            box_order: Vec::new(),
         }
     }
 
@@ -901,18 +923,49 @@ impl Patch {
         if !form.is_empty() {
             return Some(form.bars());
         }
-        self.sources_bars(&form, self.tempo())
+        self.sources_bars(&form, self.tempo(), self, &mut Vec::new())
             .map(|bars| bars.min(MAX_SONG_BARS))
     }
 
     /// Mesures que prennent les sources de notes de ce patch et de ses
-    /// groupes, sans forme.
-    fn sources_bars(&self, form: &Form, tempo: f32) -> Option<u64> {
+    /// groupes, sans forme. `root` : le patch principal, qui porte les
+    /// groupes de pistes ; `path` : les groupes de modules traversés.
+    fn sources_bars(
+        &self,
+        form: &Form,
+        tempo: f32,
+        root: &Patch,
+        path: &mut Vec<NodeId>,
+    ) -> Option<u64> {
         let bar = form.bar();
         let bars = |beats: f64| (beats / bar - 1e-9).ceil().max(1.0) as u64;
-        let of = |node: &Node| {
+        let mut of = |node: &Node| {
+            path.push(node.id);
+            let found = self.source_bars(node, form, tempo, root, path, &bars);
+            path.pop();
+            found
+        };
+        let mut longest = None;
+        for node in &self.nodes {
+            longest = longest.max(of(node));
+        }
+        longest
+    }
+
+    /// Mesures que prend le module `node`, au bout de `path`.
+    fn source_bars(
+        &self,
+        node: &Node,
+        form: &Form,
+        tempo: f32,
+        root: &Patch,
+        path: &mut Vec<NodeId>,
+        bars: &dyn Fn(f64) -> u64,
+    ) -> Option<u64> {
+        let bar = form.bar();
+        {
             if let Some(inner) = node.inner() {
-                return inner.sources_bars(form, tempo);
+                return inner.sources_bars(form, tempo, root, path);
             }
             if !node.kind.plays_pattern() && !node.kind.takes_cues() {
                 return None;
@@ -926,12 +979,14 @@ impl Patch {
             if !node.is_cued() {
                 return Some(bars(length));
             }
-            let runs = node
-                .cues()
-                .runs(&node.cue_texts(form), length, bar, MAX_SONG_BARS);
+            // Ses départs, et ceux de son groupe de pistes.
+            let mut cues = node.cues();
+            if let Some(start) = root.track_start(path) {
+                cues = cues.union(&start.zones);
+            }
+            let runs = cues.runs(&node.cue_texts(form), length, bar, MAX_SONG_BARS);
             Some(runs.last().map_or(1, |run| bars(run.start + run.length)))
-        };
-        self.nodes.iter().filter_map(of).max()
+        }
     }
 
     /// Règle la boucle de lecture ; les mesures sont ramenées dans leurs

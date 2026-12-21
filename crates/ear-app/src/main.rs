@@ -248,6 +248,8 @@ struct EarApp {
     song: Option<(Patch, Option<u64>)>,
     /// Frise affichée ou non, quand l'utilisateur l'a choisi.
     timeline: Option<bool>,
+    /// La « Box » est affichée, à droite du plan de travail.
+    launch_box: bool,
     /// Position d'où part la lecture, en temps : un moteur rouvert la
     /// reçoit de nouveau.
     start: f64,
@@ -306,6 +308,7 @@ impl EarApp {
             sent_end: None,
             song: None,
             timeline: None,
+            launch_box: false,
             start: 0.0,
             remote: {
                 let _ = std::fs::create_dir_all(data_dir());
@@ -942,6 +945,13 @@ impl eframe::App for EarApp {
                     if toggle.changed() {
                         self.timeline = Some(timeline);
                     }
+                    ui.toggle_value(&mut self.launch_box, "▦ Box")
+                        .on_hover_text(
+                            "La « Box », à droite du plan de travail : un bouton carré par groupe \
+                         de pistes et par piste sans groupe. Un clic lance le bouton au début \
+                         de la prochaine mesure, et il reprend tant qu'il est allumé ; un \
+                         autre clic l'arrête à la prochaine mesure.",
+                        );
                     ui.separator();
                     let left = egui::Layout::left_to_right(egui::Align::Center);
                     ui.with_layout(left, |ui| {
@@ -967,6 +977,16 @@ impl eframe::App for EarApp {
                 .min_height(80.0)
                 .show(ctx, |ui| self.editor.timeline(ui, &mut self.patch));
             changes.extend(timeline.inner);
+        }
+        if self.launch_box {
+            // La moitié droite du plan de travail, d'office.
+            let half = ctx.available_rect().width() / 2.0;
+            let launch_box = egui::SidePanel::right("ear-box")
+                .resizable(true)
+                .default_width(half)
+                .min_width(120.0)
+                .show(ctx, |ui| self.editor.launch_box(ui, &mut self.patch));
+            changes.extend(launch_box.inner);
         }
         changes.extend(
             egui::CentralPanel::default()

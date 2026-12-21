@@ -1311,6 +1311,37 @@ fn a_pattern_that_waits_plays_only_on_its_cues() {
 }
 
 #[test]
+fn a_track_plays_on_the_cues_of_its_group_and_of_its_button() {
+    let playing = Transport {
+        playing: true,
+        tempo: 120.0,
+        beats: 0.0,
+    };
+    let (mut patch, pattern) = pattern_patch("c4", "gate");
+    let gates = |patch: &Patch| -> Vec<bool> {
+        let gate = render_with(patch, SR, 12.0, &[], playing).unwrap();
+        let middle = |bar: usize| gate[(bar * 2 + 1) * SR as usize];
+        (0..6).map(|bar| middle(bar) > 0.5).collect()
+    };
+    // Groupée, la piste attend ; les départs du groupe s'ajoutent aux siens.
+    let group = patch.group_tracks(&[vec![pattern]]).unwrap();
+    assert_eq!(gates(&patch), [false; 6]);
+    patch.set_cues(pattern, "2").unwrap();
+    let cues = ear_patch::Cues::parse("4-5").unwrap();
+    patch.set_track_group_cues(group, &cues);
+    assert_eq!(gates(&patch), [false, true, false, true, true, false]);
+    // Le départ du groupe, tenu depuis la « Box » : elle joue en boucle.
+    patch.set_track_group_live(group, true);
+    assert_eq!(gates(&patch), [true; 6]);
+    // Sortie du groupe, elle n'a plus que ses départs ; lancée seule depuis
+    // la « Box », elle joue de nouveau en boucle.
+    patch.ungroup_track(&[pattern]);
+    assert_eq!(gates(&patch), [false, true, false, false, false, false]);
+    patch.launch_track(&[pattern], true);
+    assert_eq!(gates(&patch), [true; 6]);
+}
+
+#[test]
 fn a_cue_starts_the_section_it_is_given_in() {
     let playing = Transport {
         playing: true,

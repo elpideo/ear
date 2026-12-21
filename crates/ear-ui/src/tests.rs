@@ -2968,3 +2968,42 @@ fn the_soundtrack_window_places_the_start_and_the_end_under_the_playhead() {
     assert_eq!(node.param("offset"), Some(-2.0));
     assert_eq!(node.param("length"), Some(8.0));
 }
+
+#[test]
+fn the_workspace_never_paints_over_a_panel_beside_it() {
+    // Un panneau à droite qui ne laisse que 400 points au plan de travail :
+    // moins que ce que demande la barre d'outils.
+    let mut patch = Patch::default_synth();
+    let mut editor = editor(&patch);
+    let ctx = egui::Context::default();
+    let mut widest = 0.0f32;
+    for _ in 0..3 {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 900.0),
+            )),
+            ..Default::default()
+        };
+        let output = ctx.run(input, |ctx| {
+            egui::SidePanel::right("ear-test-side")
+                .exact_width(1200.0)
+                .show(ctx, |_| {});
+            egui::CentralPanel::default().show(ctx, |ui| {
+                editor.show(ui, &mut patch);
+            });
+        });
+        let central = output.shapes.iter().filter(|shape| {
+            let bounds = shape.shape.visual_bounding_rect();
+            bounds.is_positive() && shape.clip_rect.left() < 380.0
+        });
+        widest = central.fold(0.0, |widest, shape| {
+            let seen = shape
+                .shape
+                .visual_bounding_rect()
+                .intersect(shape.clip_rect);
+            widest.max(seen.right())
+        });
+    }
+    assert!(widest > 100.0 && widest <= 401.0, "{widest}");
+}

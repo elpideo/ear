@@ -1655,6 +1655,20 @@ pub(crate) fn show_general_help(ui: &mut Ui) {
          elle défile pour garder la position de lecture à l'écran. Sur la piste d'un \
          module qui attend son départ, un clic pose ou retire un départ et un glisser le \
          tient sur plusieurs mesures ; la lecture se place alors par la règle des mesures.",
+        "Groupes de pistes : un clic droit sur une piste de la frise, « Grouper », la met \
+         dans un groupe neuf, dont l'en-tête prend place au-dessus d'elle. Glisser le nom \
+         d'une autre piste sur le groupe l'y ajoute ; le glisser ailleurs l'en sort ; un \
+         groupe ne contient pas d'autre groupe. Double-clic sur le nom du groupe : le \
+         renommer ; clic droit : le renommer ou le défaire. Une piste groupée attend son \
+         départ (« Attend » se coche) : les départs posés dans les mesures du groupe \
+         lancent toutes ses pistes, en plus des leurs. « M » et « S » de l'en-tête coupent \
+         ou isolent tout le groupe.",
+        "« ▦ Box », à côté de « ▤ Frise » : à droite du plan de travail, un bouton carré \
+         par groupe de pistes et par piste sans groupe. Un clic allume le bouton : ses \
+         pistes partent au début de la prochaine mesure et reprennent tant qu'il est \
+         allumé. Un clic sur un bouton allumé les arrête au début de la prochaine mesure. \
+         Une piste lancée ou arrêtée ainsi attend désormais son départ. Glisser un bouton \
+         le range parmi les autres ; le bord gauche du panneau se tire pour l'élargir.",
         "Dans un Motif ou des Percussions, une ligne « A: » ouvre ce que le module joue dans \
          la section A du morceau. Changer la forme suffit alors à réarranger le morceau.",
         "Le bouton « 4/4 » de la barre de lecture règle le chiffrage de mesure : les \

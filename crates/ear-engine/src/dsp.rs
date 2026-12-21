@@ -1209,14 +1209,27 @@ impl Processor {
     /// mesures où il est donné d'avance (voir [`ear_patch::Cues`]) et le
     /// texte lancé selon la mesure ; sans effet ailleurs.
     pub fn set_cues(&mut self, cued: bool, zones: &[(u64, u64)], texts: &[CueText], bar: f64) {
+        if let Some(cue) = self.cue_mut() {
+            cue.set(cued, zones, texts, bar);
+        }
+    }
+
+    /// Tient le départ du module depuis le groupe de sa piste ou son bouton
+    /// de la « Box » (voir [`ear_patch::TrackStart`]) ; sans effet ailleurs.
+    pub fn set_launch(&mut self, launch: bool) {
+        if let Some(cue) = self.cue_mut() {
+            cue.set_launch(launch);
+        }
+    }
+
+    /// Le départ d'un module qui peut l'attendre.
+    fn cue_mut(&mut self) -> Option<&mut Cue> {
         match self {
-            Processor::Pattern(roll) | Processor::PianoRoll(roll) => {
-                roll.cue.set(cued, zones, texts, bar);
-            }
-            Processor::Sequencer(sequencer) => sequencer.cue.set(cued, zones, texts, bar),
-            Processor::Percussion(percussion) => percussion.cue.set(cued, zones, texts, bar),
-            Processor::Soundtrack(soundtrack) => soundtrack.cue.set(cued, zones, texts, bar),
-            _ => {}
+            Processor::Pattern(roll) | Processor::PianoRoll(roll) => Some(&mut roll.cue),
+            Processor::Sequencer(sequencer) => Some(&mut sequencer.cue),
+            Processor::Percussion(percussion) => Some(&mut percussion.cue),
+            Processor::Soundtrack(soundtrack) => Some(&mut soundtrack.cue),
+            _ => None,
         }
     }
 
@@ -1428,6 +1441,7 @@ impl Processor {
             (Processor::Wavetable(new), Processor::Wavetable(old)) => new.adopt(old),
             (Processor::Harmonics(new), Processor::Harmonics(old)) => new.adopt(old),
             (Processor::FilteredNoise(new), Processor::FilteredNoise(old)) => new.adopt(old),
+            (Processor::Soundtrack(new), Processor::Soundtrack(old)) => new.adopt(old),
             _ => {}
         }
     }

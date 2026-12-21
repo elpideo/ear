@@ -420,3 +420,53 @@ fn a_meter_reads_the_level_of_what_goes_through_it_and_changes_nothing() {
     assert!(expected.iter().any(|x| x.abs() > 0.1));
     assert_eq!(through, expected);
 }
+
+#[test]
+fn a_soundtrack_released_from_the_box_plays_to_the_end_of_its_bar() {
+    // Dix secondes d'un son constant.
+    let path = std::env::temp_dir().join(format!("ear-swap-{}.wav", std::process::id()));
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: SR as u32,
+        bits_per_sample: 32,
+        sample_format: hound::SampleFormat::Float,
+    };
+    let mut writer = hound::WavWriter::create(&path, spec).unwrap();
+    for _ in 0..10 * SR as usize {
+        writer.write_sample(0.5f32).unwrap();
+    }
+    writer.finalize().unwrap();
+    let mut patch = Patch::new();
+    let track = patch.add_node(ModuleKind::Soundtrack, [0.0, 0.0]);
+    let out = patch.add_node(ModuleKind::Output, [300.0, 0.0]);
+    patch.set_param(out, "volume", 1.0).unwrap();
+    patch
+        .set_sample(track, Some(path.display().to_string()))
+        .unwrap();
+    patch
+        .connect(PortRef::new(track, "out"), PortRef::new(out, "in"))
+        .unwrap();
+    // Lancée depuis la « Box » : elle joue dès la première mesure (deux
+    // secondes à 120).
+    patch.launch_track(&[track], true);
+    let (mut handle, mut engine) = engine(SR);
+    engine.install(compile(&patch).unwrap());
+    handle.set_playback(true, 120.0).unwrap();
+    let second = SR as usize / BLOCK;
+    let mut heard = run(&mut engine, 5 * second / 2);
+    // Le bouton éteint au milieu de la deuxième mesure : le patch est
+    // recompilé, le son va au bout de la mesure, puis se tait.
+    patch.launch_track(&[track], false);
+    handle.set_patch(&patch).unwrap();
+    heard.extend(run(&mut engine, 3 * second));
+    let _ = std::fs::remove_file(&path);
+    let at = |seconds: f32| heard[(seconds * SR) as usize].abs();
+    assert!(at(1.0) > 0.4, "{}", at(1.0));
+    assert!(at(2.6) > 0.4, "coupé dès le clic : {}", at(2.6));
+    assert!(
+        at(3.8) > 0.4,
+        "coupé avant la fin de la mesure : {}",
+        at(3.8)
+    );
+    assert!(at(4.3) < 1e-3, "encore là après la mesure : {}", at(4.3));
+}
