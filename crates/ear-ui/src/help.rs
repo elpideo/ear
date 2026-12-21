@@ -1640,7 +1640,9 @@ pub(crate) fn show_general_help(ui: &mut Ui) {
         "« Fichier › Exporter en WAV… » : écrit dans un fichier WAV stéréo ce qui arrive aux \
          modules « Sortie », d'un bout à l'autre du morceau, puis ce qu'il faut aux dernières \
          notes pour s'éteindre ; le calcul prend quelques secondes et ne fait rien entendre. \
-         « Exporter en 5.1… » fait de même, sur six canaux, pour la « Sortie 5.1 ». Ce qu'on \
+         « Exporter en MP3… » et « Exporter en Ogg Vorbis… » écrivent le même morceau dans \
+         un fichier compressé, bien plus léger. \
+         « Exporter en 5.1… » fait de même que le WAV, sur six canaux, pour la « Sortie 5.1 ». Ce qu'on \
          joue au clavier n'y est pas ; sans forme ni source de notes, l'export dure trente \
          secondes. Application autonome seulement.",
         "« ▤ Frise », en haut à droite : la frise du morceau, en bas. Sa première ligne \

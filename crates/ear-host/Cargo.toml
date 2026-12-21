@@ -14,6 +14,11 @@ ear-patch.workspace = true
 ear-ui.workspace = true
 dirs = "6"
 hound = "3.5"
+mp3lame-encoder = "0.3"
+vorbis_rs = "0.5"
+
+[dev-dependencies]
+ear-sound.workspace = true
 
 [lints]
 workspace = true

@@ -430,8 +430,11 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
 - « Fichier › Exporter en WAV… » écrit dans un fichier WAV stéréo ce qui
   arrive aux modules « Sortie », d'un bout à l'autre du morceau, puis ce
   qu'il faut aux dernières notes pour s'éteindre : c'est le rendu hors
-  ligne de l'enregistreur, sans module à poser. « Exporter en 5.1… » fait
-  de même, sur six canaux, pour la « Sortie 5.1 ». Sans forme ni source de
+  ligne de l'enregistreur, sans module à poser. « Exporter en MP3… » et
+  « Exporter en Ogg Vorbis… » écrivent le même morceau dans un fichier
+  compressé, bien plus léger (MP3 à 256 kbit/s, Ogg Vorbis de qualité
+  équivalente). « Exporter en 5.1… » fait de même que le WAV, sur six
+  canaux, pour la « Sortie 5.1 ». Sans forme ni source de
   notes, l'export dure trente secondes. Application autonome seulement.
 - La **Box** (« ▦ Box », à côté de « ▤ Frise ») occupe la moitié droite du
   plan de travail, et s'élargit en tirant son bord. Elle montre un bouton

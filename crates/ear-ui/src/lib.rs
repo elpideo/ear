@@ -271,6 +271,7 @@ pub enum RecorderRequest {
     Render(RecorderKey),
     /// Écrire dans `file` ce qui arrive aux sorties du patch, d'un bout à
     /// l'autre du morceau : en stéréo, ou sur les six canaux du 5.1.
+    /// L'extension de `file` dit le format : WAV, MP3 ou Ogg Vorbis.
     Export {
         file: PathBuf,
         surround: bool,
@@ -313,8 +314,35 @@ enum DialogPurpose {
     Sound { path: Vec<NodeId>, node: NodeId },
     /// Fichier où écrire le patch courant.
     SavePatch,
-    /// Fichier WAV où écrire le morceau : en stéréo, ou en 5.1.
-    Export { surround: bool },
+    /// Fichier où écrire le morceau : en stéréo, ou en 5.1 (WAV seulement).
+    Export { surround: bool, format: SongFormat },
+}
+
+/// Format d'un morceau exporté.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SongFormat {
+    Wav,
+    Mp3,
+    Ogg,
+}
+
+impl SongFormat {
+    fn extension(self) -> &'static str {
+        match self {
+            SongFormat::Wav => "wav",
+            SongFormat::Mp3 => "mp3",
+            SongFormat::Ogg => "ogg",
+        }
+    }
+
+    /// Nom du format, tel qu'il se lit dans le menu.
+    fn name(self) -> &'static str {
+        match self {
+            SongFormat::Wav => "WAV",
+            SongFormat::Mp3 => "MP3",
+            SongFormat::Ogg => "Ogg Vorbis",
+        }
+    }
 }
 
 /// Le patch, ou l'un de ses groupes, a un module « Sortie 5.1 ».
@@ -750,13 +778,13 @@ impl PatchEditor {
                     .add_filter(patches.0, patches.1)
                     .set_file_name(format!("Projet.{PATCH_EXTENSION}"))
                     .save_file(),
-                DialogPurpose::Export { surround } => rfd::FileDialog::new()
+                DialogPurpose::Export { surround, format } => rfd::FileDialog::new()
                     .set_title(match surround {
-                        true => "Exporter le morceau en 5.1",
-                        false => "Exporter le morceau en WAV",
+                        true => "Exporter le morceau en 5.1".to_owned(),
+                        false => format!("Exporter le morceau en {}", format.name()),
                     })
-                    .add_filter("Fichiers WAV", &["wav"])
-                    .set_file_name(format!("{export_name}.wav"))
+                    .add_filter(format!("Fichiers {}", format.name()), &[format.extension()])
+                    .set_file_name(format!("{export_name}.{}", format.extension()))
                     .save_file(),
             };
             let _ = sender.set(file);
@@ -863,8 +891,8 @@ impl PatchEditor {
             },
             DialogPurpose::ImportMidi => return self.import_midi(&file, patch),
             DialogPurpose::SavePatch => self.write_project(file, patch),
-            DialogPurpose::Export { surround } => {
-                let file = file.with_extension("wav");
+            DialogPurpose::Export { surround, format } => {
+                let file = file.with_extension(format.extension());
                 self.status = Some(format!("Export vers {}…", file.display()));
                 let request = RecorderRequest::Export { file, surround };
                 self.recorder_requests.push(request);
@@ -1555,8 +1583,26 @@ impl PatchEditor {
                          Ce qu'on joue au clavier n'y est pas.",
                     );
                     if wav.clicked() {
-                        self.open_dialog(DialogPurpose::Export { surround: false });
+                        self.open_dialog(DialogPurpose::Export {
+                            surround: false,
+                            format: SongFormat::Wav,
+                        });
                         ui.close_menu();
+                    }
+                    for format in [SongFormat::Mp3, SongFormat::Ogg] {
+                        let button = ui
+                            .button(format!("Exporter en {}…", format.name()))
+                            .on_hover_text(
+                                "Le même morceau, en stéréo, dans un fichier compressé : bien \
+                                 plus léger que le WAV, pour l'envoyer ou l'écouter ailleurs.",
+                            );
+                        if button.clicked() {
+                            self.open_dialog(DialogPurpose::Export {
+                                surround: false,
+                                format,
+                            });
+                            ui.close_menu();
+                        }
                     }
                     let surround = has_surround_output(patch);
                     let button = egui::Button::new("Exporter en 5.1…");
@@ -1568,7 +1614,10 @@ impl PatchEditor {
                         )
                         .on_disabled_hover_text("Le patch n'a pas de module « Sortie 5.1 ».");
                     if wide.clicked() {
-                        self.open_dialog(DialogPurpose::Export { surround: true });
+                        self.open_dialog(DialogPurpose::Export {
+                            surround: true,
+                            format: SongFormat::Wav,
+                        });
                         ui.close_menu();
                     }
                 }

@@ -2,6 +2,7 @@
 //! l'application autonome : les modifications faites dans l'éditeur partent
 //! vers le moteur, les mesures du moteur reviennent vers l'éditeur.
 
+mod encode;
 mod recorder;
 
 use std::collections::{HashMap, HashSet};

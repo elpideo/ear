@@ -15,6 +15,8 @@ use std::time::Duration;
 use ear_engine::{
     MeterBank, flat_id_at, meter_layout, render_recorder, render_song, write_wav_channels,
 };
+
+use crate::encode::write_sound;
 use ear_patch::Patch;
 use ear_ui::{RecorderKey, RecorderRequest, RecorderStatus};
 
@@ -290,6 +292,7 @@ impl Recorders {
 
     /// Écrit dans `file` ce qui arrive aux sorties du patch, d'un bout à
     /// l'autre du morceau ; sans fin connue, [`EXPORT_SECONDS`] secondes.
+    /// L'extension du fichier dit le format : WAV, MP3 ou Ogg Vorbis.
     fn export(&self, file: PathBuf, surround: bool, patch: &Patch, tempo: f64) {
         let mut shared = self.lock();
         if shared.exporting {
@@ -307,9 +310,7 @@ impl Recorders {
         std::thread::spawn(move || {
             let result = render_song(&patch, sample_rate, EXPORT_SECONDS, end, tempo, surround)
                 .map_err(|e| e.to_string())
-                .and_then(|channels| {
-                    write_wav_channels(&file, &channels, sample_rate).map_err(|e| e.to_string())
-                });
+                .and_then(|channels| write_sound(&file, &channels, sample_rate));
             let mut shared = shared.lock().unwrap_or_else(|e| e.into_inner());
             shared.exporting = false;
             shared.export_message = Some(match result {
@@ -600,6 +601,35 @@ mod tests {
             assert!((2..11).contains(&seconds), "{name} : {seconds} s");
             let peak = reader.into_samples::<f32>().map(|x| x.unwrap().abs());
             assert!(peak.fold(0.0, f32::max) > 0.1, "{name}");
+        }
+        // Les formats compressés : un fichier que le lecteur de la bande son
+        // relit, de la durée du morceau et bien plus léger que le WAV.
+        let wav = std::fs::metadata(folder.join("tout.wav")).unwrap().len();
+        for name in ["tout.mp3", "tout.ogg"] {
+            let file = folder.join(name);
+            let request = RecorderRequest::Export {
+                file: file.clone(),
+                surround: false,
+            };
+            recorders.handle(request, &song, 120.0);
+            let message = loop {
+                if let Some(message) = recorders.take_export_message() {
+                    break message;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            };
+            assert!(message.starts_with("Exporté :"), "{message}");
+            let size = std::fs::metadata(&file).unwrap().len();
+            assert!(size > 10_000 && size < wav / 3, "{name} : {size}");
+            let loaded = ear_sound::load(&file).unwrap();
+            let sound = &loaded.sound;
+            let seconds = sound.seconds();
+            assert!((2.0..11.0).contains(&seconds), "{name} : {seconds} s");
+            let peak = |channel: &[f32]| channel.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+            assert!(
+                peak(&sound.left) > 0.1 && peak(&sound.right) > 0.1,
+                "{name}"
+            );
         }
         std::fs::remove_dir_all(folder).unwrap();
     }
