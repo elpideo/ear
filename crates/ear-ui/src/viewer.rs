@@ -7,7 +7,9 @@ use ear_patch::{
     SEQUENCER_FIRST_STEP_PARAM, SEQUENCER_STEPS, SignalKind, ValueKind, read_program,
 };
 use egui::{Align, Color32, Layout, Painter, Pos2, Rect, Style, Ui, Vec2, pos2, vec2};
-use egui_snarl::ui::{AnyPins, PinInfo, PinWireInfo, SnarlPin, SnarlStyle, SnarlViewer};
+use egui_snarl::ui::{
+    AnyPins, BackgroundPattern, PinInfo, PinWireInfo, SnarlPin, SnarlStyle, SnarlViewer, Viewport,
+};
 use egui_snarl::{InPin, InPinId, NodeId as SnarlId, OutPin, OutPinId, Snarl};
 
 use std::collections::HashMap;
@@ -869,7 +871,15 @@ pub(crate) struct Viewer<'a> {
     pub ribbons: &'a HashMap<NodeId, Color32>,
     /// Ce que montre chaque mixeur dessiné dans cette image.
     pub mixers: HashMap<NodeId, MixerView>,
+    /// Place gardée aux panneaux, entre le fond et les modules : de quoi
+    /// la peindre, et l'échelle de la vue (voir [`Viewer::draw_panels`]).
+    pub panel_slot: Option<(Painter, egui::layers::ShapeIdx, f32)>,
 }
+
+/// Marge d'un panneau autour de ses modules, et place de son nom au-dessus,
+/// avant mise à l'échelle.
+const PANEL_MARGIN: f32 = 18.0;
+const PANEL_HEAD: f32 = 12.0;
 
 /// Ce qu'un mixeur montre de ses entrées, et le nom de chacune : celui du
 /// module branché dessus, ou son numéro.
@@ -962,6 +972,113 @@ pub(crate) enum MacroEdit {
 }
 
 impl Viewer<'_> {
+    /// Dessine les panneaux du niveau, derrière les modules : chacun
+    /// entoure ses modules là où cette image vient de les poser, et porte
+    /// son nom à gauche de son bord haut. Les plus grands d'abord, pour
+    /// qu'un panneau pris dans un autre reste lisible.
+    pub fn draw_panels(&mut self) {
+        let Some((painter, slot, scale)) = self.panel_slot.take() else {
+            return;
+        };
+        let mut panels: Vec<(Rect, &str)> = self
+            .patch
+            .panels()
+            .iter()
+            .filter_map(|panel| {
+                let frames = self.jacks.frames.iter();
+                let around = frames
+                    .filter(|(node, _)| panel.nodes.contains(node))
+                    .map(|(_, frame)| *frame)
+                    .reduce(Rect::union)?;
+                let mut rect = around.expand(PANEL_MARGIN * scale);
+                rect.min.y -= PANEL_HEAD * scale;
+                Some((rect, panel.name.as_str()))
+            })
+            .collect();
+        panels.sort_by(|a, b| b.0.area().total_cmp(&a.0.area()));
+        let radius = 6.0 * scale;
+        let ink = crate::theme::PANEL_INK;
+        let mut shapes = Vec::new();
+        for (rect, name) in panels {
+            shapes.push(egui::Shape::rect_filled(
+                rect,
+                radius,
+                crate::theme::PANEL_FILL,
+            ));
+            shapes.push(egui::Shape::rect_stroke(
+                rect,
+                radius,
+                egui::Stroke::new(1.0, ink),
+                egui::StrokeKind::Inside,
+            ));
+            // Le nom coupe le bord haut, à gauche.
+            let font = egui::FontId::proportional(13.0 * scale);
+            let galley = painter.layout_no_wrap(name.to_owned(), font, ink);
+            let at = pos2(
+                rect.left() + 14.0 * scale,
+                rect.top() - galley.size().y * 0.5,
+            );
+            let behind = Rect::from_min_size(at, galley.size()).expand2(vec2(5.0 * scale, 0.0));
+            shapes.push(egui::Shape::rect_filled(
+                behind,
+                0.0,
+                crate::theme::BACKGROUND,
+            ));
+            shapes.push(egui::Shape::galley(at, galley, ink));
+        }
+        painter.set(slot, egui::Shape::Vec(shapes));
+    }
+
+    /// Dans le menu d'un module : encadrer `ids` d'un nouveau panneau, les
+    /// placer dans un panneau qui existe, les sortir de leurs panneaux, et
+    /// renommer ceux du module `id`.
+    fn show_panel_menu(&mut self, id: NodeId, ids: &[NodeId], ui: &mut Ui) {
+        if ui
+            .button("Nouveau panneau")
+            .on_hover_text("Un cadre nommé autour de ces modules, pour s'y retrouver.")
+            .clicked()
+        {
+            self.patch.add_panel(ids);
+            ui.close_menu();
+        }
+        let names: Vec<String> = self.patch.panels().iter().map(|p| p.name.clone()).collect();
+        if !names.is_empty() {
+            let mut chosen = None;
+            ui.menu_button("Placer dans un panneau", |ui| {
+                for (panel, name) in names.iter().enumerate() {
+                    if ui.button(name).clicked() {
+                        chosen = Some(panel);
+                    }
+                }
+            });
+            if let Some(panel) = chosen {
+                self.patch.add_to_panel(panel, ids);
+                ui.close_menu();
+            }
+        }
+        let framed = |panel: &ear_patch::Panel| panel.nodes.iter().any(|node| ids.contains(node));
+        if self.patch.panels().iter().any(framed) && ui.button("Sortir des panneaux").clicked() {
+            self.patch.leave_panels(ids);
+            ui.close_menu();
+        }
+        // Le nom de chaque panneau du module se change ici. Les panneaux
+        // sont relus : un choix fait plus haut a pu en ajouter ou en vider.
+        for panel in 0..self.patch.panels().len() {
+            let framed = &self.patch.panels()[panel];
+            if !framed.nodes.contains(&id) {
+                continue;
+            }
+            let mut text = framed.name.clone();
+            ui.horizontal(|ui| {
+                ui.weak("Panneau");
+                let field = egui::TextEdit::singleline(&mut text).desired_width(110.0);
+                if ui.add(field).changed() {
+                    self.patch.rename_panel(panel, &text);
+                }
+            });
+        }
+    }
+
     /// Ce que montre le mixeur `id` ; `None` pour un autre module.
     fn mixer(&mut self, id: NodeId) -> Option<&MixerView> {
         if !self.mixers.contains_key(&id) {
@@ -3427,13 +3544,15 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
             )
             .clicked()
         {
-            *self.group_action = Some(GroupAction::Group(ids));
+            *self.group_action = Some(GroupAction::Group(ids.clone()));
             ui.close_menu();
         }
         if self.kind(id) == Some(ModuleKind::SubPatch) && ui.button("Dégrouper").clicked() {
             *self.group_action = Some(GroupAction::Ungroup(id));
             ui.close_menu();
         }
+        ui.separator();
+        self.show_panel_menu(id, &ids, ui);
         ui.separator();
         if ui
             .button("Copier")
@@ -3481,6 +3600,24 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
             }
             Err(error) => *self.status = Some(format!("Connexion refusée : {error}.")),
         }
+    }
+
+    fn draw_background(
+        &mut self,
+        background: Option<&BackgroundPattern>,
+        viewport: &Viewport,
+        snarl_style: &SnarlStyle,
+        style: &Style,
+        painter: &Painter,
+        _snarl: &Snarl<NodeId>,
+    ) {
+        if let Some(background) = background {
+            background.draw(viewport, snarl_style, style, painter);
+        }
+        // Les panneaux se dessinent ici, sous les modules ; leur place n'est
+        // connue qu'une fois les modules posés.
+        let slot = painter.add(egui::Shape::Noop);
+        self.panel_slot = Some((painter.clone(), slot, viewport.scale));
     }
 
     fn drop_wires_on_node(&mut self, node: SnarlId, pins: AnyPins, snarl: &mut Snarl<NodeId>) {

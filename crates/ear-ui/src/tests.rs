@@ -107,6 +107,7 @@ fn act(
         audition_available: false,
         ribbons: &HashMap::new(),
         mixers: HashMap::new(),
+        panel_slot: None,
     };
     gesture(&mut viewer, &mut editor.snarl);
     viewer.apply_removal(&mut editor.snarl);
@@ -1563,13 +1564,19 @@ fn frame_seen(
             }
         });
     });
-    for shape in &output.shapes {
-        if let egui::Shape::Rect(rect) = &shape.shape {
-            seen.rects.push((rect.rect, rect.fill));
-        }
-        if let egui::Shape::Text(text) = &shape.shape {
-            seen.texts
-                .push((text.galley.text().to_owned(), text.pos, shape.clip_rect));
+    for clipped in &output.shapes {
+        // Les formes groupées (les panneaux) comptent une à une.
+        let mut shapes = vec![&clipped.shape];
+        while let Some(shape) = shapes.pop() {
+            match shape {
+                egui::Shape::Vec(inner) => shapes.extend(inner.iter().rev()),
+                egui::Shape::Rect(rect) => seen.rects.push((rect.rect, rect.fill)),
+                egui::Shape::Text(text) => {
+                    let said = text.galley.text().to_owned();
+                    seen.texts.push((said, text.pos, clipped.clip_rect));
+                }
+                _ => {}
+            }
         }
     }
     seen
@@ -3336,4 +3343,104 @@ fn a_wire_dropped_in_the_void_of_a_group_can_become_its_connector() {
     assert_eq!(node.output_count(), 1);
     assert_eq!(node.output(0).unwrap().label, "Filtre · Sortie");
     assert!(patch.cables().is_empty());
+}
+
+#[test]
+fn a_panel_frames_its_modules_behind_them_and_follows_them() {
+    let mut patch = Patch::new();
+    let a = patch.add_node(ModuleKind::Lfo, [0.0, 0.0]);
+    let b = patch.add_node(ModuleKind::Lfo, [500.0, 300.0]);
+    let apart = patch.add_node(ModuleKind::Lfo, [1200.0, 0.0]);
+    let mut editor = editor(&patch);
+    let ctx = egui::Context::default();
+    let none = Modifiers::NONE;
+    let seen = settle(&ctx, &mut editor, &mut patch);
+
+    // Clic droit sur A, sélectionné avec B : « Nouveau panneau ».
+    let secondary = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Secondary,
+        pressed,
+        modifiers: none,
+    };
+    let shift = Modifiers::SHIFT;
+    for node in [a, b] {
+        let at = top_of(&seen, node);
+        for event in [
+            egui::Event::PointerMoved(at),
+            button(at, true, shift),
+            button(at, false, shift),
+        ] {
+            frame_seen(&ctx, &mut editor, &mut patch, shift, vec![event]);
+        }
+    }
+    let at = top_of(&seen, a);
+    for event in [
+        egui::Event::PointerMoved(at),
+        secondary(at, true),
+        secondary(at, false),
+    ] {
+        frame_seen(&ctx, &mut editor, &mut patch, none, vec![event]);
+    }
+    let menu = settle(&ctx, &mut editor, &mut patch);
+    let line = |seen: &Seen, text: &str| {
+        let found = seen.texts.iter().find(|(shown, ..)| shown == text);
+        found.map(|(_, at, _)| *at + egui::vec2(6.0, 6.0))
+    };
+    assert!(line(&menu, "Sortir des panneaux").is_none());
+    click(
+        &ctx,
+        &mut editor,
+        &mut patch,
+        line(&menu, "Nouveau panneau").unwrap(),
+    );
+    assert_eq!(patch.panels().len(), 1);
+    assert_eq!(patch.panels()[0].nodes, [a, b]);
+
+    // Son cadre entoure A et B, pas le troisième, et porte son nom sur le
+    // bord haut, à gauche.
+    let frame_of = |seen: &Seen| {
+        let mut rects = seen.rects.iter();
+        let found = rects.find(|(_, fill)| *fill == crate::theme::PANEL_FILL);
+        found.expect("un panneau est dessiné").0
+    };
+    let seen = settle(&ctx, &mut editor, &mut patch);
+    let panel = frame_of(&seen);
+    assert!(panel.contains_rect(seen.frames[&a]) && panel.contains_rect(seen.frames[&b]));
+    assert!(!panel.intersects(seen.frames[&apart]));
+    let name = seen.texts.iter().find(|(text, ..)| text == "Panneau 1");
+    let name = name.expect("le nom du panneau").1;
+    assert!(name.y < panel.top() && name.x < panel.center().x);
+
+    // B s'éloigne : le panneau s'étire dans la même image.
+    patch.set_position(b, [500.0, 700.0]).unwrap();
+    let seen = settle(&ctx, &mut editor, &mut patch);
+    let stretched = frame_of(&seen);
+    assert!(stretched.height() > panel.height() + 100.0);
+    assert!(stretched.contains_rect(seen.frames[&b]));
+
+    // Dans deux panneaux, puis sorti des deux d'un coup : les panneaux
+    // vidés disparaissent sous le menu encore ouvert.
+    patch.leave_panels(&[b]);
+    patch.add_panel(&[a]);
+    assert_eq!(patch.panels().len(), 2);
+    let at = top_of(&seen, a);
+    for event in [
+        egui::Event::PointerMoved(at),
+        button(at, true, none),
+        button(at, false, none),
+        secondary(at, true),
+        secondary(at, false),
+    ] {
+        frame_seen(&ctx, &mut editor, &mut patch, none, vec![event]);
+    }
+    let menu = settle(&ctx, &mut editor, &mut patch);
+    click(
+        &ctx,
+        &mut editor,
+        &mut patch,
+        line(&menu, "Sortir des panneaux").unwrap(),
+    );
+    assert!(patch.panels().is_empty());
+    settle(&ctx, &mut editor, &mut patch);
 }

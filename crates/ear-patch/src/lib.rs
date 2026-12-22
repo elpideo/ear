@@ -15,6 +15,7 @@ mod midi_file;
 mod mixer;
 mod module;
 mod node_preset;
+mod panel;
 mod pattern;
 mod percussion;
 mod phrases;
@@ -57,6 +58,7 @@ pub use percussion::{
 };
 pub use phrases::{Phrases, phrase_names, read_phrases};
 
+pub use panel::Panel;
 pub use program::{
     BEATS_PER_BAR, ProgramError, Segment, Unit, parse_program, parse_program_in, write_program,
 };
@@ -516,6 +518,9 @@ pub struct Patch {
     /// Prises montrées sur le groupe qui contient ce patch.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     connectors: Vec<Connector>,
+    /// Panneaux qui encadrent des modules de ce niveau.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    panels: Vec<Panel>,
     /// Boucle de lecture de l'application autonome.
     #[serde(default, skip_serializing_if = "PlaybackLoop::is_default")]
     playback_loop: PlaybackLoop,
@@ -640,6 +645,8 @@ struct RawPatch {
     macros: Vec<Option<MacroTarget>>,
     #[serde(default)]
     connectors: Vec<Connector>,
+    #[serde(default)]
+    panels: Vec<Panel>,
     #[serde(default)]
     playback_loop: PlaybackLoop,
     #[serde(default = "default_tempo")]
@@ -790,6 +797,7 @@ impl TryFrom<RawPatch> for Patch {
             cables: raw.cables,
             macros: raw.macros,
             connectors: raw.connectors,
+            panels: raw.panels,
             playback_loop: raw.playback_loop.clamped(),
             tempo: raw.tempo.clamp(TEMPO_RANGE.0, TEMPO_RANGE.1),
             // Une forme illisible ne fait pas perdre le patch.
@@ -810,6 +818,7 @@ impl TryFrom<RawPatch> for Patch {
             node.fill_defaults();
         }
         patch.lift_groups();
+        patch.prune_panels();
         patch.validate()?;
         Ok(patch)
     }
@@ -831,6 +840,7 @@ impl Patch {
             cables: Vec::new(),
             macros: vec![None; MACRO_COUNT],
             connectors: Vec::new(),
+            panels: Vec::new(),
             playback_loop: PlaybackLoop::default(),
             tempo: DEFAULT_TEMPO,
             form: String::new(),
@@ -1143,6 +1153,7 @@ impl Patch {
         self.nodes.remove(index);
         self.cables.retain(|c| c.from.node != id && c.to.node != id);
         self.connectors.retain(|c| c.port.node != id);
+        self.prune_panels();
         // Les macros du module, ou de ce que contenait un sous-patch.
         for target in &mut self.macros {
             if target.as_ref().is_some_and(|t| t.outermost() == id) {

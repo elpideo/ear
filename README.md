@@ -208,6 +208,14 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   il se branche (un clic sur un groupe y entre à son tour ; Échap, ou un
   clic sur le fond, abandonne le câble et ressort). « Dégrouper » remet ses
   modules à plat.
+- Panneaux, pour s'y retrouver : clic droit sur un module, ou sur l'un des
+  modules sélectionnés, « Nouveau panneau » les entoure d'un cadre nommé,
+  dessiné derrière les modules et les groupes. Le cadre suit ses modules :
+  il s'étire et se resserre quand on les déplace. « Placer dans un
+  panneau » les ajoute à un panneau qui existe (un module peut être dans
+  plusieurs), « Sortir des panneaux » les en retire, et le nom de chaque
+  panneau du module se change dans ce même menu. Un panneau ne change rien
+  au son ; vidé, il disparaît.
   « Exporter… » l'écrit dans un fichier, que « Importer un groupe… » insère
   ailleurs ; « Ajouter à mes modules » le propose dans le menu d'ajout. Un
   groupe peut en contenir d'autres. Les anciens groupes, avec leurs modules

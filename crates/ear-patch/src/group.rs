@@ -45,6 +45,8 @@ impl Patch {
             }
         }
         let group = outer.add_node(ModuleKind::SubPatch, [left, top]);
+        // Le groupe prend la place de ses modules dans leurs panneaux.
+        outer.swap_in_panels(ids, &[group]);
 
         // Les prises du groupe suivent l'ordre de celles qu'elles montrent :
         // module par module, de haut en bas, puis prise par prise. L'ordre
@@ -235,10 +237,12 @@ impl Patch {
             }
         }
 
-        outer.validate()?;
-        *self = outer;
         let mut ids: Vec<NodeId> = renamed.into_values().collect();
         ids.sort();
+        // Ses modules prennent sa place dans ses panneaux.
+        outer.swap_in_panels(&[id], &ids);
+        outer.validate()?;
+        *self = outer;
         Ok(ids)
     }
 }

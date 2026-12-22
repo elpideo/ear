@@ -2147,6 +2147,7 @@ impl PatchEditor {
                 clipboard: &mut self.clipboard,
                 ribbons: &ribbons,
                 mixers: HashMap::new(),
+                panel_slot: None,
             };
             let style = SnarlStyle {
                 collapsible: Some(false),
@@ -2174,6 +2175,7 @@ impl PatchEditor {
             canvas = ui.available_rect_before_wrap();
             viewer.jacks.start_frame();
             self.snarl.show(&mut viewer, &style, &view, ui);
+            viewer.draw_panels();
             // La cible, par-dessus le coin du plan de travail : la vue
             // revient sur l'ensemble des modules.
             let target =
