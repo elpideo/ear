@@ -109,6 +109,7 @@ fn act(
         mixers: HashMap::new(),
         panel_slot: None,
         new_panel: &mut None,
+        remove_selection: false,
     };
     gesture(&mut viewer, &mut editor.snarl);
     viewer.apply_removal(&mut editor.snarl);
@@ -3609,4 +3610,79 @@ fn the_pitch_of_a_module_that_plays_notes_takes_gate_and_velocity_along() {
     );
     act(&mut editor, &mut patch, |v, s| v.connect(&from, &to, s));
     assert_eq!(patch.cables().len(), 2);
+}
+
+#[test]
+fn deleting_from_the_menu_takes_the_whole_selection() {
+    let mut patch = Patch::new();
+    let nodes: Vec<NodeId> = (0..4u8)
+        .map(|i| patch.add_node(ModuleKind::Lfo, [400.0 * f32::from(i), 0.0]))
+        .collect();
+    let mut editor = editor(&patch);
+    let ctx = egui::Context::default();
+    let none = Modifiers::NONE;
+    let shift = Modifiers::SHIFT;
+    let seen = settle(&ctx, &mut editor, &mut patch);
+    // Trois modules sélectionnés, clic droit sur l'un d'eux.
+    for &node in &nodes[..3] {
+        let at = top_of(&seen, node);
+        for event in [
+            egui::Event::PointerMoved(at),
+            button(at, true, shift),
+            button(at, false, shift),
+        ] {
+            frame_seen(&ctx, &mut editor, &mut patch, shift, vec![event]);
+        }
+    }
+    let secondary = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Secondary,
+        pressed,
+        modifiers: none,
+    };
+    let right_click = |editor: &mut PatchEditor, patch: &mut Patch, at| {
+        for event in [
+            egui::Event::PointerMoved(at),
+            secondary(at, true),
+            secondary(at, false),
+        ] {
+            frame_seen(&ctx, editor, patch, none, vec![event]);
+        }
+        settle(&ctx, editor, patch)
+    };
+    let line = |seen: &Seen, text: &str| {
+        let found = seen.texts.iter().find(|(shown, ..)| shown == text);
+        found.map(|(_, at, _)| *at + egui::vec2(6.0, 6.0))
+    };
+    let menu = right_click(&mut editor, &mut patch, top_of(&seen, nodes[1]));
+    let delete = line(&menu, "Supprimer (3 modules)").expect("le menu les compte");
+    click(&ctx, &mut editor, &mut patch, delete);
+    let left: Vec<NodeId> = patch.nodes().iter().map(|n| n.id).collect();
+    assert_eq!(left, [nodes[3]]);
+    assert_eq!(editor.snarl.node_ids().count(), 1);
+
+    // D'un seul geste : une seule étape à défaire.
+    settle(&ctx, &mut editor, &mut patch);
+    editor.undo(&mut patch);
+    assert_eq!(patch.nodes().len(), 4);
+
+    // Sur un module hors de la sélection, lui seul part.
+    let seen = settle(&ctx, &mut editor, &mut patch);
+    let at = top_of(&seen, nodes[0]);
+    for event in [
+        egui::Event::PointerMoved(at),
+        button(at, true, none),
+        button(at, false, none),
+    ] {
+        frame_seen(&ctx, &mut editor, &mut patch, none, vec![event]);
+    }
+    let menu = right_click(&mut editor, &mut patch, top_of(&seen, nodes[3]));
+    click(
+        &ctx,
+        &mut editor,
+        &mut patch,
+        line(&menu, "Supprimer").unwrap(),
+    );
+    let left: Vec<NodeId> = patch.nodes().iter().map(|n| n.id).collect();
+    assert_eq!(left, nodes[..3]);
 }

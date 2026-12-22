@@ -918,6 +918,8 @@ pub(crate) struct Viewer<'a> {
     pub panel_slot: Option<(Painter, egui::layers::ShapeIdx, f32)>,
     /// Modules à encadrer d'un nouveau panneau, dont le nom reste à donner.
     pub new_panel: &'a mut Option<Vec<NodeId>>,
+    /// Avec le nœud à supprimer partent les modules sélectionnés avec lui.
+    pub remove_selection: bool,
 }
 
 /// Part de la largeur d'un panneau que prend son nom écrit sur son fond.
@@ -3017,7 +3019,20 @@ impl Viewer<'_> {
             return;
         }
         let node = snarl.remove_node(snarl_id);
-        if self.patch.remove_node(node).is_ok() {
+        let mut removed = self.patch.remove_node(node).is_ok();
+        // « Supprimer » sur un module de la sélection l'emporte entière.
+        if std::mem::take(&mut self.remove_selection) && self.selected.contains(&node) {
+            let others: Vec<(SnarlId, NodeId)> = snarl
+                .node_ids()
+                .map(|(id, &node)| (id, node))
+                .filter(|(_, node)| self.selected.contains(node))
+                .collect();
+            for (id, node) in others {
+                snarl.remove_node(id);
+                removed |= self.patch.remove_node(node).is_ok();
+            }
+        }
+        if removed {
             self.changes.push(Change::Structure);
         }
     }
@@ -3709,8 +3724,13 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
             }
             ui.close_menu();
         }
-        if ui.button("Supprimer").clicked() {
+        let label = match ids.len() {
+            1 => "Supprimer".to_owned(),
+            count => format!("Supprimer ({count} modules)"),
+        };
+        if ui.button(label).clicked() {
             *self.removal = Some(node);
+            self.remove_selection = true;
             ui.close_menu();
         }
     }

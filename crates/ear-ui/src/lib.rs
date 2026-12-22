@@ -2226,6 +2226,7 @@ impl PatchEditor {
                 mixers: HashMap::new(),
                 panel_slot: None,
                 new_panel: &mut new_panel,
+                remove_selection: false,
             };
             let style = SnarlStyle {
                 collapsible: Some(false),
