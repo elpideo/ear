@@ -1680,9 +1680,51 @@ fn a_click_on_another_module_drops_the_selection() {
     // la sélection pour la déplacer.
     seen = click(nodes[0], Modifiers::NONE, &seen);
     assert_eq!(seen.selected, nodes[..2]);
-    // Sur un autre, il la défait.
+    // Sur un autre, il la défait : ce module reste seul sélectionné.
     seen = click(nodes[2], Modifiers::NONE, &seen);
-    assert_eq!(seen.selected, []);
+    assert_eq!(seen.selected, nodes[2..]);
+}
+
+#[test]
+fn tab_opens_the_group_just_clicked_and_leaves_it() {
+    let mut patch = Patch::new();
+    let nodes: Vec<NodeId> = (0..2u8)
+        .map(|i| patch.add_node(ModuleKind::Lfo, [0.0, 400.0 * f32::from(i)]))
+        .collect();
+    let mut editor = editor(&patch);
+    editor.group(&nodes, &mut patch);
+    let group = patch.nodes()[0].id;
+    let ctx = egui::Context::default();
+    let none = Modifiers::NONE;
+    let mut seen = frame_seen(&ctx, &mut editor, &mut patch, none, Vec::new());
+    for _ in 0..2 {
+        seen = frame_seen(&ctx, &mut editor, &mut patch, none, Vec::new());
+    }
+    // Un clic simple sur le groupe le sélectionne.
+    let at = seen.frames[&group].min + egui::vec2(4.0, 4.0);
+    let down = vec![egui::Event::PointerMoved(at), button(at, true, none)];
+    frame_seen(&ctx, &mut editor, &mut patch, none, down);
+    seen = frame_seen(
+        &ctx,
+        &mut editor,
+        &mut patch,
+        none,
+        vec![button(at, false, none)],
+    );
+    assert_eq!(seen.selected, [group]);
+    let tab = || {
+        vec![egui::Event::Key {
+            key: egui::Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: none,
+        }]
+    };
+    frame_seen(&ctx, &mut editor, &mut patch, none, tab());
+    assert_eq!(editor.path(), [group]);
+    frame_seen(&ctx, &mut editor, &mut patch, none, tab());
+    assert_eq!(editor.path(), []);
 }
 
 #[test]

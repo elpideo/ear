@@ -347,6 +347,14 @@ impl SongFormat {
     }
 }
 
+/// Vrai quand un champ de texte a le clavier : les raccourcis d'une touche
+/// sont alors pour lui. Un bouton qui a le clavier (Tab le lui donne) ne
+/// compte pas.
+pub fn typing(ctx: &egui::Context) -> bool {
+    ctx.memory(|memory| memory.focused())
+        .is_some_and(|id| egui::TextEdit::load_state(ctx, id).is_some())
+}
+
 /// Le patch, ou l'un de ses groupes, a un module « Sortie 5.1 ».
 pub fn has_surround_output(patch: &Patch) -> bool {
     patch.nodes().iter().any(|node| {
@@ -1731,7 +1739,7 @@ impl PatchEditor {
         }
         self.signature = patch.time_signature();
 
-        let typing = ui.ctx().wants_keyboard_input();
+        let typing = typing(ui.ctx());
         if !typing && ui.input_mut(|i| i.consume_shortcut(&REDO)) {
             changes.extend(self.redo(patch));
         } else if !typing && ui.input_mut(|i| i.consume_shortcut(&UNDO)) {
@@ -1752,6 +1760,13 @@ impl PatchEditor {
         if !typing && ui.input_mut(|i| i.consume_shortcut(&GROUP)) && !selected.is_empty() {
             changes.extend(self.group(&selected, patch));
         } else if !typing && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab)) {
+            // Tab donne aussi le clavier au premier bouton venu : il le
+            // rend, sinon Espace et Tab seraient pour lui.
+            ui.memory_mut(|memory| {
+                if let Some(id) = memory.focused() {
+                    memory.surrender_focus(id);
+                }
+            });
             self.toggle_group(&selected, patch);
         }
         // Copier le module sélectionné, coller le module copié : les

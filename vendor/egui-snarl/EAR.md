@@ -35,5 +35,5 @@ tracer en tirets : Ear dessine ainsi un câble de contrôle plus fin que
 celui du son, et pointillé.
 
 Un clic ou un glisser, sans touche, sur un nœud qui n'est pas dans la
-sélection la défait. Sur un nœud sélectionné, rien ne change : la sélection
-se déplace ensemble.
+sélection le sélectionne seul. Sur un nœud sélectionné, rien ne change : la
+sélection se déplace ensemble.

@@ -833,7 +833,7 @@ impl EarApp {
     fn transport(&mut self, ui: &mut egui::Ui) -> Vec<ear_ui::Change> {
         let mut changes = Vec::new();
         ui.horizontal(|ui| {
-            let typing = ui.ctx().wants_keyboard_input();
+            let typing = ear_ui::typing(ui.ctx());
             let space =
                 !typing && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Space));
             let label = if self.playing {
