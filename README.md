@@ -256,7 +256,10 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   viennent après ce VCA : le baisser baisse la partie entière. Un
   « Vu-mètre » précède chaque entrée câblée de la sortie (« Gauche » et
   « Droite » dès qu'une partie est placée ou réverbérée) et montre le
-  niveau de la somme. Les notes sont calées sur la double croche (ou
+  niveau de la somme. Juste avant lui, un « Mixeur » reçoit tout ce qui va
+  à cette entrée : chaque partie, et la réverbération, y a son entrée à
+  son nom et son niveau ; au-delà de 32, un second mixeur prend la suite
+  devant le même vu-mètre. Les notes sont calées sur la double croche (ou
   sur une grille plus fine quand la piste a des triolets), les mesures
   pareilles réunies (`[…]!4`), et les changements de tempo écrits dans le
   programme d'un module « Tempo ». Les passages qui reviennent, dans une

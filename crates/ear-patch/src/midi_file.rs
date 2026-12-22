@@ -15,8 +15,8 @@ use crate::pattern::{
 };
 use crate::repeats::{Piece, fold};
 use crate::{
-    ClipNote, INSTRUMENTS, MAX_CYCLES, MAX_SONG_BARS, ModuleKind, NodeId, Patch, Phrases, PortRef,
-    TEMPO_RANGE, TimeSignature,
+    ClipNote, INSTRUMENTS, MAX_CYCLES, MAX_SONG_BARS, MIXER_SLOTS, ModuleKind, NodeId, Patch,
+    Phrases, PortRef, TEMPO_RANGE, TimeSignature,
 };
 
 /// Canal des percussions de General MIDI (le dixième).
@@ -60,6 +60,43 @@ const PHRASES_COLUMN: f32 = 460.0;
 const FADER_COLUMN: f32 = 480.0;
 /// Largeur de la colonne des vu-mètres, devant la sortie.
 const METER_COLUMN: f32 = 330.0;
+/// Écart entre un mixeur et ce qui le suit, à droite et en dessous.
+const MIXER_GAP: [f32; 2] = [120.0, 50.0];
+
+/// Ce qui va à une entrée de la sortie : un vu-mètre, et devant lui un
+/// mixeur où chaque son a son entrée et son niveau. Passé ce qu'un mixeur
+/// reçoit, un autre le relaie devant le même vu-mètre.
+struct Bus {
+    meter: NodeId,
+    label: Option<&'static str>,
+    mixers: Vec<NodeId>,
+    /// Entrées prises sur le dernier mixeur.
+    used: usize,
+}
+
+impl Bus {
+    /// Branche la sortie `port` de `from` sur la prochaine entrée libre.
+    fn plug(&mut self, patch: &mut Patch, from: NodeId, port: &str) -> Result<(), String> {
+        let failed = |error: crate::PatchError| error.to_string();
+        if self.mixers.is_empty() || self.used == MIXER_SLOTS {
+            let mixer = patch.add_node(ModuleKind::Mixer, [0.0, 0.0]);
+            patch
+                .set_label(mixer, self.label.map(str::to_owned))
+                .map_err(failed)?;
+            patch
+                .connect(PortRef::new(mixer, "out"), PortRef::new(self.meter, "in"))
+                .map_err(failed)?;
+            self.mixers.push(mixer);
+            self.used = 0;
+        }
+        let mixer = self.mixers[self.mixers.len() - 1];
+        self.used += 1;
+        let input = format!("in{}", self.used);
+        patch
+            .connect(PortRef::new(from, port), PortRef::new(mixer, &input))
+            .map_err(failed)
+    }
+}
 
 /// Partie d'un fichier MIDI : les notes qu'un instrument joue sur un canal
 /// d'une piste.
@@ -1322,42 +1359,43 @@ pub fn patch_from_midi(bytes: &[u8]) -> Result<MidiImport, String> {
     let reverb = mixes.iter().any(|mix| reverberated(mix));
     let reverb_send_x = column(reverb, 370.0);
     let reverb_x = column(reverb, 380.0);
-    let meter_x = column(true, METER_COLUMN);
-    let output_x = x;
+    // Les mixeurs, les vu-mètres et la sortie viennent ensuite : leur place
+    // dépend de ce que les mixeurs reçoivent, elle se règle à la fin.
+    let mixer_x = x;
 
     let middle = (played.len() - 1) as f32 * ROW / 2.0;
-    let output = patch.add_node(ModuleKind::Output, [output_x, middle]);
-    // Un vu-mètre à chaque entrée câblée de la sortie : tout ce qui va à
-    // la sortie le traverse, et il en montre la somme.
-    let mut meter = |port: &str, label: Option<&str>, y: f32| -> Result<NodeId, String> {
-        let meter = patch.add_node(ModuleKind::Meter, [meter_x, y]);
+    let output = patch.add_node(ModuleKind::Output, [mixer_x, middle]);
+    // Un vu-mètre à chaque entrée câblée de la sortie, et devant lui un
+    // mixeur : tout ce qui va à la sortie les traverse, le mixeur dose
+    // chaque son et le vu-mètre montre leur somme.
+    let mut bus = |port: &str, meter: Option<&str>, mixer| -> Result<Bus, String> {
+        let node = patch.add_node(ModuleKind::Meter, [mixer_x, middle]);
         patch
-            .set_label(meter, label.map(str::to_owned))
+            .set_label(node, meter.map(str::to_owned))
             .map_err(failed)?;
         patch
-            .connect(PortRef::new(meter, "out"), PortRef::new(output, port))
+            .connect(PortRef::new(node, "out"), PortRef::new(output, port))
             .map_err(failed)?;
-        Ok(meter)
+        Ok(Bus {
+            meter: node,
+            label: mixer,
+            mixers: Vec::new(),
+            used: 0,
+        })
     };
     // Les deux canaux dès qu'une partie est placée ; sinon l'entrée gauche
     // seule, qui alimente les deux.
-    let (left, right) = if stereo {
-        let left = meter("in", Some("Gauche"), middle - ROW / 2.0)?;
-        (
-            left,
-            Some(meter("right", Some("Droite"), middle + ROW / 2.0)?),
-        )
+    let (mut left, mut right) = if stereo {
+        let left = bus("in", Some("Gauche"), Some("Mixeur gauche"))?;
+        let right = bus("right", Some("Droite"), Some("Mixeur droit"))?;
+        (left, Some(right))
     } else {
-        (meter("in", None, middle)?, None)
+        (bus("in", None, None)?, None)
     };
-    let to_output = |patch: &mut Patch, from: NodeId, port: &str| -> Result<(), String> {
-        patch
-            .connect(PortRef::new(from, "out"), PortRef::new(left, "in"))
-            .map_err(failed)?;
-        if let Some(right) = right {
-            patch
-                .connect(PortRef::new(from, port), PortRef::new(right, "in"))
-                .map_err(failed)?;
+    let mut to_output = |patch: &mut Patch, from: NodeId, port: &str| -> Result<(), String> {
+        left.plug(patch, from, "out")?;
+        if let Some(right) = &mut right {
+            right.plug(patch, from, port)?;
         }
         Ok(())
     };
@@ -1422,7 +1460,9 @@ pub fn patch_from_midi(bytes: &[u8]) -> Result<MidiImport, String> {
         // ce qui suit part d'ici, la réverbération comprise.
         let fader = patch.add_node(ModuleKind::Vca, [fader_x, y]);
         let short: String = name.chars().take(FADER_NAME).collect();
-        patch.set_label(fader, Some(short)).map_err(failed)?;
+        patch
+            .set_label(fader, Some(short.clone()))
+            .map_err(failed)?;
         patch
             .connect(PortRef::new(sound, "out"), PortRef::new(fader, "in"))
             .map_err(failed)?;
@@ -1440,6 +1480,8 @@ pub fn patch_from_midi(bytes: &[u8]) -> Result<MidiImport, String> {
             }
             if panned(mix) {
                 let pan = patch.add_node(ModuleKind::Pan, [pan_x, y]);
+                // À son nom, que reprend l'entrée du mixeur où il arrive.
+                patch.set_label(pan, Some(short.clone())).map_err(failed)?;
                 let moving = curve_program(&mix.pan, beats, |v| v).and_then(|program| {
                     add_curve(&mut patch, [pan_curve_x, y], "Panoramique", program)
                 });
@@ -1489,6 +1531,29 @@ pub fn patch_from_midi(bytes: &[u8]) -> Result<MidiImport, String> {
                 .map_err(failed)?;
         }
     }
+
+    // Les mixeurs l'un sous l'autre, autour du milieu ; chacun prend la
+    // place de ses entrées. Puis les vu-mètres, à la hauteur du premier
+    // mixeur de leur canal, et la sortie.
+    let buses: Vec<&Bus> = std::iter::once(&left).chain(&right).collect();
+    let mixers = buses.iter().flat_map(|bus| &bus.mixers);
+    let sizes: Vec<[f32; 2]> = mixers
+        .map(|&mixer| patch.mixer_size(mixer).unwrap_or([0.0; 2]))
+        .collect();
+    let tall = |size: &[f32; 2]| (size[1] + MIXER_GAP[1]).max(ROW);
+    let total: f32 = sizes.iter().map(tall).sum();
+    let widest = sizes.iter().map(|size| size[0]).fold(0.0, f32::max);
+    let meter_x = mixer_x + widest + MIXER_GAP[0];
+    let mut y = middle - (total - ROW) / 2.0;
+    let mut sizes = sizes.iter();
+    for bus in &buses {
+        let _ = patch.set_position(bus.meter, [meter_x, y]);
+        for (&mixer, size) in bus.mixers.iter().zip(&mut sizes) {
+            let _ = patch.set_position(mixer, [mixer_x, y]);
+            y += tall(size);
+        }
+    }
+    let _ = patch.set_position(output, [meter_x + METER_COLUMN, middle]);
 
     let mut tempos: Vec<(f64, f32)> = song
         .tempos
@@ -1709,8 +1774,8 @@ mod tests {
         // La batterie TR-808 est la cinquième du module.
         assert_eq!(kinds(patch, ModuleKind::DrumKit)[0].param("kit"), Some(4.0));
         // Par partie : trois câbles du motif, un vers le VCA, un vers le
-        // vu-mètre ; et celui du vu-mètre à la sortie.
-        assert_eq!(patch.cables().len(), 11);
+        // mixeur ; puis du mixeur au vu-mètre, et du vu-mètre à la sortie.
+        assert_eq!(patch.cables().len(), 12);
         assert_eq!(patch.tempo(), 100.0);
         let tempo = kinds(patch, ModuleKind::Tempo)[0];
         assert_eq!(tempo.program(), "100@4t 150@8t");
@@ -1855,14 +1920,39 @@ mod tests {
         meters
     }
 
+    /// Le mixeur devant chaque vu-mètre : rien d'autre n'y arrive.
+    fn mixers(patch: &Patch) -> Vec<&Node> {
+        let before = |meter: &&Node| {
+            let cables = patch.cables().iter();
+            let fed: Vec<_> = cables.filter(|c| c.to.node == meter.id).collect();
+            assert_eq!(fed.len(), 1);
+            let mixer = patch.node(fed[0].from.node).unwrap();
+            assert_eq!(mixer.kind, ModuleKind::Mixer);
+            assert_eq!(
+                wired(patch, mixer, meter),
+                [("out".to_owned(), "in".to_owned())]
+            );
+            mixer
+        };
+        meters(patch).iter().map(before).collect()
+    }
+
     #[test]
-    fn a_meter_stands_before_each_cabled_input_of_the_output() {
+    fn a_mixer_and_a_meter_stand_before_each_cabled_input_of_the_output() {
         // Sans placement ni réverbération : l'entrée gauche seule, un seul
         // vu-mètre, sans nom.
         let import = patch_from_midi(&file(&[track(note(0, 0.0, 4.0, 60, 100).to_vec())])).unwrap();
         let mono = meters(&import.patch);
         assert_eq!(mono.len(), 1);
         assert_eq!(mono[0].label, None);
+        // La partie arrive sur la première entrée du mixeur, par son VCA.
+        let patch = &import.patch;
+        let mixer = mixers(patch)[0];
+        assert_eq!(mixer.label, None);
+        let fader = kinds(patch, ModuleKind::Vca)[0];
+        let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+        assert_eq!(wired(patch, fader, mixer), [pair("out", "in1")]);
+        assert_eq!(patch.mixer_input_name(mixer.id, 0), fader.label);
         // Une partie placée : les deux entrées, un vu-mètre chacune.
         let mut placed = vec![control(0, 0.0, 10, 0)];
         placed.extend(note(0, 0.0, 4.0, 60, 100));
@@ -1871,10 +1961,22 @@ mod tests {
         let stereo = meters(patch);
         let labels: Vec<_> = stereo.iter().map(|m| m.label.as_deref()).collect();
         assert_eq!(labels, [Some("Gauche"), Some("Droite")]);
+        // Chaque canal a son mixeur, où le panoramique arrive sous le nom
+        // de la partie.
         let pan = kinds(patch, ModuleKind::Pan)[0];
-        let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
-        assert_eq!(wired(patch, pan, stereo[0]), [pair("out", "in")]);
-        assert_eq!(wired(patch, pan, stereo[1]), [pair("right", "in")]);
+        let mixed = mixers(patch);
+        let labels: Vec<_> = mixed.iter().map(|m| m.label.as_deref()).collect();
+        assert_eq!(labels, [Some("Mixeur gauche"), Some("Mixeur droit")]);
+        assert_eq!(wired(patch, pan, mixed[0]), [pair("out", "in1")]);
+        assert_eq!(wired(patch, pan, mixed[1]), [pair("right", "in1")]);
+        assert_eq!(pan.label, kinds(patch, ModuleKind::Vca)[0].label);
+        assert!(pan.label.is_some());
+        // Les mixeurs sont l'un sous l'autre, devant leurs vu-mètres.
+        assert!(mixed[0].position[1] < mixed[1].position[1]);
+        for (mixer, meter) in mixed.iter().zip(&stereo) {
+            assert!(mixer.position[0] < meter.position[0]);
+            assert_eq!(mixer.position[1], meter.position[1]);
+        }
         assert_eq!(&Patch::from_json(&patch.to_json()).unwrap(), patch);
     }
 
@@ -1890,7 +1992,7 @@ mod tests {
         long.extend(note(9, 0.0, 1.0, 36, 100));
         let import = patch_from_midi(&file(&[track(lead), track(long)])).unwrap();
         let patch = &import.patch;
-        let meter = meters(patch)[0];
+        let mixer = mixers(patch)[0];
         let piano = fader(patch, kinds(patch, ModuleKind::Instrument)[0]);
         let drums = fader(patch, kinds(patch, ModuleKind::DrumKit)[0]);
         // À plein niveau, au nom de la partie, raccourci s'il est long.
@@ -1901,9 +2003,49 @@ mod tests {
             Some("x".repeat(FADER_NAME).as_str())
         );
         assert_eq!(kinds(patch, ModuleKind::Vca).len(), 2);
-        for vca in [piano, drums] {
-            assert_eq!(wired(patch, vca, meter).len(), 1);
+        // Chacune a son entrée sur le mixeur, à son nom, et son niveau.
+        let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+        assert_eq!(wired(patch, piano, mixer), [pair("out", "in1")]);
+        assert_eq!(wired(patch, drums, mixer), [pair("out", "in2")]);
+        assert_eq!(patch.mixer_input_name(mixer.id, 0).as_deref(), Some("Lead"));
+        let face = patch.mixer_face(mixer.id).unwrap();
+        assert_eq!((face.knobs, face.jacks), (2, 3));
+    }
+
+    #[test]
+    fn a_mixer_that_is_full_hands_over_to_another() {
+        // Plus de parties qu'un mixeur n'a d'entrées : seize canaux, trois
+        // instruments chacun.
+        let mut tracks = Vec::new();
+        for channel in 0..16u8 {
+            let mut events = Vec::new();
+            for (rank, program) in [0u8, 24, 40].into_iter().enumerate() {
+                let start = rank as f64 * 4.0;
+                let change = vec![0xC0 | channel, program + channel];
+                events.push(((start * 480.0) as u32, change));
+                events.extend(note(channel, start, 2.0, 60, 100));
+            }
+            events.sort_by_key(|(tick, _)| *tick);
+            tracks.push(track(events));
         }
+        let import = patch_from_midi(&file(&tracks)).unwrap();
+        let patch = &import.patch;
+        let faders = kinds(patch, ModuleKind::Vca).len();
+        assert!(faders > MIXER_SLOTS, "{faders} parties");
+        // Tous devant le même vu-mètre, et chaque partie sur une entrée.
+        let meter = meters(patch)[0];
+        let mixers = kinds(patch, ModuleKind::Mixer);
+        assert_eq!(mixers.len(), faders.div_ceil(MIXER_SLOTS));
+        let mut inputs = 0;
+        for mixer in &mixers {
+            assert_eq!(wired(patch, mixer, meter).len(), 1);
+            let cables = patch.cables().iter();
+            inputs += cables.filter(|c| c.to.node == mixer.id).count();
+        }
+        assert_eq!(inputs, faders);
+        // L'un sous l'autre, sans se recouvrir.
+        assert!(mixers[1].position[1] - mixers[0].position[1] > 600.0);
+        assert_eq!(&Patch::from_json(&patch.to_json()).unwrap(), patch);
     }
 
     #[test]
@@ -1930,19 +2072,19 @@ mod tests {
         assert!((instruments[1].param("level").unwrap() - base).abs() < 1e-3);
         assert!(kinds(patch, ModuleKind::Curve).is_empty());
         // Le canal placé sort par un panoramique, tout à droite ; l'autre va
-        // aux deux canaux de la sortie, par leurs vu-mètres.
+        // aux deux canaux de la sortie, par leurs mixeurs.
         let pan = kinds(patch, ModuleKind::Pan)[0];
         assert_eq!(pan.param("pan"), Some(1.0));
-        let [left, right] = meters(patch)[..] else {
-            panic!("deux vu-mètres");
+        let [left, right] = mixers(patch)[..] else {
+            panic!("deux mixeurs");
         };
         let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
         let faders = [0, 1].map(|index| fader(patch, instruments[index]));
         assert_eq!(wired(patch, faders[0], pan), [pair("out", "in")]);
-        assert_eq!(wired(patch, pan, left), [pair("out", "in")]);
-        assert_eq!(wired(patch, pan, right), [pair("right", "in")]);
-        for meter in [left, right] {
-            assert_eq!(wired(patch, faders[1], meter), [pair("out", "in")]);
+        assert_eq!(wired(patch, pan, left), [pair("out", "in1")]);
+        assert_eq!(wired(patch, pan, right), [pair("right", "in1")]);
+        for mixer in [left, right] {
+            assert_eq!(wired(patch, faders[1], mixer), [pair("out", "in2")]);
         }
         assert_eq!(&Patch::from_json(&patch.to_json()).unwrap(), patch);
     }
@@ -2208,14 +2350,14 @@ mod tests {
         assert_eq!(wired(patch, own, shared).len(), 1);
         assert!(wired(patch, faders[2], shared).is_empty());
         // La réverbération est stéréo : les instruments vont aux deux canaux.
-        let [left, right] = meters(patch)[..] else {
-            panic!("deux vu-mètres");
+        let [left, right] = mixers(patch)[..] else {
+            panic!("deux mixeurs");
         };
         let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
-        assert_eq!(wired(patch, reverb, left), [pair("out", "in")]);
-        assert_eq!(wired(patch, reverb, right), [pair("right", "in")]);
-        for meter in [left, right] {
-            assert_eq!(wired(patch, faders[2], meter).len(), 1);
+        assert_eq!(wired(patch, reverb, left), [pair("out", "in1")]);
+        assert_eq!(wired(patch, reverb, right), [pair("right", "in1")]);
+        for mixer in [left, right] {
+            assert_eq!(wired(patch, faders[2], mixer).len(), 1);
         }
     }
 }

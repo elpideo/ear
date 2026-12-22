@@ -93,6 +93,23 @@ impl Patch {
         Some(MixerFace { knobs, jacks })
     }
 
+    /// Place du mixeur `id` à l'écran, pour ranger un patch : une
+    /// estimation, par excès, qui suit ses entrées. `None` pour un autre
+    /// module.
+    pub fn mixer_size(&self, id: NodeId) -> Option<[f32; 2]> {
+        // Le module sans ses potentiomètres, un potentiomètre, puis la
+        // barre de titre et une prise.
+        const BODY: f32 = 190.0;
+        const KNOB: f32 = 70.0;
+        const BAR: f32 = 70.0;
+        const JACK: f32 = 18.0;
+        let face = self.mixer_face(id)?;
+        // Le niveau général s'ajoute à ceux des entrées.
+        let width = BODY + KNOB * (face.knobs + 1) as f32;
+        let height = BAR + JACK * face.jacks as f32;
+        Some([width, height.max(130.0)])
+    }
+
     /// Nom de ce qui est branché sur l'entrée `slot` du mixeur `id` : celui
     /// du module d'où vient le son. `None` pour une entrée libre.
     pub fn mixer_input_name(&self, id: NodeId, slot: usize) -> Option<String> {
@@ -209,6 +226,28 @@ mod tests {
         plug(&mut patch, sources[2], mixer, "in3");
         assert_eq!(face(&patch, mixer), (3, 4));
         assert_eq!(patch.mixer_face(sources[0]), None, "un autre module");
+    }
+
+    #[test]
+    fn a_mixer_takes_the_room_of_its_inputs() {
+        let (mut patch, mixer, sources) = bench(1);
+        let fresh = patch.mixer_size(mixer).unwrap();
+        for slot in 0..12 {
+            plug(&mut patch, sources[0], mixer, &input_id(slot));
+        }
+        // Dix potentiomètres de plus en largeur, onze prises en hauteur.
+        let grown = patch.mixer_size(mixer).unwrap();
+        assert_eq!(grown[0] - fresh[0], 700.0);
+        assert!(grown[1] > fresh[1] + 100.0);
+        assert_eq!(patch.mixer_size(sources[0]), None, "un autre module");
+        // Ranger le patch lui laisse cette place.
+        let output = patch.add_node(ModuleKind::Output, [0.0, 0.0]);
+        patch
+            .connect(PortRef::new(mixer, "out"), PortRef::new(output, "in"))
+            .unwrap();
+        patch.auto_layout();
+        let x = |id: NodeId| patch.node(id).unwrap().position[0];
+        assert!(x(output) - x(mixer) > grown[0]);
     }
 
     #[test]

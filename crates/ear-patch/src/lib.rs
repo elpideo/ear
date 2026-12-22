@@ -233,7 +233,8 @@ impl ClipNote {
 
 impl Node {
     /// Place du module à l'écran, pour ranger un patch : une estimation,
-    /// par excès, de ce que l'éditeur dessine.
+    /// par excès, de ce que l'éditeur dessine. Un mixeur grandit avec ce
+    /// qu'on y branche : voir [`Patch::mixer_size`].
     pub fn layout_size(&self) -> [f32; 2] {
         use ModuleKind as K;
         let [width, height] = match self.kind {
@@ -1470,7 +1471,10 @@ impl Patch {
             columns.push((id, column));
         }
         let count = columns.iter().map(|&(_, column)| column + 1).max();
-        let size = |id: NodeId| self.node(id).map_or([0.0; 2], Node::layout_size);
+        let size = |id: NodeId| {
+            let node = self.node(id).map(Node::layout_size);
+            self.mixer_size(id).or(node).unwrap_or([0.0; 2])
+        };
         // Chaque colonne est aussi large que son plus large module.
         let mut lefts = vec![20.0f32; count.unwrap_or(0)];
         for column in 1..lefts.len() {
