@@ -194,8 +194,8 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
 - Le bouton « Parcourir… » de l'échantillonneur ouvre le sélecteur de
   fichiers ; le chemin peut aussi être saisi à la main.
 - Groupes, à la manière de Blender : sélectionnez des modules (Maj + clic,
-  ou Maj + glisser sur le fond), puis clic droit sur l'un d'eux, « Grouper »
-  (ou ⌘G). Chaque prise qu'un câble reliait à l'extérieur devient un
+  ou Maj + glisser sur le fond ; un clic sur un autre module défait la
+  sélection), puis clic droit sur l'un d'eux, « Grouper » (ou ⌘G). Chaque prise qu'un câble reliait à l'extérieur devient un
   connecteur du groupe, et le câble y passe : à gauche les entrées audio, à
   droite les sorties, en bas les entrées de contrôle. La bulle d'un
   connecteur donne le module et la prise qu'il montre. Tab entre dans le

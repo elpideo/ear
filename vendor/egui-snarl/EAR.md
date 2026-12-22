@@ -4,7 +4,7 @@ Copie de [egui-snarl](https://github.com/zakarumych/egui-snarl) 0.7.1
 (MIT ou Apache-2.0, voir les fichiers de licence), branchée par
 `[patch.crates-io]` dans le `Cargo.toml` du workspace.
 
-Sept retouches, marquées « Ajout d'Ear » dans le code.
+Huit retouches, marquées « Ajout d'Ear » dans le code.
 
 `PinWireInfo::direction`. Une broche peut imposer la
 direction dans laquelle ses câbles la quittent (vers le bas, par exemple,
@@ -33,3 +33,7 @@ Ctrl. Sur un nœud, elle reste au nœud (un potentiomètre s'en sert).
 l'épaisseur de ses câbles, en proportion de celle du style, et peut les
 tracer en tirets : Ear dessine ainsi un câble de contrôle plus fin que
 celui du son, et pointillé.
+
+Un clic ou un glisser, sans touche, sur un nœud qui n'est pas dans la
+sélection la défait. Sur un nœud sélectionné, rien ne change : la sélection
+se déplace ensemble.

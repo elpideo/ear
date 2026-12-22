@@ -1584,6 +1584,38 @@ fn button(pos: egui::Pos2, pressed: bool, modifiers: Modifiers) -> egui::Event {
 }
 
 #[test]
+fn a_click_on_another_module_drops_the_selection() {
+    let mut patch = Patch::new();
+    let nodes: Vec<NodeId> = (0..3u8)
+        .map(|i| patch.add_node(ModuleKind::Lfo, [0.0, 400.0 * f32::from(i)]))
+        .collect();
+    let mut editor = editor(&patch);
+    let ctx = egui::Context::default();
+    let mut seen = frame_seen(&ctx, &mut editor, &mut patch, Modifiers::NONE, Vec::new());
+    for _ in 0..2 {
+        seen = frame_seen(&ctx, &mut editor, &mut patch, Modifiers::NONE, Vec::new());
+    }
+    // Un clic dans le coin du cadre d'un module, ces touches tenues.
+    let mut click = |node: NodeId, modifiers: Modifiers, seen: &Seen| {
+        let at = seen.frames[&node].min + egui::vec2(4.0, 4.0);
+        let down = vec![egui::Event::PointerMoved(at), button(at, true, modifiers)];
+        frame_seen(&ctx, &mut editor, &mut patch, modifiers, down);
+        let up = vec![button(at, false, modifiers)];
+        frame_seen(&ctx, &mut editor, &mut patch, modifiers, up)
+    };
+    seen = click(nodes[0], Modifiers::SHIFT, &seen);
+    seen = click(nodes[1], Modifiers::SHIFT, &seen);
+    assert_eq!(seen.selected, nodes[..2]);
+    // Sur un module sélectionné, le clic ne change rien : on peut saisir
+    // la sélection pour la déplacer.
+    seen = click(nodes[0], Modifiers::NONE, &seen);
+    assert_eq!(seen.selected, nodes[..2]);
+    // Sur un autre, il la défait.
+    seen = click(nodes[2], Modifiers::NONE, &seen);
+    assert_eq!(seen.selected, []);
+}
+
+#[test]
 fn grouping_modules_leaves_no_selection_on_the_others() {
     let mut patch = Patch::new();
     // Trois modules à regrouper, puis trois qui restent.

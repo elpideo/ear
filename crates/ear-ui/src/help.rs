@@ -1681,9 +1681,10 @@ pub(crate) fn show_general_help(ui: &mut Ui) {
         "Maj + clic ou Maj + glisser sur le fond : sélectionner plusieurs modules ; clic \
          droit sur l'un d'eux, « Grouper » (ou ⌘G). Les câbles qui sortent de la sélection \
          passent par les connecteurs du groupe.",
-        "Les modules sélectionnés se déplacent ensemble. ⌘ + clic sur l'un d'eux : le \
-         retirer de la sélection ; ⌘ + clic sur le fond : tout désélectionner (un clic \
-         simple ne désélectionne pas).",
+        "Les modules sélectionnés se déplacent ensemble. Clic sur un autre module : tout \
+         désélectionner. ⌘ + clic sur l'un d'eux : le retirer de la sélection ; ⌘ + clic \
+         sur le fond : tout désélectionner (un clic simple sur le fond ne désélectionne \
+         pas).",
         "Double-clic sur le titre d'un module : le renommer (Entrée pour valider, Échap \
          pour annuler ; un nom vide rend celui du type).",
         "Poignée en bas à droite d'un champ de programme (Motif, Percussions, Tempo, Courbe) : le \

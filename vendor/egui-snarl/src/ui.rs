@@ -1744,6 +1744,10 @@ impl<T> Snarl<T> {
                 snarl_state.select_one_node(input.modifiers.command, node);
             } else if input.modifiers.command {
                 snarl_state.deselect_one_node(node);
+            } else if !snarl_state.selected_nodes().contains(&node) {
+                // Ajout d'Ear : saisir, sans touche, un nœud hors de la
+                // sélection la défait.
+                snarl_state.deselect_all_nodes();
             }
         }
 
