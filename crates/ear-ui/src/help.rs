@@ -1684,7 +1684,9 @@ pub(crate) fn show_general_help(ui: &mut Ui) {
          clic droit sur le fond, ou ⌘V (Ctrl+V). La copie n'a pas de câbles.",
         "Glisser d'une sortie (à droite d'un module) vers une entrée (à gauche) : câbler.",
         "Câble lâché dans le vide : un menu propose d'ajouter un module déjà branché ; \
-         clic ailleurs ou clic droit pour annuler.",
+         clic ailleurs ou clic droit pour annuler. Taper quelques lettres ne montre que les \
+         modules de ce nom : Entrée prend le premier, Échap revient à toute la liste, un \
+         second Échap ferme le menu.",
         "Sous chaque réglage, une prise sur le bord bas du module : un câble qui y arrive le \
          module (un signal de 1 parcourt toute la plage du réglage). Le potentiomètre suit \
          alors la valeur reçue, en rouge si elle sort de ses limites ; le point sur son arc \

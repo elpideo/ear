@@ -30,8 +30,10 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
 - Glisser d'une sortie vers une entrée pour câbler ; clic droit sur un câble
   pour le supprimer, sur une broche pour la débrancher. Ctrl + glisser sur
   le fond coupe tous les câbles que le trait traverse. Un câble lâché dans
-  le vide propose d'ajouter un module déjà branché. Les connexions invalides
-  sont refusées.
+  le vide propose d'ajouter un module déjà branché ; taper quelques lettres
+  ne montre que les modules de ce nom (Entrée prend le premier, Échap
+  revient à toute la liste, un second Échap ferme le menu). Les connexions
+  invalides sont refusées.
 - Chaque réglage a sa prise juste en dessous, à cheval sur le bord bas du
   module : un câble qui y arrive le module autour de la valeur du
   potentiomètre (un signal de 1 parcourt toute la plage). Dans le

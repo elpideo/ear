@@ -1964,6 +1964,15 @@ impl PatchEditor {
         }
         self.signature = patch.time_signature();
 
+        // Dans le menu d'un câble lâché, Échap efface d'abord la recherche :
+        // le menu ne se ferme qu'au suivant.
+        if let Some(mut search) = viewer::WireSearch::current(ui.ctx())
+            && !search.text.is_empty()
+            && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+        {
+            search.text.clear();
+            search.store(ui.ctx());
+        }
         let typing = typing(ui.ctx());
         if !typing && ui.input_mut(|i| i.consume_shortcut(&REDO)) {
             changes.extend(self.redo(patch));

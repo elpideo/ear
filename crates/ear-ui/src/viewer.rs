@@ -734,6 +734,48 @@ pub(crate) enum DroppedWire {
     FromInput(SignalKind),
 }
 
+/// Recherche tapée dans le menu d'un câble lâché dans le vide.
+#[derive(Clone, Default)]
+pub(crate) struct WireSearch {
+    pub text: String,
+    /// Dernière passe d'egui où le menu a été montré : une recherche plus
+    /// vieille est celle d'un menu refermé.
+    pub pass: u64,
+}
+
+impl WireSearch {
+    /// Où egui la garde d'une image à l'autre.
+    pub(crate) fn id() -> egui::Id {
+        egui::Id::new("ear-wire-search")
+    }
+
+    /// La recherche du menu ouvert, s'il a été montré à l'image précédente.
+    pub(crate) fn current(ctx: &egui::Context) -> Option<Self> {
+        let search: Self = ctx.data(|d| d.get_temp(Self::id()))?;
+        (search.pass + 2 >= ctx.cumulative_pass_nr()).then_some(search)
+    }
+
+    pub(crate) fn store(self, ctx: &egui::Context) {
+        ctx.data_mut(|d| d.insert_temp(Self::id(), self));
+    }
+}
+
+/// Texte en minuscules et sans accents, pour chercher sans s'en soucier.
+pub(crate) fn folded(text: &str) -> String {
+    text.to_lowercase()
+        .chars()
+        .map(|c| match c {
+            'à' | 'â' | 'ä' => 'a',
+            'é' | 'è' | 'ê' | 'ë' => 'e',
+            'î' | 'ï' => 'i',
+            'ô' | 'ö' => 'o',
+            'ù' | 'û' | 'ü' => 'u',
+            'ç' => 'c',
+            other => other,
+        })
+        .collect()
+}
+
 impl DroppedWire {
     /// Première broche d'un module `kind` où brancher ce câble.
     pub(crate) fn port_on(self, kind: ModuleKind) -> Option<usize> {
@@ -3448,25 +3490,64 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
         let Some(wanted) = wanted else {
             return;
         };
-        // Les modules qui conviennent, une famille par sous-menu, comme
-        // dans le menu du fond : la liste entière déborderait de la fenêtre.
-        let mut chosen = None;
-        for category in ModuleCategory::ALL {
-            let kinds: Vec<ModuleKind> = category
-                .kinds()
-                .filter(|kind| wanted.port_on(*kind).is_some())
-                .collect();
-            if kinds.is_empty() {
-                continue;
-            }
-            ui.menu_button(category.label(), |ui| {
-                for kind in kinds {
-                    if ui.button(kind.label()).clicked() {
-                        chosen = Some(kind);
-                    }
-                }
-            });
+        // Ce qu'on tape cherche parmi eux ; le champ garde le clavier tant
+        // que le menu est ouvert.
+        let mut search = WireSearch::current(ui.ctx()).unwrap_or_default();
+        search.pass = ui.ctx().cumulative_pass_nr();
+        let field = egui::TextEdit::singleline(&mut search.text)
+            .hint_text("Taper pour chercher")
+            .desired_width(170.0);
+        // Lue avant le champ, qui la prend pour lui.
+        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let field = ui.add(field);
+        if !field.has_focus() {
+            field.request_focus();
         }
+        let wanted_text = folded(search.text.trim());
+        let mut chosen = None;
+        if wanted_text.is_empty() {
+            // Les modules qui conviennent, une famille par sous-menu, comme
+            // dans le menu du fond : la liste entière déborderait de la
+            // fenêtre.
+            for category in ModuleCategory::ALL {
+                let kinds: Vec<ModuleKind> = category
+                    .kinds()
+                    .filter(|kind| wanted.port_on(*kind).is_some())
+                    .collect();
+                if kinds.is_empty() {
+                    continue;
+                }
+                ui.menu_button(category.label(), |ui| {
+                    for kind in kinds {
+                        if ui.button(kind.label()).clicked() {
+                            chosen = Some(kind);
+                        }
+                    }
+                });
+            }
+        } else {
+            // Ceux dont le nom contient ce qui est tapé, à plat ; Entrée
+            // prend le premier.
+            let found: Vec<ModuleKind> = ModuleCategory::ALL
+                .into_iter()
+                .flat_map(|category| category.kinds())
+                .filter(|kind| wanted.port_on(*kind).is_some())
+                .filter(|kind| folded(kind.label()).contains(&wanted_text))
+                .collect();
+            if found.is_empty() {
+                ui.weak("Aucun module de ce nom.");
+            }
+            for (rank, kind) in found.into_iter().enumerate() {
+                if ui.button(kind.label()).clicked() || (rank == 0 && enter) {
+                    chosen = Some(kind);
+                }
+            }
+            ui.weak("Entrée : le premier. Échap : toute la liste.");
+        }
+        if chosen.is_some() {
+            search.text.clear();
+        }
+        search.store(ui.ctx());
         if let Some(kind) = chosen {
             let id = self.patch.add_node(kind, [pos.x, pos.y]);
             let node = snarl.insert_node(pos, id);

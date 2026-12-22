@@ -3469,3 +3469,69 @@ fn a_panel_frames_its_modules_behind_them_and_follows_them() {
     assert!(patch.panels().is_empty());
     settle(&ctx, &mut editor, &mut patch);
 }
+
+#[test]
+fn typing_in_the_menu_of_a_dropped_wire_narrows_the_modules() {
+    let mut patch = Patch::new();
+    let lfo = patch.add_node(ModuleKind::Lfo, [0.0, 0.0]);
+    let mut editor = editor(&patch);
+    let ctx = egui::Context::default();
+    let none = Modifiers::NONE;
+    let seen = settle(&ctx, &mut editor, &mut patch);
+    let out = editor.jacks.pin(lfo, false, 0).unwrap().center();
+    let void = egui::pos2(out.x + 300.0, seen.frames[&lfo].bottom() + 120.0);
+    pull_wire(&ctx, &mut editor, &mut patch, out, void);
+    let shown = |seen: &Seen, text: &str| seen.texts.iter().any(|(shown, ..)| shown == text);
+    let key = |key| {
+        vec![egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: none,
+        }]
+    };
+    // La liste entière : les familles.
+    let menu = settle(&ctx, &mut editor, &mut patch);
+    let family = ear_patch::ModuleCategory::Processing.label();
+    assert!(shown(&menu, family) && !shown(&menu, "Filtre"));
+
+    // « fil » : les modules de ce nom, sans souci des accents ni de la casse.
+    let typed = vec![egui::Event::Text("FIL".to_owned())];
+    frame_seen(&ctx, &mut editor, &mut patch, none, typed);
+    let menu = settle(&ctx, &mut editor, &mut patch);
+    assert!(shown(&menu, "Filtre") && !shown(&menu, family));
+    assert!(!shown(&menu, "VCA"));
+
+    // Échap revient à la liste entière, sans fermer le menu.
+    frame_seen(&ctx, &mut editor, &mut patch, none, key(egui::Key::Escape));
+    let menu = settle(&ctx, &mut editor, &mut patch);
+    assert!(shown(&menu, family) && !shown(&menu, "Filtre"));
+
+    // De nouveau, puis Entrée : le premier module trouvé est posé et câblé.
+    let typed = vec![egui::Event::Text("filtre".to_owned())];
+    frame_seen(&ctx, &mut editor, &mut patch, none, typed);
+    settle(&ctx, &mut editor, &mut patch);
+    frame_seen(&ctx, &mut editor, &mut patch, none, key(egui::Key::Enter));
+    let added = patch.nodes().iter().find(|n| n.id != lfo);
+    let added = added.expect("un module est posé");
+    assert!(
+        crate::viewer::folded(added.kind.label()).contains("filtre"),
+        "{}",
+        added.kind.label()
+    );
+    assert_eq!(patch.cables()[0].from, PortRef::new(lfo, "out"));
+    assert_eq!(patch.cables()[0].to.node, added.id);
+
+    // Un autre câble : la recherche est repartie de rien, et un seul Échap
+    // ferme le menu.
+    let seen = settle(&ctx, &mut editor, &mut patch);
+    let out = editor.jacks.pin(lfo, false, 0).unwrap().center();
+    let void = egui::pos2(out.x + 300.0, seen.frames[&lfo].bottom() + 300.0);
+    pull_wire(&ctx, &mut editor, &mut patch, out, void);
+    let menu = settle(&ctx, &mut editor, &mut patch);
+    assert!(shown(&menu, family));
+    frame_seen(&ctx, &mut editor, &mut patch, none, key(egui::Key::Escape));
+    let menu = settle(&ctx, &mut editor, &mut patch);
+    assert!(!shown(&menu, family));
+}
