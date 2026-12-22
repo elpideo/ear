@@ -366,8 +366,11 @@ pub fn has_surround_output(patch: &Patch) -> bool {
     })
 }
 
-/// Extension des fichiers de patch et de groupe.
-pub const PATCH_EXTENSION: &str = "json";
+/// Extension des fichiers de projet et de preset : du JSON, sous un nom qui
+/// dit d'où il vient.
+pub const PATCH_EXTENSION: &str = "ear";
+/// Extension des fichiers de groupe.
+pub const GROUP_EXTENSION: &str = "eargroup";
 
 /// État de la fenêtre du mode script.
 struct ScriptWindow {
@@ -432,7 +435,7 @@ impl PatchEditor {
             recorders: None,
             recorder_requests: Vec::new(),
             project: None,
-            modules: PresetStore::new(presets_dir.with_file_name("Modules")),
+            modules: PresetStore::groups(presets_dir.with_file_name("Modules")),
             node_presets: NodePresetStore::new(presets_dir.with_file_name("Presets de modules")),
             snarl: build_snarl(patch, &[]),
             selected: Vec::new(),
@@ -792,7 +795,11 @@ impl PatchEditor {
         let kind = purpose.clone();
         let export_name = self.project_name();
         std::thread::spawn(move || {
-            let patches = ("Patchs Ear", &[PATCH_EXTENSION][..]);
+            // À l'ouverture, les fichiers d'avant, en « .json », restent
+            // proposés ; à l'écriture, seule l'extension d'aujourd'hui.
+            let old = presets::LEGACY_EXTENSION;
+            let projects = "Projets Ear";
+            let groups = "Groupes Ear";
             let file = match kind {
                 DialogPurpose::Sample { .. } => rfd::FileDialog::new()
                     .set_title("Choisir un échantillon")
@@ -807,16 +814,16 @@ impl PatchEditor {
                     .pick_folder(),
                 DialogPurpose::ImportGroup { .. } => rfd::FileDialog::new()
                     .set_title("Importer un groupe")
-                    .add_filter(patches.0, patches.1)
+                    .add_filter(groups, &[GROUP_EXTENSION, old])
                     .pick_file(),
                 DialogPurpose::ExportGroup(_) => rfd::FileDialog::new()
                     .set_title("Exporter le groupe")
-                    .add_filter(patches.0, patches.1)
-                    .set_file_name(format!("Groupe.{PATCH_EXTENSION}"))
+                    .add_filter(groups, &[GROUP_EXTENSION])
+                    .set_file_name(format!("Groupe.{GROUP_EXTENSION}"))
                     .save_file(),
                 DialogPurpose::OpenPatch => rfd::FileDialog::new()
                     .set_title("Ouvrir un projet")
-                    .add_filter(patches.0, patches.1)
+                    .add_filter(projects, &[PATCH_EXTENSION, old])
                     .pick_file(),
                 DialogPurpose::ImportMidi => rfd::FileDialog::new()
                     .set_title("Importer un fichier MIDI")
@@ -824,7 +831,7 @@ impl PatchEditor {
                     .pick_file(),
                 DialogPurpose::SavePatch => rfd::FileDialog::new()
                     .set_title("Enregistrer le projet")
-                    .add_filter(patches.0, patches.1)
+                    .add_filter(projects, &[PATCH_EXTENSION])
                     .set_file_name(format!("Projet.{PATCH_EXTENSION}"))
                     .save_file(),
                 DialogPurpose::Export { surround, format } => rfd::FileDialog::new()
@@ -925,6 +932,10 @@ impl PatchEditor {
                 Err(error) => self.status = Some(format!("Import impossible : {error}.")),
             },
             DialogPurpose::ExportGroup(inner) => {
+                let mut file = file;
+                if file.extension().is_none() {
+                    file.set_extension(GROUP_EXTENSION);
+                }
                 self.status = Some(match std::fs::write(&file, inner.to_json()) {
                     Ok(()) => format!("Groupe exporté dans {}.", file.display()),
                     Err(error) => format!("Export impossible : {error}."),

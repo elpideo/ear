@@ -748,7 +748,7 @@ fn groups_can_be_exported_imported_and_ungrouped() {
     let inner = patch.node(group).unwrap().inner().unwrap().clone();
     let dir = std::env::temp_dir().join(format!("ear-ui-groups-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let file = dir.join("Voix.json");
+    let file = dir.join("Voix.eargroup");
 
     chosen(
         &mut editor,
@@ -796,7 +796,7 @@ fn groups_can_be_exported_imported_and_ungrouped() {
     assert_eq!(patch, before);
 
     // Un fichier qui n'est pas un patch est refusé, le patch reste intact.
-    let broken = dir.join("casse.json");
+    let broken = dir.join("casse.eargroup");
     std::fs::write(&broken, "{").unwrap();
     chosen(
         &mut editor,
@@ -823,9 +823,23 @@ fn a_patch_can_be_saved_to_a_file_and_opened_again() {
     let mut editor = editor(&patch);
     let dir = std::env::temp_dir().join(format!("ear-ui-files-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let file = dir.join("Mon patch.json");
-    chosen(&mut editor, DialogPurpose::SavePatch, &file);
+    // Sans extension, le fichier prend celle des projets.
+    chosen(
+        &mut editor,
+        DialogPurpose::SavePatch,
+        &dir.join("Mon patch"),
+    );
     editor.receive_dialog(&mut patch);
+    let file = dir.join("Mon patch.ear");
+    assert!(file.is_file());
+    // Un projet d'avant, en « .json », s'ouvre toujours.
+    let old = dir.join("Ancien.json");
+    std::fs::write(&old, saved.to_json()).unwrap();
+    let mut reopened = Patch::new();
+    let mut editor = super::tests::editor(&reopened);
+    chosen(&mut editor, DialogPurpose::OpenPatch, &old);
+    editor.receive_dialog(&mut reopened);
+    assert_eq!(reopened, saved);
 
     let mut other = Patch::new();
     let mut editor = super::tests::editor(&other);
@@ -1025,7 +1039,7 @@ fn the_project_remembers_its_file_and_saves_there_again() {
     std::fs::create_dir_all(&dir).unwrap();
     chosen(&mut editor, DialogPurpose::SavePatch, &dir.join("Ma pièce"));
     editor.receive_dialog(&mut patch);
-    let file = dir.join("Ma pièce.json");
+    let file = dir.join("Ma pièce.ear");
     assert_eq!(editor.project_file(), Some(file.as_path()));
     assert_eq!(editor.project_name(), "Ma pièce");
     assert!(!editor.is_modified(&patch));

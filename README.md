@@ -513,8 +513,12 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   L'application s'ouvre de la même façon quand elle n'a pas de session à
   reprendre.
 - Le menu « Presets » propose des presets fournis ; les vôtres sont des
-  fichiers JSON rangés dans le dossier de données de l'utilisateur
+  fichiers `.ear` rangés dans le dossier de données de l'utilisateur
   (`Ear/Presets`).
+- Un projet ou un preset est un fichier `.ear`, un groupe exporté un
+  fichier `.eargroup` ; ce sont des fichiers JSON. Les anciens `.json`
+  s'ouvrent toujours, et un preset d'avant passe en `.ear` quand on
+  l'enregistre de nouveau.
 
 ## Mode script
 
