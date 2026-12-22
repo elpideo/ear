@@ -193,7 +193,10 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
              il cherche la hauteur de ce qu'il entend et la ramène au demi-ton le plus \
              proche. Le module affiche la note entendue. « Seuil » : en dessous de ce \
              niveau, il n'entend rien ; « Tenue » : le temps qu'une hauteur doit tenir \
-             pour devenir une note (plus long, moins de fausses notes, plus de retard). \
+             pour devenir une note (plus long, moins de fausses notes, plus de retard) ; \
+             une voix glisse vers sa note : comptez 0,15 à 0,2 s pour elle. Une voix \
+             d'homme sonne une octave sous la note du même nom chantée par une femme : \
+             remontez l'instrument de 12 demi-tons s'il le faut. \
              « ● Enregistrer » note ce qu'il entend pendant la lecture (elle attend qu'on \
              la lance), calé sur la double croche ; après « ■ Arrêter », « Copier » met \
              le texte du motif dans le presse-papier, et « Créer un Motif » ajoute un \

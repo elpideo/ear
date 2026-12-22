@@ -90,9 +90,27 @@ const MAX_FREQUENCY: f32 = 2_000.0;
 /// Seuil de l'algorithme YIN : en dessous, la période trouvée est franche
 /// et le son a une hauteur.
 const YIN_THRESHOLD: f32 = 0.15;
+/// Marge au-dessus du creux le plus profond : un creux plus haut que cela
+/// n'est pas la période, mais un harmonique fort (l'octave au-dessus, quand
+/// une note de piano s'éteint).
+const DEEPEST_MARGIN: f32 = 0.08;
+/// Seuil pour la note déjà tenue : tant qu'un creux aussi net reste près de
+/// sa période, c'est elle qu'on entend, même voilée.
+const HELD_THRESHOLD: f32 = 0.3;
+/// Seuil, plus large encore, quand la période trouvée est bien plus longue
+/// que celle de la note tenue : une voix qui craque se dédouble (un cycle
+/// sur deux diffère) sans tomber d'une octave.
+const SPLIT_THRESHOLD: f32 = 0.5;
+/// Demi-tons, de part et d'autre de la note tenue, où l'on cherche ce creux.
+const HELD_REACH: f32 = 1.5;
 /// Écart, en demi-tons, à partir duquel une hauteur quitte la note tenue :
 /// un peu de vibrato ne la fait pas changer.
-const NOTE_HYSTERESIS: f32 = 0.75;
+const NOTE_HYSTERESIS: f32 = 0.9;
+/// Analyses gardées en mémoire : assez pour la plus longue tenue.
+const HISTORY: usize = 64;
+/// Écart, en demi-tons, entre la plus haute et la plus basse des hauteurs
+/// d'une tenue : au-delà, la hauteur glisse encore et n'est pas une note.
+const STEADY_SPREAD: f32 = 0.8;
 
 /// Transcripteur : écoute un son et sort la hauteur, le gate et la vélocité
 /// des notes qu'il y entend, une à la fois.
@@ -120,10 +138,10 @@ pub(crate) struct Transcriber {
     /// différence de YIN : préparées ici pour ne rien allouer.
     frame: [f32; WINDOW],
     difference: [f32; MAX_LAG + 1],
-    /// Note entendue en dernier, et nombre d'analyses où elle s'est
-    /// maintenue.
-    candidate: Option<u8>,
-    count: usize,
+    /// Hauteurs des dernières analyses (`None` : rien d'entendu), en anneau,
+    /// et prochaine case écrite.
+    recent: [Option<f32>; HISTORY],
+    cursor: usize,
     /// Note jouée.
     note: Option<u8>,
     /// Hauteur, en octaves depuis le do central, et vélocité de la dernière
@@ -151,8 +169,8 @@ impl Transcriber {
             since: 0,
             frame: [0.0; WINDOW],
             difference: [0.0; MAX_LAG + 1],
-            candidate: None,
-            count: 0,
+            recent: [None; HISTORY],
+            cursor: 0,
             note: None,
             pitch: 0.0,
             velocity: 1.0,
@@ -226,33 +244,68 @@ impl Transcriber {
     }
 
     /// Analyse les derniers échantillons et fait évoluer la note jouée.
+    ///
+    /// Une note commence quand la hauteur s'est posée : pendant la tenue,
+    /// elle a presque toujours été entendue, sans glisser. La note est la
+    /// médiane de ces hauteurs, ramenée au demi-ton.
     fn listen(&mut self) {
         let heard = self.analyse();
-        let detected = heard.map(|(note, _)| match self.note {
-            Some(playing) if (note - f32::from(playing)).abs() < NOTE_HYSTERESIS => playing,
-            _ => note.round().clamp(0.0, 127.0) as u8,
-        });
-        if detected == self.candidate {
-            self.count += 1;
-        } else {
-            self.candidate = detected;
-            self.count = 1;
+        self.recent[self.cursor] = heard.map(|(note, _)| note);
+        self.cursor = (self.cursor + 1) % HISTORY;
+        let needed = ((self.hold * self.rate / HOP as f32).ceil() as usize).clamp(1, HISTORY);
+        let mut pitches = [0.0f32; HISTORY];
+        let mut voiced = 0;
+        for back in 1..=needed {
+            if let Some(note) = self.recent[(self.cursor + HISTORY - back) % HISTORY] {
+                pitches[voiced] = note;
+                voiced += 1;
+            }
         }
-        let needed = ((self.hold * self.rate / HOP as f32).ceil() as usize).max(1);
-        if self.count < needed || self.candidate == self.note {
+        if voiced == 0 {
+            // Le silence a tenu : la note s'arrête.
+            self.note = None;
+            self.chained = false;
             return;
         }
-        match self.candidate {
-            Some(note) => {
-                self.chained = self.note.is_some();
-                self.pitch = (f32::from(note) - REFERENCE_NOTE) / 12.0;
-                let level = heard.map_or(self.threshold, |(_, level)| level);
-                let loudness = ((level - self.threshold) / (-6.0 - self.threshold)).clamp(0.0, 1.0);
-                self.velocity = 0.3 + 0.7 * loudness;
-            }
-            None => self.chained = false,
+        // Un trou isolé dans la tenue ne compte pas.
+        if voiced * 4 < needed * 3 {
+            return;
         }
-        self.note = self.candidate;
+        let pitches = &mut pitches[..voiced];
+        pitches.sort_unstable_by(f32::total_cmp);
+        if pitches[voiced - 1] - pitches[0] > STEADY_SPREAD {
+            return;
+        }
+        let median = pitches[voiced / 2];
+        if self
+            .note
+            .is_some_and(|playing| (median - f32::from(playing)).abs() < NOTE_HYSTERESIS)
+        {
+            return;
+        }
+        let note = median.round().clamp(0.0, 127.0) as u8;
+        if self.note == Some(note) {
+            return;
+        }
+        self.chained = self.note.is_some();
+        self.pitch = (f32::from(note) - REFERENCE_NOTE) / 12.0;
+        let level = heard.map_or(self.threshold, |(_, level)| level);
+        let loudness = ((level - self.threshold) / (-6.0 - self.threshold)).clamp(0.0, 1.0);
+        self.velocity = 0.3 + 0.7 * loudness;
+        self.note = Some(note);
+    }
+
+    /// Creux le plus net près de la période de la note tenue, et sa
+    /// profondeur.
+    fn held_lag(&self, shortest: usize) -> Option<(usize, f32)> {
+        let note = f32::from(self.note?);
+        let period = self.rate / (440.0 * ((note - 69.0) / 12.0).exp2());
+        let reach = (HELD_REACH / 12.0).exp2();
+        let first = ((period / reach).floor() as usize).max(shortest);
+        let last = ((period * reach).ceil() as usize).min(MAX_LAG - 1);
+        let lag =
+            (first..=last).min_by(|&a, &b| self.difference[a].total_cmp(&self.difference[b]))?;
+        Some((lag, self.difference[lag]))
     }
 
     /// Hauteur entendue, en note MIDI (fractionnaire), et niveau en dB ;
@@ -292,10 +345,29 @@ impl Transcriber {
             };
         }
         let shortest = ((self.rate / MAX_FREQUENCY) as usize).max(2);
-        let mut lag = (shortest..MAX_LAG).find(|&lag| self.difference[lag] < YIN_THRESHOLD)?;
-        while lag + 1 < MAX_LAG && self.difference[lag + 1] < self.difference[lag] {
-            lag += 1;
-        }
+        let deepest = self.difference[shortest..MAX_LAG]
+            .iter()
+            .fold(f32::INFINITY, |min, &x| min.min(x));
+        let clear = YIN_THRESHOLD.min(deepest + DEEPEST_MARGIN);
+        let first = (shortest..MAX_LAG)
+            .find(|&lag| self.difference[lag] < clear)
+            .map(|mut lag| {
+                while lag + 1 < MAX_LAG && self.difference[lag + 1] < self.difference[lag] {
+                    lag += 1;
+                }
+                lag
+            });
+        let lag = match (first, self.held_lag(shortest)) {
+            (Some(lag), Some((held, depth)))
+                if lag as f32 > 1.5 * held as f32 && depth < SPLIT_THRESHOLD =>
+            {
+                held
+            }
+            (Some(lag), _) => lag,
+            // Plus de creux franc, mais la note tenue est encore là.
+            (None, Some((held, depth))) if depth < HELD_THRESHOLD => held,
+            (None, _) => return None,
+        };
         // Le creux tombe entre deux échantillons : une parabole le précise.
         let (before, at, after) = (
             self.difference[lag - 1],
@@ -396,6 +468,59 @@ mod tests {
         let (pitch, gate, _) = at(1.05);
         assert_eq!(gate, 0.0);
         assert!((pitch - pitch_of(64.0)).abs() < 1e-4);
+    }
+
+    /// Notes distinctes entendues tant que le gate est ouvert, dans l'ordre.
+    fn notes_heard(out: &[(f32, f32, f32)]) -> Vec<i32> {
+        let mut notes: Vec<i32> = Vec::new();
+        for &(pitch, gate, _) in out {
+            let note = (pitch * 12.0 + REFERENCE_NOTE).round() as i32;
+            if gate > 0.0 && notes.last() != Some(&note) {
+                notes.push(note);
+            }
+        }
+        notes
+    }
+
+    #[test]
+    fn a_strong_second_harmonic_does_not_lift_the_note_an_octave() {
+        // Do 261,6 Hz (note 60) dont la fondamentale s'efface devant son
+        // octave, comme une note de piano qui s'éteint.
+        let signal: Vec<f32> = (0..(SR * 0.6) as usize)
+            .map(|i| {
+                let phase = TAU * 261.63 * i as f32 / SR;
+                let fading = 1.0 - 0.88 * (i as f32 / (SR * 0.6));
+                0.3 * (fading * phase.sin() + (2.0 * phase).sin())
+            })
+            .collect();
+        let mut transcriber = Transcriber::new(None);
+        transcriber.prepare(SR);
+        assert_eq!(notes_heard(&listen(&mut transcriber, &signal)), [60]);
+    }
+
+    #[test]
+    fn a_voice_that_cracks_or_wavers_keeps_its_note() {
+        // Une voix vers 121 Hz, entre la dièse et si (46,5), qui flotte d'un
+        // tiers de demi-ton ; à mi-chemin elle craque : un cycle sur deux
+        // faiblit, ce qui double sa période sans la faire tomber d'une octave.
+        let mut phase = 0.0f32;
+        let signal: Vec<f32> = (0..(SR * 1.6) as usize)
+            .map(|i| {
+                let t = i as f32 / SR;
+                let note = 46.6 + 0.3 * (TAU * 1.5 * t).sin();
+                let frequency = 440.0 * ((note - 69.0) / 12.0).exp2();
+                phase += frequency / SR;
+                let cracked = (0.7..1.0).contains(&t) && (phase as usize) % 2 == 1;
+                let level = if cracked { 0.12 } else { 0.3 };
+                let turn = TAU * phase;
+                level * (turn.sin() + 0.5 * (2.0 * turn).sin() + 0.3 * (3.0 * turn).sin())
+            })
+            .collect();
+        let mut transcriber = Transcriber::new(None);
+        transcriber.prepare(SR);
+        let notes = notes_heard(&listen(&mut transcriber, &signal));
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0] == 46 || notes[0] == 47, "{notes:?}");
     }
 
     #[test]
