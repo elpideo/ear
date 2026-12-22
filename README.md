@@ -209,8 +209,9 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   clic sur le fond, abandonne le câble et ressort). « Dégrouper » remet ses
   modules à plat.
 - Panneaux, pour s'y retrouver : clic droit sur un module, ou sur l'un des
-  modules sélectionnés, « Nouveau panneau » les entoure d'un cadre nommé,
-  dessiné derrière les modules et les groupes. Le cadre suit ses modules :
+  modules sélectionnés, « Nouveau panneau » demande un nom, puis les
+  entoure d'un cadre dessiné derrière les modules et les groupes. Le nom
+  est écrit sur le bord haut, à gauche, et en grand sur le fond du panneau. Le cadre suit ses modules :
   il s'étire et se resserre quand on les déplace. « Placer dans un
   panneau » les ajoute à un panneau qui existe (un module peut être dans
   plusieurs), « Sortir des panneaux » les en retire, et le nom de chaque

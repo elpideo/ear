@@ -874,7 +874,16 @@ pub(crate) struct Viewer<'a> {
     /// Place gardée aux panneaux, entre le fond et les modules : de quoi
     /// la peindre, et l'échelle de la vue (voir [`Viewer::draw_panels`]).
     pub panel_slot: Option<(Painter, egui::layers::ShapeIdx, f32)>,
+    /// Modules à encadrer d'un nouveau panneau, dont le nom reste à donner.
+    pub new_panel: &'a mut Option<Vec<NodeId>>,
 }
+
+/// Part de la largeur d'un panneau que prend son nom écrit sur son fond.
+const PANEL_MARK_WIDTH: f32 = 2.0 / 3.0;
+/// Corps dans lequel ce nom est composé, avant d'être mis à la taille du
+/// panneau : les lettres ne sont dessinées qu'une fois, quelle que soit
+/// cette taille.
+const PANEL_MARK_FONT: f32 = 64.0;
 
 /// Marge d'un panneau autour de ses modules, et place de son nom au-dessus,
 /// avant mise à l'échelle.
@@ -1011,6 +1020,18 @@ impl Viewer<'_> {
                 egui::Stroke::new(1.0, ink),
                 egui::StrokeKind::Inside,
             ));
+            // Le nom en grand sur le fond, au milieu : les deux tiers de la
+            // largeur, sans dépasser la hauteur.
+            let font = egui::FontId::proportional(PANEL_MARK_FONT);
+            let mark = painter.layout_no_wrap(name.to_owned(), font, crate::theme::PANEL_MARK);
+            let size = mark.size();
+            if size.x > 0.0 && size.y > 0.0 {
+                let fit = (rect.width() * PANEL_MARK_WIDTH / size.x).min(rect.height() / size.y);
+                let corner = rect.center() - size * fit * 0.5;
+                let mut shape = egui::Shape::galley(Pos2::ZERO, mark, crate::theme::PANEL_MARK);
+                shape.transform(egui::emath::TSTransform::new(corner.to_vec2(), fit));
+                shapes.push(shape);
+            }
             // Le nom coupe le bord haut, à gauche.
             let font = egui::FontId::proportional(13.0 * scale);
             let galley = painter.layout_no_wrap(name.to_owned(), font, ink);
@@ -1038,7 +1059,7 @@ impl Viewer<'_> {
             .on_hover_text("Un cadre nommé autour de ces modules, pour s'y retrouver.")
             .clicked()
         {
-            self.patch.add_panel(ids);
+            *self.new_panel = Some(ids.to_vec());
             ui.close_menu();
         }
         let names: Vec<String> = self.patch.panels().iter().map(|p| p.name.clone()).collect();

@@ -126,6 +126,8 @@ pub struct PatchEditor {
     pin_menu: Option<viewer::PinMenu>,
     /// Câble lâché sur un groupe, qui cherche sa prise dedans.
     incoming: Option<Incoming>,
+    /// Panneau en cours de création, dont on demande le nom.
+    panel_draft: Option<PanelDraft>,
     /// Touches que le moteur tient, un bit par note MIDI.
     held_notes: u128,
     /// Notes que les voix du moteur jouent, un bit par note MIDI.
@@ -389,6 +391,17 @@ struct Incoming {
 const INCOMING_HINT: &str = "Câble en attente : cliquez la prise à brancher, ou un groupe pour y \
                              entrer. Échap, ou un clic sur le fond : annuler.";
 
+/// Panneau à créer : ses modules, et le nom qu'on est en train de lui
+/// donner.
+struct PanelDraft {
+    /// Niveau des modules.
+    path: Vec<NodeId>,
+    nodes: Vec<NodeId>,
+    name: String,
+    /// La fenêtre vient de s'ouvrir : son champ prend le clavier.
+    fresh: bool,
+}
+
 /// Choix fait dans le menu d'une prise.
 #[derive(Copy, Clone, Debug, PartialEq)]
 enum PinAction {
@@ -433,6 +446,7 @@ impl PatchEditor {
             jacks: viewer::Jacks::default(),
             pin_menu: None,
             incoming: None,
+            panel_draft: None,
             held_notes: 0,
             sounding_notes: 0,
             playback_start: 0.0,
@@ -1366,6 +1380,48 @@ impl PatchEditor {
         }
     }
 
+    /// Fenêtre qui suit « Nouveau panneau » : elle demande son nom. Entrée
+    /// ou « Créer » le crée, Échap ou « Annuler » y renonce ; sans nom, il
+    /// garde celui qu'Ear lui donne.
+    fn panel_window(&mut self, ui: &Ui, patch: &mut Patch) {
+        let Some(mut draft) = self.panel_draft.take() else {
+            return;
+        };
+        let (mut create, mut cancel) = (false, false);
+        let mut open = true;
+        egui::Window::new("Nouveau panneau")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ui.ctx(), |ui| {
+                let field = egui::TextEdit::singleline(&mut draft.name)
+                    .hint_text("Nom du panneau")
+                    .desired_width(220.0);
+                let response = ui.add(field);
+                if std::mem::take(&mut draft.fresh) {
+                    response.request_focus();
+                }
+                create = response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                ui.horizontal(|ui| {
+                    create |= ui.button("Créer").clicked();
+                    cancel = ui.button("Annuler").clicked();
+                });
+            });
+        cancel |= !open || ui.input(|i| i.key_pressed(Key::Escape));
+        if create {
+            let name = draft.name.trim();
+            if let Some(level) = patch.subpatch_mut(&draft.path)
+                && let Some(panel) = level.add_panel(&draft.nodes)
+                && !name.is_empty()
+            {
+                level.rename_panel(panel, name);
+            }
+        } else if !cancel {
+            self.panel_draft = Some(draft);
+        }
+    }
+
     /// Retire tous les câbles branchés sur une prise du niveau affiché.
     fn unplug_pin(&mut self, port: &PortRef, input: bool, patch: &mut Patch) -> Vec<Change> {
         let Some(level) = patch.subpatch_mut(&self.path) else {
@@ -2077,6 +2133,7 @@ impl PatchEditor {
         });
         let mut listen_request = None;
         let mut wire_into = None;
+        let mut new_panel = None;
         let mut canvas = egui::Rect::NOTHING;
         // Le ruban de chaque module : celui de la piste dont il descend.
         let tracks = self.track_ribbons(patch);
@@ -2148,6 +2205,7 @@ impl PatchEditor {
                 ribbons: &ribbons,
                 mixers: HashMap::new(),
                 panel_slot: None,
+                new_panel: &mut new_panel,
             };
             let style = SnarlStyle {
                 collapsible: Some(false),
@@ -2237,6 +2295,15 @@ impl PatchEditor {
             });
         }
         changes.extend(self.pin_menu(ui, patch));
+        if let Some(nodes) = new_panel {
+            self.panel_draft = Some(PanelDraft {
+                path: self.path.clone(),
+                nodes,
+                name: String::new(),
+                fresh: true,
+            });
+        }
+        self.panel_window(ui, patch);
         match wire_into {
             Some(wire) => self.take_wire_in(wire, patch),
             None if self.incoming.is_some() => {

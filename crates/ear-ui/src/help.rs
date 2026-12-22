@@ -1702,8 +1702,9 @@ pub(crate) fn show_general_help(ui: &mut Ui) {
         "Un câble lâché sur un groupe l'ouvre, et suit le pointeur : un clic sur une prise \
          l'y branche et la montre sur le groupe, un clic sur un groupe y entre. Échap, ou \
          un clic sur le fond, abandonne le câble et ressort du groupe.",
-        "Clic droit sur un module, « Nouveau panneau » : un cadre nommé l'entoure, lui et \
-         les modules sélectionnés avec lui, derrière les modules. Il suit ses modules quand \
+        "Clic droit sur un module, « Nouveau panneau » : Ear demande un nom, puis un cadre \
+         l'entoure, lui et les modules sélectionnés avec lui, derrière les modules. Le nom \
+         est écrit sur son bord haut, et en grand sur son fond. Il suit ses modules quand \
          on les déplace. « Placer dans un panneau » les ajoute à un panneau qui existe (un \
          module peut être dans plusieurs), « Sortir des panneaux » les en retire ; le nom du \
          panneau se change dans le même menu. Un panneau ne change rien au son.",

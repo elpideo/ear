@@ -108,6 +108,7 @@ fn act(
         ribbons: &HashMap::new(),
         mixers: HashMap::new(),
         panel_slot: None,
+        new_panel: &mut None,
     };
     gesture(&mut viewer, &mut editor.snarl);
     viewer.apply_removal(&mut editor.snarl);
@@ -3394,8 +3395,22 @@ fn a_panel_frames_its_modules_behind_them_and_follows_them() {
         &mut patch,
         line(&menu, "Nouveau panneau").unwrap(),
     );
+    // Une fenêtre demande son nom ; Entrée le crée.
+    assert!(patch.panels().is_empty());
+    settle(&ctx, &mut editor, &mut patch);
+    let typed = vec![egui::Event::Text("Voix".to_owned())];
+    frame_seen(&ctx, &mut editor, &mut patch, none, typed);
+    let enter = egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: none,
+    };
+    frame_seen(&ctx, &mut editor, &mut patch, none, vec![enter]);
     assert_eq!(patch.panels().len(), 1);
     assert_eq!(patch.panels()[0].nodes, [a, b]);
+    assert_eq!(patch.panels()[0].name, "Voix");
 
     // Son cadre entoure A et B, pas le troisième, et porte son nom sur le
     // bord haut, à gauche.
@@ -3408,9 +3423,19 @@ fn a_panel_frames_its_modules_behind_them_and_follows_them() {
     let panel = frame_of(&seen);
     assert!(panel.contains_rect(seen.frames[&a]) && panel.contains_rect(seen.frames[&b]));
     assert!(!panel.intersects(seen.frames[&apart]));
-    let name = seen.texts.iter().find(|(text, ..)| text == "Panneau 1");
-    let name = name.expect("le nom du panneau").1;
-    assert!(name.y < panel.top() && name.x < panel.center().x);
+    let names: Vec<egui::Pos2> = seen
+        .texts
+        .iter()
+        .filter(|(text, ..)| text == "Voix")
+        .map(|(_, at, _)| *at)
+        .collect();
+    let label = names.iter().find(|at| at.y < panel.top());
+    assert!(label.expect("le nom sur le bord haut").x < panel.center().x);
+    // Et en grand sur le fond : les deux tiers de la largeur, au milieu.
+    let mark = names.iter().find(|at| at.y > panel.top());
+    let mark = mark.expect("le nom sur le fond");
+    assert!((mark.x - (panel.left() + panel.width() / 6.0)).abs() < 1.0);
+    assert!(mark.y < panel.center().y);
 
     // B s'éloigne : le panneau s'étire dans la même image.
     patch.set_position(b, [500.0, 700.0]).unwrap();
