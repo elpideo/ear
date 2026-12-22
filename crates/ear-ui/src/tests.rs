@@ -3535,3 +3535,64 @@ fn typing_in_the_menu_of_a_dropped_wire_narrows_the_modules() {
     let menu = settle(&ctx, &mut editor, &mut patch);
     assert!(!shown(&menu, family));
 }
+
+#[test]
+fn the_pitch_of_a_module_that_plays_notes_takes_gate_and_velocity_along() {
+    let mut patch = Patch::new();
+    let pattern = patch.add_node(ModuleKind::Pattern, [0.0, 0.0]);
+    let keyboard = patch.add_node(ModuleKind::Keyboard, [0.0, 300.0]);
+    let instrument = patch.add_node(ModuleKind::Instrument, [400.0, 0.0]);
+    let osc = patch.add_node(ModuleKind::Oscillator, [400.0, 300.0]);
+    let mut editor = editor(&patch);
+    let pitch = |kind: ModuleKind| kind.input_index("pitch").unwrap();
+
+    // Motif → instrument, par la hauteur : les trois câbles d'un coup.
+    let from = out_pin(&editor, pattern, 0);
+    let to = in_pin(&editor, instrument, pitch(ModuleKind::Instrument));
+    let changes = act(&mut editor, &mut patch, |v, s| v.connect(&from, &to, s));
+    assert_eq!(changes, [Change::Structure]);
+    let plugged: Vec<(&str, &str)> = patch
+        .cables()
+        .iter()
+        .map(|c| (c.from.port.as_str(), c.to.port.as_str()))
+        .collect();
+    assert_eq!(
+        plugged,
+        [
+            ("pitch", "pitch"),
+            ("gate", "gate"),
+            ("velocity", "velocity")
+        ]
+    );
+    assert_eq!(editor.snarl.wires().count(), 3);
+    // Une seule étape à défaire.
+    let ctx = egui::Context::default();
+    frame(&ctx, &mut editor, &mut patch);
+    editor.undo(&mut patch);
+    assert!(patch.cables().is_empty());
+
+    // Vers un oscillateur, qui n'a que la hauteur : un seul câble.
+    let to = in_pin(&editor, osc, pitch(ModuleKind::Oscillator));
+    act(&mut editor, &mut patch, |v, s| v.connect(&from, &to, s));
+    assert_eq!(patch.cables().len(), 1);
+
+    // Un clavier les emmène aussi.
+    let from = out_pin(&editor, keyboard, 0);
+    let to = in_pin(&editor, instrument, pitch(ModuleKind::Instrument));
+    act(&mut editor, &mut patch, |v, s| v.connect(&from, &to, s));
+    assert_eq!(patch.cables().len(), 4);
+    editor.unplug_pin(&PortRef::new(keyboard, "pitch"), false, &mut patch);
+    editor.unplug_pin(&PortRef::new(keyboard, "gate"), false, &mut patch);
+    editor.unplug_pin(&PortRef::new(keyboard, "velocity"), false, &mut patch);
+    assert_eq!(patch.cables().len(), 1);
+    // Le gate d'un motif, tiré seul, ne branche que lui.
+    let gate = ModuleKind::Pattern.output_index("gate").unwrap();
+    let from = out_pin(&editor, pattern, gate);
+    let to = in_pin(
+        &editor,
+        instrument,
+        ModuleKind::Instrument.input_index("gate").unwrap(),
+    );
+    act(&mut editor, &mut patch, |v, s| v.connect(&from, &to, s));
+    assert_eq!(patch.cables().len(), 2);
+}

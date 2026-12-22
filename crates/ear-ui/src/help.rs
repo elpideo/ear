@@ -1683,6 +1683,10 @@ pub(crate) fn show_general_help(ui: &mut Ui) {
          sélectionné) : le copier avec ses réglages, son texte, ses notes. « Coller » : \
          clic droit sur le fond, ou ⌘V (Ctrl+V). La copie n'a pas de câbles.",
         "Glisser d'une sortie (à droite d'un module) vers une entrée (à gauche) : câbler.",
+        "La hauteur d'un clavier, d'un motif, d'un séquenceur, d'un piano roll ou d'un \
+         transcripteur, \
+         câblée sur un module qui a les trois entrées « Hauteur », « Gate » et « Vélocité » : \
+         les trois câbles se branchent d'un coup.",
         "Câble lâché dans le vide : un menu propose d'ajouter un module déjà branché ; \
          clic ailleurs ou clic droit pour annuler. Taper quelques lettres ne montre que les \
          modules de ce nom : Entrée prend le premier, Échap revient à toute la liste, un \

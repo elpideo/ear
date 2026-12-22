@@ -1023,6 +1023,44 @@ pub(crate) enum MacroEdit {
 }
 
 impl Viewer<'_> {
+    /// Câbles qui suivent celui de `from` vers `to` : de la hauteur d'un
+    /// clavier, d'un motif, d'un séquenceur, d'un piano roll ou d'un
+    /// transcripteur vers la
+    /// hauteur d'un module qui a aussi les entrées « Gate » et « Vélocité »,
+    /// ces deux-là. Chacun avec le rang de sa sortie et de son entrée.
+    fn note_cables(&self, from: &PortRef, to: &PortRef) -> Vec<(PortRef, PortRef, usize, usize)> {
+        let (Some(source), Some(target)) = (self.patch.node(from.node), self.patch.node(to.node))
+        else {
+            return Vec::new();
+        };
+        let plays = matches!(
+            source.kind,
+            ModuleKind::Keyboard
+                | ModuleKind::Pattern
+                | ModuleKind::Sequencer
+                | ModuleKind::PianoRoll
+                | ModuleKind::Transcriber
+        );
+        if !plays || from.port != "pitch" || to.port != "pitch" {
+            return Vec::new();
+        }
+        let ranks: Vec<(&str, usize, usize)> = ["gate", "velocity"]
+            .into_iter()
+            .filter_map(|port| Some((port, source.output_index(port)?, target.input_index(port)?)))
+            .collect();
+        // Les trois entrées, ou rien.
+        if ranks.len() < 2 {
+            return Vec::new();
+        }
+        ranks
+            .into_iter()
+            .map(|(port, out_rank, in_rank)| {
+                let source = PortRef::new(from.node, port);
+                (source, PortRef::new(to.node, port), out_rank, in_rank)
+            })
+            .collect()
+    }
+
     /// Dessine les panneaux du niveau, derrière les modules : chacun
     /// entoure ses modules là où cette image vient de les poser, et porte
     /// son nom à gauche de son bord haut. Les plus grands d'abord, pour
@@ -3684,10 +3722,26 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
         ) else {
             return;
         };
+        let notes = self.note_cables(&output, &input);
         match self.patch.connect(output, input) {
             Ok(()) => {
                 self.mixers.clear();
                 snarl.connect(from.id, to.id);
+                // La hauteur d'un module qui joue des notes emmène son gate
+                // et sa vélocité, si le module d'arrivée les attend aussi.
+                for (source, target, out_rank, in_rank) in notes {
+                    if self.patch.connect(source, target).is_ok() {
+                        let out = OutPinId {
+                            node: from.id.node,
+                            output: out_rank,
+                        };
+                        let input = InPinId {
+                            node: to.id.node,
+                            input: in_rank,
+                        };
+                        snarl.connect(out, input);
+                    }
+                }
                 self.changes.push(Change::Structure);
                 *self.status = None;
                 if let Some(to) = self.input_ref(snarl, to.id)

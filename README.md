@@ -32,8 +32,11 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   le fond coupe tous les câbles que le trait traverse. Un câble lâché dans
   le vide propose d'ajouter un module déjà branché ; taper quelques lettres
   ne montre que les modules de ce nom (Entrée prend le premier, Échap
-  revient à toute la liste, un second Échap ferme le menu). Les connexions
-  invalides sont refusées.
+  revient à toute la liste, un second Échap ferme le menu). La hauteur d'un
+  clavier, d'un motif, d'un séquenceur, d'un piano roll ou d'un
+  transcripteur, câblée sur
+  un module qui a les trois entrées « Hauteur », « Gate » et « Vélocité »,
+  emmène les deux autres câbles. Les connexions invalides sont refusées.
 - Chaque réglage a sa prise juste en dessous, à cheval sur le bord bas du
   module : un câble qui y arrive le module autour de la valeur du
   potentiomètre (un signal de 1 parcourt toute la plage). Dans le
