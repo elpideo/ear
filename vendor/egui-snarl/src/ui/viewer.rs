@@ -334,6 +334,13 @@ pub trait SnarlViewer<T> {
         snarl.drop_outputs(pin.id);
     }
 
+    /// Ajout d'Ear : wires dragged from `pins` were dropped on `node`, away
+    /// from its pins. By default nothing happens and the wires are gone.
+    #[inline]
+    fn drop_wires_on_node(&mut self, node: NodeId, pins: AnyPins, snarl: &mut Snarl<T>) {
+        let _ = (node, pins, snarl);
+    }
+
     /// Asks the viewer to disconnect all wires from the input pin.
     ///
     /// This is usually happens when right-clicking on an input pin.

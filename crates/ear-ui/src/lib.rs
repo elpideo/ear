@@ -124,6 +124,8 @@ pub struct PatchEditor {
     jacks: viewer::Jacks,
     /// Menu ouvert d'un clic droit sur une prise.
     pin_menu: Option<viewer::PinMenu>,
+    /// Câble lâché sur un groupe, qui cherche sa prise dedans.
+    incoming: Option<Incoming>,
     /// Touches que le moteur tient, un bit par note MIDI.
     held_notes: u128,
     /// Notes que les voix du moteur jouent, un bit par note MIDI.
@@ -371,6 +373,22 @@ struct ScriptWindow {
     error: Option<String>,
 }
 
+/// Câble lâché sur un groupe, plus haut : il suit le pointeur dans le
+/// groupe affiché jusqu'à la prise qu'on lui choisit.
+struct Incoming {
+    /// Nombre de groupes ouverts dans le niveau d'où il part.
+    depth: usize,
+    /// Prises d'où il part, dans ce niveau.
+    sources: Vec<PortRef>,
+    /// Ces prises sont des sorties : le câble cherche une entrée.
+    output: bool,
+    kind: ear_patch::SignalKind,
+}
+
+/// Ce qu'on lit dans la barre d'état tant qu'un câble cherche sa prise.
+const INCOMING_HINT: &str = "Câble en attente : cliquez la prise à brancher, ou un groupe pour y \
+                             entrer. Échap, ou un clic sur le fond : annuler.";
+
 /// Choix fait dans le menu d'une prise.
 #[derive(Copy, Clone, Debug, PartialEq)]
 enum PinAction {
@@ -414,6 +432,7 @@ impl PatchEditor {
             pressed: None,
             jacks: viewer::Jacks::default(),
             pin_menu: None,
+            incoming: None,
             held_notes: 0,
             sounding_notes: 0,
             playback_start: 0.0,
@@ -1197,6 +1216,150 @@ impl PatchEditor {
         }
     }
 
+    /// Un câble vient d'être lâché sur un groupe : le groupe s'ouvre, et le
+    /// câble y attend sa prise.
+    fn take_wire_in(&mut self, wire: viewer::WireInto, patch: &Patch) {
+        self.incoming = Some(Incoming {
+            depth: self.path.len(),
+            sources: wire.sources,
+            output: wire.output,
+            kind: wire.kind,
+        });
+        self.open_subpatch(wire.group, patch);
+        self.status = Some(INCOMING_HINT.to_owned());
+    }
+
+    /// Abandonne le câble en attente, et revient au niveau d'où il part.
+    fn drop_incoming(&mut self, patch: &Patch) {
+        if let Some(incoming) = self.incoming.take() {
+            self.close_to(incoming.depth.min(self.path.len()), patch);
+            self.status = Some("Câble abandonné.".to_owned());
+        }
+    }
+
+    /// Le câble en attente suit le pointeur dans le plan de travail
+    /// `canvas`. Un clic sur une prise l'y branche, sur un groupe y entre,
+    /// sur le fond l'abandonne, comme Échap.
+    fn follow_incoming(&mut self, ui: &Ui, canvas: egui::Rect, patch: &mut Patch) -> Vec<Change> {
+        let Some(incoming) = &self.incoming else {
+            return Vec::new();
+        };
+        // Sorti du groupe par un autre chemin : le câble n'a plus de but.
+        if self.path.len() <= incoming.depth {
+            self.incoming = None;
+            return Vec::new();
+        }
+        if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            self.drop_incoming(patch);
+            return Vec::new();
+        }
+        let output = incoming.output;
+        let (pointer, clicked) =
+            ui.input(|i| (i.pointer.interact_pos(), i.pointer.primary_clicked()));
+        let Some(pointer) = pointer.filter(|pos| canvas.contains(*pos)) else {
+            return Vec::new();
+        };
+        // Parti d'une sortie, il arrive par la gauche, comme vers une
+        // entrée ; d'une entrée, par la droite.
+        let (from, side) = match output {
+            true => (canvas.left_center(), 1.0),
+            false => (canvas.right_center(), -1.0),
+        };
+        let bend = egui::vec2(((pointer.x - from.x).abs() * 0.5).max(40.0) * side, 0.0);
+        let (color, width) = match incoming.kind {
+            ear_patch::SignalKind::Audio => (viewer::AUDIO_COLOR, 3.0),
+            ear_patch::SignalKind::Control => (viewer::CONTROL_COLOR, 1.5),
+        };
+        ui.painter_at(canvas)
+            .add(egui::epaint::CubicBezierShape::from_points_stroke(
+                [from, from + bend, pointer - bend, pointer],
+                false,
+                egui::Color32::TRANSPARENT,
+                egui::Stroke::new(width, color),
+            ));
+        // Un clic sur une fenêtre posée par-dessus, ou sur la cible qui
+        // recentre la vue, n'est pas pour lui.
+        let target = egui::Rect::from_min_size(canvas.min, egui::vec2(42.0, 42.0));
+        let above = ui.ctx().layer_id_at(pointer) != Some(ui.layer_id());
+        if !clicked || above || target.contains(pointer) {
+            return Vec::new();
+        }
+        if let Some((node, rank)) = self.jacks.pin_at(pointer, output) {
+            return self.land_incoming(node, rank, patch);
+        }
+        match self.jacks.node_at(pointer) {
+            Some(node) => {
+                let group = patch
+                    .subpatch(&self.path)
+                    .and_then(|level| level.node(node))
+                    .is_some_and(|node| node.kind == ModuleKind::SubPatch);
+                if group {
+                    self.open_subpatch(node, patch);
+                }
+                self.status = Some(INCOMING_HINT.to_owned());
+            }
+            None => self.drop_incoming(patch),
+        }
+        Vec::new()
+    }
+
+    /// Branche le câble en attente sur la prise `rank` du module `node` du
+    /// niveau affiché : chaque groupe traversé la montre, et le câble
+    /// rejoint le premier, là d'où il part. Rien ne change s'il est refusé.
+    fn land_incoming(&mut self, node: NodeId, rank: usize, patch: &mut Patch) -> Vec<Change> {
+        let Some(incoming) = &self.incoming else {
+            return Vec::new();
+        };
+        let (depth, output) = (incoming.depth, incoming.output);
+        let info = patch
+            .subpatch(&self.path)
+            .and_then(|level| level.node(node))
+            .and_then(|node| match output {
+                true => node.input(rank),
+                false => node.output(rank),
+            });
+        let Some(info) = info else {
+            return Vec::new();
+        };
+        let mut next = patch.clone();
+        let mut port = PortRef::new(node, &info.id);
+        let plugged = (|| {
+            for level in (depth..self.path.len()).rev() {
+                let group = self.path[level];
+                let inner = next
+                    .subpatch_mut(&self.path[..=level])
+                    .ok_or(ear_patch::PatchError::UnknownNode(group))?;
+                port = PortRef::new(group, &inner.expose(port.clone(), output)?);
+            }
+            let outer = next
+                .subpatch_mut(&self.path[..depth])
+                .ok_or(ear_patch::PatchError::UnknownNode(node))?;
+            for source in &incoming.sources {
+                match output {
+                    true => outer.connect(source.clone(), port.clone())?,
+                    false => outer.connect(port.clone(), source.clone())?,
+                }
+            }
+            Ok::<(), ear_patch::PatchError>(())
+        })();
+        match plugged {
+            Ok(()) => {
+                *patch = next;
+                self.incoming = None;
+                self.close_to(depth, patch);
+                self.status = Some(format!(
+                    "Câble branché : la prise « {} » est montrée sur le groupe.",
+                    info.label
+                ));
+                vec![Change::Structure]
+            }
+            Err(error) => {
+                self.status = Some(format!("Branchement refusé : {error}."));
+                Vec::new()
+            }
+        }
+    }
+
     /// Retire tous les câbles branchés sur une prise du niveau affiché.
     fn unplug_pin(&mut self, port: &PortRef, input: bool, patch: &mut Patch) -> Vec<Change> {
         let Some(level) = patch.subpatch_mut(&self.path) else {
@@ -1907,6 +2070,8 @@ impl PatchEditor {
             })
         });
         let mut listen_request = None;
+        let mut wire_into = None;
+        let mut canvas = egui::Rect::NOTHING;
         // Le ruban de chaque module : celui de la piste dont il descend.
         let tracks = self.track_ribbons(patch);
         let ribbons = ribbon::level_colors(patch, &self.path, &ribbon::descents(patch, &tracks));
@@ -1966,6 +2131,7 @@ impl PatchEditor {
                 jacks: &mut self.jacks,
                 selected: &selected,
                 pin_menu: &mut self.pin_menu,
+                wire_into: &mut wire_into,
                 take,
                 takes: &takes,
                 heard: &heard,
@@ -1999,6 +2165,8 @@ impl PatchEditor {
                 ..SnarlStyle::new()
             };
             let corner = ui.cursor().min;
+            canvas = ui.available_rect_before_wrap();
+            viewer.jacks.start_frame();
             self.snarl.show(&mut viewer, &style, &view, ui);
             // La cible, par-dessus le coin du plan de travail : la vue
             // revient sur l'ensemble des modules.
@@ -2061,6 +2229,15 @@ impl PatchEditor {
             });
         }
         changes.extend(self.pin_menu(ui, patch));
+        match wire_into {
+            Some(wire) => self.take_wire_in(wire, patch),
+            None if self.incoming.is_some() => {
+                // Le clic qui entre dans un groupe ne l'ouvre qu'une fois.
+                open = None;
+                changes.extend(self.follow_incoming(ui, canvas, patch));
+            }
+            None => {}
+        }
         match key_action {
             Some(viewer::KeyAction::Record(node)) => self.start_take(node),
             Some(viewer::KeyAction::Stop) => self.stop_take(),

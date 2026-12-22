@@ -611,6 +611,8 @@ struct DrawNodeResponse {
     drag_released: bool,
     pin_hovered: Option<AnyPin>,
     final_rect: Rect,
+    /// The pointer is over the frame of the node. (Ajout d'Ear.)
+    frame_hovered: bool,
 }
 
 struct DrawPinsResponse {
@@ -833,6 +835,8 @@ impl<T> Snarl<T> {
             let mut centers_weight = 0;
 
             let mut node_rects = Vec::new();
+            // Topmost node under the pointer. (Ajout d'Ear.)
+            let mut node_hovered = None;
 
             // Ctrl + drag on the background draws a stroke that cuts the wires
             // it crosses. Either button: macOS may report Ctrl + click as a
@@ -889,6 +893,9 @@ impl<T> Snarl<T> {
                         pin_hovered = Some(v);
                     }
                     drag_released |= response.drag_released;
+                    if response.frame_hovered {
+                        node_hovered = Some(node_idx);
+                    }
 
                     centers_sum += response.final_rect.center().to_vec2();
                     centers_weight += 1;
@@ -1132,6 +1139,20 @@ impl<T> Snarl<T> {
                                 &InPin::new(self, in_pin),
                                 self,
                             );
+                        }
+                    }
+                    // Ajout d'Ear : a wire dropped on a node, away from its
+                    // pins, is handed to the viewer.
+                    (Some(new_wires), None)
+                        if !bg_r.hovered()
+                            && node_hovered.is_some_and(|node| self.nodes.contains(node.0)) =>
+                    {
+                        if let Some(node) = node_hovered {
+                            let pins = match &new_wires {
+                                NewWires::In(pins) => AnyPins::In(pins),
+                                NewWires::Out(pins) => AnyPins::Out(pins),
+                            };
+                            viewer.drop_wires_on_node(node, pins, self);
                         }
                     }
                     (Some(new_wires), None) if bg_r.hovered() => {
@@ -1700,6 +1721,9 @@ impl<T> Snarl<T> {
 
         // Rect for node + frame margin.
         let node_frame_rect = node_rect + node_frame.total_margin();
+        let frame_hovered = input
+            .hover_pos
+            .is_some_and(|pos| node_frame_rect.contains(pos));
 
         if snarl_state.selected_nodes().contains(&node) {
             let select_style = style.get_select_style(snarl_state.scale(), ui.style());
@@ -2331,6 +2355,7 @@ impl<T> Snarl<T> {
             drag_released,
             pin_hovered,
             final_rect,
+            frame_hovered,
         })
     }
 }

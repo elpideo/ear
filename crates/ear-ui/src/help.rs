@@ -463,8 +463,10 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
              contrôle ; la bulle de chacune donne le module et la prise qu'elle montre. En \
              regroupant des modules, chaque prise reliée à l'extérieur devient un connecteur. \
              Dans le groupe, une prise montrée porte un T ; clic droit sur une prise, \
-             « Connecteur groupe », pour en montrer une autre ou la retirer. Un groupe peut \
-             contenir d'autres groupes.",
+             « Connecteur groupe », pour en montrer une autre ou la retirer. Un câble lâché \
+             sur un groupe l'ouvre : cliquez la prise à brancher, elle devient un connecteur \
+             (un clic sur un groupe y entre à son tour ; Échap, ou un clic sur le fond, \
+             abandonne). Un groupe peut contenir d'autres groupes.",
         ),
         ModuleKind::SubInput => (
             "Ancien module « Entrées » d'un groupe : les connecteurs l'ont remplacé.",
@@ -1694,6 +1696,12 @@ pub(crate) fn show_general_help(ui: &mut Ui) {
         "Clic droit sur une broche : son menu. « Débrancher » supprime tous ses câbles ; \
          dans un groupe, « Connecteur groupe » la montre sur le groupe (elle porte alors \
          un T), ou cesse de la montrer.",
+        "Dans un groupe, un câble lâché sur le fond propose d'abord « Connecteur groupe » : \
+         sa prise est alors montrée sur le groupe, du même côté. Les modules à créer \
+         viennent ensuite.",
+        "Un câble lâché sur un groupe l'ouvre, et suit le pointeur : un clic sur une prise \
+         l'y branche et la montre sur le groupe, un clic sur un groupe y entre. Échap, ou \
+         un clic sur le fond, abandonne le câble et ressort du groupe.",
         "Clic sur le haut-parleur, à droite de la barre d'un module : le couper, ou le \
          rétablir. Coupé, il est grisé, et tout se passe comme si rien n'était branché à ses \
          sorties. Un module coupé, ou dont aucune sortie n'est branchée, n'est plus calculé, \

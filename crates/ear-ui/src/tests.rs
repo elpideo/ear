@@ -92,6 +92,7 @@ fn act(
         jacks: &mut editor.jacks,
         selected: &[],
         pin_menu: &mut editor.pin_menu,
+        wire_into: &mut None,
         take: None,
         takes: &[],
         heard: &heard,
@@ -3165,4 +3166,173 @@ fn the_module_documentation_tells_what_a_script_writes_as_text() {
     assert!(!pattern.contains("- sample : "));
     assert!(describe_modules(Some("recorder")).contains("- folder : "));
     assert!(!describe_modules(Some("filter")).contains("- cues : "));
+}
+
+/// Dessine quelques images sans rien toucher : les places se posent.
+fn settle(ctx: &egui::Context, editor: &mut PatchEditor, patch: &mut Patch) -> Seen {
+    for _ in 0..3 {
+        frame_seen(ctx, editor, patch, Modifiers::NONE, Vec::new());
+    }
+    frame_seen(ctx, editor, patch, Modifiers::NONE, Vec::new())
+}
+
+/// Tire un câble de `from` à `to`, une image par événement.
+fn pull_wire(
+    ctx: &egui::Context,
+    editor: &mut PatchEditor,
+    patch: &mut Patch,
+    from: egui::Pos2,
+    to: egui::Pos2,
+) -> Seen {
+    let none = Modifiers::NONE;
+    let middle = from + (to - from) * 0.5;
+    for event in [
+        egui::Event::PointerMoved(from),
+        button(from, true, none),
+        egui::Event::PointerMoved(middle),
+        egui::Event::PointerMoved(to),
+        egui::Event::PointerMoved(to),
+        button(to, false, none),
+    ] {
+        frame_seen(ctx, editor, patch, none, vec![event]);
+    }
+    frame_seen(ctx, editor, patch, none, Vec::new())
+}
+
+/// Clic gauche à cet endroit.
+fn click(ctx: &egui::Context, editor: &mut PatchEditor, patch: &mut Patch, at: egui::Pos2) {
+    let none = Modifiers::NONE;
+    for event in [
+        egui::Event::PointerMoved(at),
+        button(at, true, none),
+        button(at, false, none),
+    ] {
+        frame_seen(ctx, editor, patch, none, vec![event]);
+    }
+}
+
+/// Haut du cadre d'un module, loin de ses prises.
+fn top_of(seen: &Seen, node: NodeId) -> egui::Pos2 {
+    let frame = seen.frames[&node];
+    egui::pos2(frame.center().x, frame.top() + 6.0)
+}
+
+#[test]
+fn a_wire_dropped_on_a_group_goes_in_and_plugs_into_the_jack_clicked() {
+    let mut patch = Patch::new();
+    let lfo = patch.add_node(ModuleKind::Lfo, [0.0, 0.0]);
+    let filter = patch.add_node(ModuleKind::Filter, [600.0, 0.0]);
+    let vca = patch.add_node(ModuleKind::Vca, [600.0, 500.0]);
+    let mut editor = editor(&patch);
+    // Deux groupes l'un dans l'autre, sans aucun câble : ni l'un ni l'autre
+    // n'a de prise.
+    editor.group(&[filter], &mut patch);
+    let nested = patch.nodes().last().unwrap().id;
+    editor.group(&[nested, vca], &mut patch);
+    let group = patch.nodes().last().unwrap().id;
+    assert_eq!(patch.node(group).unwrap().output_count(), 0);
+    let ctx = egui::Context::default();
+    let none = Modifiers::NONE;
+
+    // Le câble du LFO, lâché sur le groupe, l'ouvre.
+    let seen = settle(&ctx, &mut editor, &mut patch);
+    let out = editor.jacks.pin(lfo, false, 0).unwrap().center();
+    pull_wire(&ctx, &mut editor, &mut patch, out, top_of(&seen, group));
+    assert_eq!(editor.path(), [group]);
+    assert!(patch.cables().is_empty());
+
+    // Échap : le câble est abandonné, et l'on ressort.
+    let escape = egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: none,
+    };
+    frame_seen(&ctx, &mut editor, &mut patch, none, vec![escape]);
+    assert_eq!(editor.path(), []);
+    assert!(patch.cables().is_empty());
+
+    // De nouveau ; un clic sur le fond l'abandonne aussi.
+    let seen = settle(&ctx, &mut editor, &mut patch);
+    let out = editor.jacks.pin(lfo, false, 0).unwrap().center();
+    pull_wire(&ctx, &mut editor, &mut patch, out, top_of(&seen, group));
+    let seen = settle(&ctx, &mut editor, &mut patch);
+    let below = seen.frames.values().map(|f| f.bottom()).fold(0.0, f32::max);
+    click(
+        &ctx,
+        &mut editor,
+        &mut patch,
+        egui::pos2(seen.frames[&vca].center().x, below + 80.0),
+    );
+    assert_eq!(editor.path(), []);
+
+    // De nouveau ; un clic sur le groupe du dedans y entre, et un clic sur
+    // la prise de la fréquence du filtre y branche le câble.
+    let seen = settle(&ctx, &mut editor, &mut patch);
+    let out = editor.jacks.pin(lfo, false, 0).unwrap().center();
+    pull_wire(&ctx, &mut editor, &mut patch, out, top_of(&seen, group));
+    let seen = settle(&ctx, &mut editor, &mut patch);
+    click(&ctx, &mut editor, &mut patch, top_of(&seen, nested));
+    assert_eq!(editor.path(), [group, nested]);
+    settle(&ctx, &mut editor, &mut patch);
+    let rank = ModuleKind::Filter.input_index("param:cutoff").unwrap();
+    let cutoff = editor.jacks.pin(filter, true, rank).unwrap().center();
+    click(&ctx, &mut editor, &mut patch, cutoff);
+    assert_eq!(editor.path(), []);
+    assert_eq!(
+        patch.cables(),
+        [ear_patch::Cable {
+            from: PortRef::new(lfo, "out"),
+            to: PortRef::new(group, "in1"),
+        }]
+    );
+    // Chaque groupe traversé montre la prise.
+    let inner = patch.subpatch(&[group]).unwrap();
+    assert_eq!(inner.connectors()[0].port, PortRef::new(nested, "in1"));
+    let innermost = patch.subpatch(&[group, nested]).unwrap();
+    assert_eq!(
+        innermost.connectors()[0].port,
+        PortRef::new(filter, "param:cutoff")
+    );
+    assert_eq!(patch.validate(), Ok(()));
+    // Une seule étape à défaire.
+    settle(&ctx, &mut editor, &mut patch);
+    editor.undo(&mut patch);
+    assert!(patch.cables().is_empty());
+    assert!(patch.subpatch(&[group]).unwrap().connectors().is_empty());
+}
+
+#[test]
+fn a_wire_dropped_in_the_void_of_a_group_can_become_its_connector() {
+    let mut patch = Patch::new();
+    let filter = patch.add_node(ModuleKind::Filter, [0.0, 0.0]);
+    let mut editor = editor(&patch);
+    editor.group(&[filter], &mut patch);
+    let group = patch.nodes()[0].id;
+    editor.open_subpatch(group, &patch);
+    let ctx = egui::Context::default();
+    let seen = settle(&ctx, &mut editor, &mut patch);
+    let out = editor.jacks.pin(filter, false, 0).unwrap().center();
+    let void = egui::pos2(out.x + 300.0, seen.frames[&filter].bottom() + 120.0);
+    let seen = pull_wire(&ctx, &mut editor, &mut patch, out, void);
+    // Le menu propose d'abord le connecteur, puis les modules.
+    let line = |text: &str| {
+        let found = seen.texts.iter().find(|(shown, ..)| shown == text);
+        found
+            .unwrap_or_else(|| panic!("« {text} » absent du menu"))
+            .1
+    };
+    let connector = line("Connecteur groupe");
+    assert!(connector.y < line("Brancher sur un nouveau module").y);
+    click(
+        &ctx,
+        &mut editor,
+        &mut patch,
+        connector + egui::vec2(6.0, 6.0),
+    );
+    let node = patch.node(group).unwrap();
+    assert_eq!(node.output_count(), 1);
+    assert_eq!(node.output(0).unwrap().label, "Filtre · Sortie");
+    assert!(patch.cables().is_empty());
 }

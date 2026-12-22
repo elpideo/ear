@@ -342,6 +342,9 @@ pub(crate) struct Jacks {
     /// Place des broches qui ont une bulle d'aide (module, entrée ou non,
     /// rang), notée au dessin de l'image précédente.
     tips: HashMap<(NodeId, bool, usize), Place>,
+    /// Cadre de chaque module dessiné dans cette image, du dessous vers le
+    /// dessus.
+    frames: Vec<(NodeId, Rect)>,
 }
 
 impl Jacks {
@@ -356,6 +359,34 @@ impl Jacks {
     #[cfg(test)]
     pub fn anchor(&self, node: NodeId) -> Option<Pos2> {
         self.anchors.get(&node).copied()
+    }
+
+    /// Oublie les cadres de l'image précédente.
+    pub fn start_frame(&mut self) {
+        self.frames.clear();
+    }
+
+    /// Module dessiné sous `pos` dans cette image, celui du dessus.
+    pub fn node_at(&self, pos: Pos2) -> Option<NodeId> {
+        let found = self
+            .frames
+            .iter()
+            .rev()
+            .find(|(_, rect)| rect.contains(pos));
+        found.map(|(node, _)| *node)
+    }
+
+    /// Prise dessinée sous `pos` : son module, et son rang parmi les
+    /// entrées (`input`) ou les sorties. Seuls les modules dessinés dans
+    /// cette image comptent.
+    pub fn pin_at(&self, pos: Pos2, input: bool) -> Option<(NodeId, usize)> {
+        self.tips
+            .iter()
+            .filter(|((node, side, _), _)| {
+                *side == input && self.frames.iter().any(|(drawn, _)| drawn == node)
+            })
+            .find(|(_, place)| place.get().contains(pos))
+            .map(|((node, _, rank), _)| (*node, *rank))
     }
 
     fn center(&self, node: NodeId, rank: usize) -> Option<Vec2> {
@@ -832,6 +863,8 @@ pub(crate) struct Viewer<'a> {
     pub selected: &'a [NodeId],
     /// Prise dont le menu (clic droit) est à ouvrir.
     pub pin_menu: &'a mut Option<PinMenu>,
+    /// Câble lâché sur un groupe, dans cette image.
+    pub wire_into: &'a mut Option<WireInto>,
     /// Ruban de chaque module du niveau affiché (voir [`crate::ribbon`]).
     pub ribbons: &'a HashMap<NodeId, Color32>,
     /// Ce que montre chaque mixeur dessiné dans cette image.
@@ -875,6 +908,20 @@ pub(crate) struct PinMenu {
     pub pos: Option<Pos2>,
     /// Le menu vient de s'ouvrir : le clic qui l'a ouvert ne le referme pas.
     pub fresh: bool,
+}
+
+/// Câble lâché sur un groupe : il se branchera sur une prise à choisir
+/// dedans.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct WireInto {
+    /// Groupe sur lequel le câble est lâché.
+    pub group: NodeId,
+    /// Prises d'où il part, dans le niveau affiché.
+    pub sources: Vec<PortRef>,
+    /// Ces prises sont des sorties : le câble cherche une entrée.
+    pub output: bool,
+    /// Ce qu'il transporte, ou ce que ses entrées attendent.
+    pub kind: SignalKind,
 }
 
 /// Action demandée sur un groupe depuis son corps ou un menu.
@@ -3023,6 +3070,7 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
         snarl: &mut Snarl<NodeId>,
     ) {
         let id = snarl[node];
+        self.jacks.frames.push((id, ui_rect));
         self.draw_bypass_routes(id, ui.painter(), scale);
         if let Some(anchor) = self.jacks.anchors.get(&id) {
             let bottom = (ui_rect.bottom() - anchor.y) / scale;
@@ -3211,6 +3259,40 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
         src_pins: AnyPins,
         snarl: &mut Snarl<NodeId>,
     ) {
+        // Dans un groupe, d'abord : montrer la prise sur le groupe.
+        if self.inside {
+            let hint = "Montrer cette prise sur le groupe, du même côté : on pourra la câbler \
+                        depuis l'extérieur.";
+            if ui.button("Connecteur groupe").on_hover_text(hint).clicked() {
+                let ports: Vec<(PortRef, bool)> = match src_pins {
+                    AnyPins::Out(pins) => pins
+                        .iter()
+                        .filter_map(|&pin| Some((self.output_ref(snarl, pin)?, false)))
+                        .collect(),
+                    AnyPins::In(pins) => pins
+                        .iter()
+                        .filter_map(|&pin| Some((self.input_ref(snarl, pin)?, true)))
+                        .collect(),
+                };
+                for (port, input) in ports {
+                    match self.patch.expose(port, input) {
+                        Ok(id) => {
+                            self.changes.push(Change::Structure);
+                            *self.status = Some(format!(
+                                "Connecteur « {id} » ajouté : la prise est câblable depuis \
+                                 l'extérieur du groupe."
+                            ));
+                        }
+                        Err(error) => {
+                            *self.status = Some(format!("Connecteur impossible : {error}."));
+                        }
+                    }
+                }
+                ui.close_menu();
+                return;
+            }
+            ui.separator();
+        }
         ui.label("Brancher sur un nouveau module");
         ui.weak("Clic ailleurs : annuler le câble.");
         ui.separator();
@@ -3398,6 +3480,41 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
                 }
             }
             Err(error) => *self.status = Some(format!("Connexion refusée : {error}.")),
+        }
+    }
+
+    fn drop_wires_on_node(&mut self, node: SnarlId, pins: AnyPins, snarl: &mut Snarl<NodeId>) {
+        // Sur un groupe : il s'ouvre, et le câble attend qu'on y choisisse
+        // une prise.
+        let Some(&group) = snarl.get_node(node) else {
+            return;
+        };
+        if self.kind(group) != Some(ModuleKind::SubPatch) {
+            return;
+        }
+        let (sources, output, kind): (Vec<PortRef>, _, _) = match pins {
+            AnyPins::Out(pins) => (
+                pins.iter()
+                    .filter_map(|&pin| self.output_ref(snarl, pin))
+                    .collect(),
+                true,
+                pins.first().and_then(|&pin| self.output_kind(snarl, pin)),
+            ),
+            AnyPins::In(pins) => (
+                pins.iter()
+                    .filter_map(|&pin| self.input_ref(snarl, pin))
+                    .collect(),
+                false,
+                pins.first().and_then(|&pin| self.input_kind(snarl, pin)),
+            ),
+        };
+        if let Some(kind) = kind.filter(|_| !sources.is_empty()) {
+            *self.wire_into = Some(WireInto {
+                group,
+                sources,
+                output,
+                kind,
+            });
         }
     }
 

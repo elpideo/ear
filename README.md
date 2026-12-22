@@ -201,7 +201,13 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   connecteur donne le module et la prise qu'il montre. Tab entre dans le
   groupe sélectionné et en ressort ; à l'intérieur, une prise montrée sur le
   groupe porte un T, et clic droit sur une prise, « Connecteur groupe », en
-  montre une autre ou la retire. « Dégrouper » remet ses modules à plat.
+  montre une autre ou la retire. Deux gestes font un connecteur en câblant :
+  dans un groupe, un câble lâché sur le fond propose d'abord « Connecteur
+  groupe », puis les modules ; dehors, un câble lâché sur un groupe l'ouvre
+  et suit le pointeur jusqu'à la prise cliquée, qui devient un connecteur où
+  il se branche (un clic sur un groupe y entre à son tour ; Échap, ou un
+  clic sur le fond, abandonne le câble et ressort). « Dégrouper » remet ses
+  modules à plat.
   « Exporter… » l'écrit dans un fichier, que « Importer un groupe… » insère
   ailleurs ; « Ajouter à mes modules » le propose dans le menu d'ajout. Un
   groupe peut en contenir d'autres. Les anciens groupes, avec leurs modules
