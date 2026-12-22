@@ -238,8 +238,10 @@ class EarLink {
 // ------------------------------------------------------------------- Images
 
 const COLORS = {
-  group: '#F29D35', // l'accent d'Ear : un groupe de pistes
-  track: '#4AB8A0', // une piste seule
+  // Un bouton dont Ear ne dit pas la couleur : un groupe de pistes, une
+  // piste seule.
+  group: '#F29D35',
+  track: '#4AB8A0',
   back: '#19191B',
   ink: '#141414',
   light: '#E8E8E8',
@@ -316,10 +318,11 @@ function textBlock(lines, size, middle, fill) {
 }
 
 /// Un bouton de la « Box » : plein quand il est allumé, cerné sinon, comme
-/// dans Ear.
+/// dans Ear, et de la couleur que ses pistes ont dans la frise.
 function boxImage(button) {
   const group = 'group' in button;
-  const color = group ? COLORS.group : COLORS.track;
+  const given = /^#[0-9a-f]{6}$/i.test(button.color || '') ? button.color : null;
+  const color = given || (group ? COLORS.group : COLORS.track);
   const ink = button.lit ? COLORS.ink : COLORS.light;
   const back = button.lit
     ? `<rect width="144" height="144" rx="18" fill="${color}"/>`

@@ -20,7 +20,9 @@ mod zoom;
 use self::{
     pin::AnyPin,
     state::{NewWires, NodeState, SnarlState},
-    wire::{draw_wire, draw_wire_directed, hit_wire, hit_wire_directed, pick_wire_style},
+    wire::{
+        dash_wire, draw_wire, draw_wire_directed, hit_wire, hit_wire_directed, pick_wire_style,
+    },
     zoom::Zoom,
 };
 
@@ -627,6 +629,10 @@ struct PinResponse {
     wire_style: WireStyle,
     /// Direction imposed by the pin on its wires, if any. (Ajout d'Ear.)
     wire_direction: Option<Vec2>,
+    /// Width factor and dashes of the wires that leave the pin, when it
+    /// is an output. (Ajout d'Ear.)
+    wire_width: f32,
+    wire_dash: Option<(f32, f32)>,
 }
 
 /// Directions in which a wire leaves its two pins, when one of them
@@ -961,10 +967,12 @@ impl<T> Snarl<T> {
 
                 let color = mix_colors(from_r.wire_color, to_r.wire_color);
 
-                let mut draw_width = wire_width;
+                // The output pin sets the width and the dashes. (Ajout d'Ear.)
+                let mut draw_width = wire_width * from_r.wire_width;
                 if hovered_wire == Some(wire) {
                     draw_width *= 1.5;
                 }
+                let first_shape = wire_shapes.len();
 
                 match wire_directions(from_r, to_r) {
                     Some((from_dir, to_dir)) => draw_wire_directed(
@@ -990,6 +998,10 @@ impl<T> Snarl<T> {
                         Stroke::new(draw_width, color),
                         pick_wire_style(from_r.wire_style, to_r.wire_style),
                     ),
+                }
+                if let Some((dash, gap)) = from_r.wire_dash {
+                    let scale = snarl_state.scale();
+                    dash_wire(&mut wire_shapes, first_shape, dash * scale, gap * scale);
                 }
             }
 
@@ -1411,6 +1423,8 @@ impl<T> Snarl<T> {
                         wire_color: wire_info.color,
                         wire_style: wire_info.style,
                         wire_direction: wire_info.direction,
+                        wire_width: wire_info.width,
+                        wire_dash: wire_info.dash,
                     },
                 );
             });
@@ -1557,6 +1571,8 @@ impl<T> Snarl<T> {
                         wire_color: wire_info.color,
                         wire_style: wire_info.style,
                         wire_direction: wire_info.direction,
+                        wire_width: wire_info.width,
+                        wire_dash: wire_info.dash,
                     },
                 );
             });

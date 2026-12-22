@@ -4,7 +4,7 @@ Copie de [egui-snarl](https://github.com/zakarumych/egui-snarl) 0.7.1
 (MIT ou Apache-2.0, voir les fichiers de licence), branchée par
 `[patch.crates-io]` dans le `Cargo.toml` du workspace.
 
-Six retouches, marquées « Ajout d'Ear » dans le code.
+Sept retouches, marquées « Ajout d'Ear » dans le code.
 
 `PinWireInfo::direction`. Une broche peut imposer la
 direction dans laquelle ses câbles la quittent (vers le bas, par exemple,
@@ -28,3 +28,8 @@ changer son échelle : la frise d'Ear s'en sert pour montrer un module.
 
 La molette sur le fond grossit ou réduit la vue autour du pointeur, sans
 Ctrl. Sur un nœud, elle reste au nœud (un potentiomètre s'en sert).
+
+`PinWireInfo::width` et `PinWireInfo::dash`. Une broche de sortie règle
+l'épaisseur de ses câbles, en proportion de celle du style, et peut les
+tracer en tirets : Ear dessine ainsi un câble de contrôle plus fin que
+celui du son, et pointillé.

@@ -75,6 +75,8 @@ struct CueState {
     start: usize,
     /// Ce qu'un câble donne à ce réglage.
     driven: Option<f32>,
+    /// Ruban du module : le bouton s'en remplit quand le départ est donné.
+    ribbon: Color32,
 }
 
 /// Écart à garder entre la prise du bouton de départ et celle d'un autre
@@ -117,10 +119,12 @@ fn cue_buttons(
     }
     // Câblé, le bouton montre ce qu'il reçoit.
     let on = state.driven.unwrap_or(state.started) >= 0.5;
-    let label = if on { "⏸" } else { "▶" };
-    let button = egui::Button::new(label)
-        .selected(on)
-        .min_size(Vec2::splat(size));
+    let label = egui::RichText::new(if on { "⏸" } else { "▶" });
+    let button = match on {
+        true => egui::Button::new(label.color(crate::theme::BACKGROUND)).fill(state.ribbon),
+        false => egui::Button::new(label),
+    };
+    let button = button.min_size(Vec2::splat(size));
     let button = ui
         .add_enabled(state.cued, button)
         .on_hover_text(
@@ -155,8 +159,13 @@ const GROUP_JACK_WIDTH: f32 = 30.0;
 /// moitié haute de leur broche y déborde.
 const BORDER_SPOT: f32 = 8.0;
 
-pub(crate) const AUDIO_COLOR: Color32 = Color32::from_rgb(0xE8, 0x9A, 0x3C);
-pub(crate) const CONTROL_COLOR: Color32 = Color32::from_rgb(0x4F, 0xB3, 0xD9);
+/// Couleur du son : l'encre claire. Celle du contrôle : un bleu pâle.
+pub(crate) const AUDIO_COLOR: Color32 = crate::theme::INK;
+pub(crate) const CONTROL_COLOR: Color32 = Color32::from_rgb(0x9C, 0xC4, 0xD8);
+/// Épaisseur d'un câble de contrôle par rapport à celle d'un câble de son,
+/// et longueur de ses tirets et de leurs écarts, avant mise à l'échelle.
+const CONTROL_WIRE_WIDTH: f32 = 0.5;
+const CONTROL_WIRE_DASH: (f32, f32) = (5.0, 4.0);
 
 /// Broche d'un port. `level` est le niveau du signal qui y passe, s'il est
 /// connu : le câble s'éclaire avec lui.
@@ -389,6 +398,8 @@ pub(crate) struct Jack {
     hidden: bool,
     /// Ce qui passe par la prise : sa forme le dit.
     value: ValueKind,
+    /// Signal de contrôle : ses câbles sont fins, en tirets.
+    control: bool,
     /// La sortie a saturé il y a peu : elle est rouge.
     clipping: bool,
     /// Prise qui coupe le module : un haut-parleur barré dans un carré.
@@ -407,12 +418,13 @@ pub(crate) struct Jack {
 }
 
 impl Jack {
-    fn port(info: PinInfo, value: ValueKind) -> Self {
+    fn port(kind: SignalKind, level: Option<f32>, value: ValueKind) -> Self {
         Self {
-            info,
+            info: pin(kind, level),
             center: None,
             hidden: false,
             value,
+            control: kind == SignalKind::Control,
             clipping: false,
             mute: false,
             tee: None,
@@ -448,34 +460,37 @@ pub(crate) const CLIP_COLOR: Color32 = Color32::from_rgb(0xE5, 0x3E, 0x3E);
 
 /// Dessine une broche dans `rect`. Sa forme dit ce qui y passe : rond pour
 /// une valeur continue, hexagone pour une valeur entière ou un choix, carré
-/// pour oui ou non, triangle pour une impulsion.
+/// pour oui ou non, triangle pour une impulsion. `halo` l'entoure d'un
+/// liseré, hors de `rect` : la broche garde toute sa taille.
 pub(crate) fn draw_shape(
     painter: &Painter,
     rect: Rect,
     value: ValueKind,
     fill: Color32,
-    stroke: egui::Stroke,
+    halo: egui::Stroke,
 ) {
     let center = rect.center();
     let r = rect.width().min(rect.height()) * 0.5;
     // Polygone régulier, une pointe vers la droite. Les rayons donnent à
     // toutes les formes à peu près la même surface.
-    let polygon = |sides: usize, radius: f32, turn: f32| {
+    let polygon = |sides: usize, radius: f32, turn: f32, fill: Color32| {
         let points = (0..sides).map(|i| {
             let angle = std::f32::consts::TAU * (i as f32 / sides as f32 + turn);
             center + radius * vec2(angle.cos(), angle.sin())
         });
-        egui::Shape::convex_polygon(points.collect(), fill, stroke)
+        egui::Shape::convex_polygon(points.collect(), fill, egui::Stroke::NONE)
     };
-    painter.add(match value {
-        ValueKind::Continuous => {
-            painter.circle(center, r, fill, stroke);
-            return;
-        }
-        ValueKind::Discrete => polygon(6, r * 1.15, 0.0),
-        ValueKind::Binary => polygon(4, r * 1.25, 0.125),
-        ValueKind::Pulse => polygon(3, r * 1.35, 0.0),
-    });
+    let shape = |grown: f32, fill: Color32| match value {
+        ValueKind::Continuous => egui::Shape::circle_filled(center, r + grown, fill),
+        ValueKind::Discrete => polygon(6, r * 1.15 + grown, 0.0, fill),
+        ValueKind::Binary => polygon(4, r * 1.25 + grown * 1.4, 0.125, fill),
+        ValueKind::Pulse => polygon(3, r * 1.35 + grown * 2.0, 0.0, fill),
+    };
+    // Le liseré d'abord, plus large que la forme qui le recouvre.
+    if halo.width > 0.0 {
+        painter.add(shape(halo.width, halo.color));
+    }
+    painter.add(shape(0.0, fill));
 }
 
 /// Dessine deux prises reliées par un trait : le son passe tout droit, sans
@@ -605,6 +620,10 @@ impl SnarlPin for Jack {
             }
         }
         wire.direction = self.direction;
+        if self.control {
+            wire.width = CONTROL_WIRE_WIDTH;
+            wire.dash = Some(CONTROL_WIRE_DASH);
+        }
         wire
     }
 }
@@ -813,6 +832,8 @@ pub(crate) struct Viewer<'a> {
     pub selected: &'a [NodeId],
     /// Prise dont le menu (clic droit) est à ouvrir.
     pub pin_menu: &'a mut Option<PinMenu>,
+    /// Ruban de chaque module du niveau affiché (voir [`crate::ribbon`]).
+    pub ribbons: &'a HashMap<NodeId, Color32>,
 }
 
 /// Geste fait sur une bande son.
@@ -873,6 +894,19 @@ pub(crate) enum MacroEdit {
 }
 
 impl Viewer<'_> {
+    /// Ruban du module : la couleur de la piste dont il descend, ou l'encre
+    /// claire.
+    fn ribbon(&self, id: NodeId) -> Color32 {
+        let found = self.ribbons.get(&id).copied();
+        found.unwrap_or(crate::theme::INK)
+    }
+
+    /// Cadre d'un module, au contour de son ruban.
+    fn ribbon_frame(&self, frame: egui::Frame, id: NodeId) -> egui::Frame {
+        let stroke = egui::Stroke::new(frame.stroke.width * 1.5, self.ribbon(id));
+        self.off_frame(frame.stroke(stroke), id)
+    }
+
     /// Macro qui pilote ce réglage d'un module du niveau affiché.
     fn macro_of(&self, id: NodeId, param: &str) -> Option<usize> {
         self.macros.iter().position(|target| {
@@ -1814,7 +1848,9 @@ impl Viewer<'_> {
         let Some(node) = self.patch.node(id) else {
             return;
         };
-        if let Some(notes) = piano_roll(ui, scale, bars, self.form.1.bar(), node.notes(), low)
+        let accent = self.ribbon(id);
+        let bar = self.form.1.bar();
+        if let Some(notes) = piano_roll(ui, scale, bars, bar, node.notes(), low, accent)
             && self.patch.set_notes(id, notes).is_ok()
         {
             self.changes.push(Change::Structure);
@@ -1915,6 +1951,7 @@ impl Viewer<'_> {
         let small = |text: &str| egui::RichText::new(text).small();
         let mut rhythm = None;
         let (mut set_cued, mut set_start) = (None, None);
+        let ribbon = self.ribbon(id);
         ui.add_space(4.0 * scale);
         ui.horizontal(|ui| {
             let (title, syntax) = match node.kind {
@@ -1946,6 +1983,7 @@ impl Viewer<'_> {
                     started,
                     start,
                     driven,
+                    ribbon,
                 };
                 (set_cued, set_start) = cue_buttons(ui, id, &state, self.jacks, scale);
             }
@@ -2125,8 +2163,9 @@ impl Viewer<'_> {
                 ready: draft == applied && !muted,
                 listened: listened.as_ref().filter(|listened| listened.node == id),
             });
+            let accent = self.ribbon(id);
             let action = crate::phrase::phrase_preview(
-                ui, memory, &draft, &sections, cursor, form, width, scale, quiet, listen,
+                ui, memory, &draft, &sections, cursor, form, width, scale, quiet, listen, accent,
             );
             match action {
                 Some(crate::phrase::PreviewAction::Toggle(name)) => {
@@ -2209,6 +2248,7 @@ impl Viewer<'_> {
             started: node.param("start").unwrap_or(0.0),
             start,
             driven: self.driven_params.get(&(id, start)).copied(),
+            ribbon: self.ribbon(id),
         };
         let cues = node.cues().write();
         let (set_cued, set_start) = ui
@@ -2394,7 +2434,16 @@ impl Viewer<'_> {
                     }
                     let mut value = values[pitch];
                     let driven = self.driven_params.get(&(id, pitch)).copied();
-                    if knob(ui, &params[pitch], &mut value, driven, scale).0 {
+                    if knob(
+                        ui,
+                        &params[pitch],
+                        &mut value,
+                        driven,
+                        self.ribbon(id),
+                        scale,
+                    )
+                    .0
+                    {
                         self.set_param(id, pitch, &params[pitch], value);
                     }
                     let shown = format!("{:+.0}", driven.unwrap_or(value));
@@ -2565,7 +2614,7 @@ impl Viewer<'_> {
                 None => ui.small(param.label),
             };
             if param.choices.is_empty() {
-                let (_, response) = knob(ui, param, &mut value, driven, scale);
+                let (_, response) = knob(ui, param, &mut value, driven, self.ribbon(id), scale);
                 if !param.structural {
                     response.context_menu(|ui| self.show_macro_menu(id, param, macro_index, ui));
                 }
@@ -2703,7 +2752,7 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
         _outputs: &[OutPin],
         snarl: &Snarl<NodeId>,
     ) -> egui::Frame {
-        let mut frame = self.off_frame(default, snarl[node]);
+        let mut frame = self.ribbon_frame(default, snarl[node]);
         if !self.has_body(&snarl[node]) {
             // Sans corps, la dernière sortie serait sous la prise
             // « Couper », à cheval sur le bord bas. La marge suit l'échelle.
@@ -2720,7 +2769,14 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
         _outputs: &[OutPin],
         snarl: &Snarl<NodeId>,
     ) -> egui::Frame {
-        self.off_frame(default, snarl[node])
+        // Le titre n'a pas de fond à lui : un filet, de la couleur du
+        // ruban, le sépare du reste. Son cadre couvre celui du module, dont
+        // il reprend le haut ; son bord bas, droit, fait le filet.
+        let mut frame = self.ribbon_frame(default, snarl[node]);
+        frame.fill = Color32::TRANSPARENT;
+        frame.corner_radius.sw = 0;
+        frame.corner_radius.se = 0;
+        frame
     }
 
     fn inputs(&mut self, node: &NodeId) -> usize {
@@ -2749,10 +2805,10 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
         let opacity = ui.opacity();
         self.dim(id, ui);
         let Some(node) = self.patch.node(id) else {
-            return Jack::port(PinInfo::circle(), ValueKind::Continuous);
+            return Jack::port(SignalKind::Audio, None, ValueKind::Continuous);
         };
         let Some(port) = node.input(input) else {
-            return Jack::port(PinInfo::circle(), ValueKind::Continuous);
+            return Jack::port(SignalKind::Audio, None, ValueKind::Continuous);
         };
         if input == node.mute_input() {
             // À l'aplomb du haut-parleur, même sur un module replié ; elle
@@ -2770,7 +2826,7 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
                 hidden: center.is_none(),
                 direction: Some(down),
                 mute: true,
-                ..Jack::port(pin(port.kind, level), port.value)
+                ..Jack::port(port.kind, level, port.value)
             };
             self.decorate(&mut jack, id, true, input, &port, down, ui);
             return jack;
@@ -2793,12 +2849,11 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
                 self.level(source, remote.output)
             })
             .reduce(f32::max);
-        let info = pin(port.kind, level);
         let left = vec2(-1.0, 0.0);
         let mut jack = match spot {
             None => {
                 port_label(ui, short_label(&port.label), scale);
-                Jack::port(info, port.value)
+                Jack::port(port.kind, level, port.value)
             }
             Some(spot) if open => {
                 // Sur le bord bas, sous le réglage ; les câbles partent vers
@@ -2810,17 +2865,17 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
                     center: center.or(anchor),
                     hidden: center.is_none(),
                     direction: Some(vec2(0.0, 1.0)),
-                    ..Jack::port(info, port.value)
+                    ..Jack::port(port.kind, level, port.value)
                 }
             }
             // Module replié : seules les prises câblées restent, à gauche.
             Some(_) if pin_ref.remotes.is_empty() => Jack {
                 hidden: true,
-                ..Jack::port(info, port.value)
+                ..Jack::port(port.kind, level, port.value)
             },
             Some(_) => {
                 port_label(ui, &format!("{} ∿", short_label(&port.label)), scale);
-                Jack::port(info, port.value)
+                Jack::port(port.kind, level, port.value)
             }
         };
         let toward = if spot.is_some() && open {
@@ -2850,10 +2905,10 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
         let opacity = ui.opacity();
         self.dim(id, ui);
         let Some(port) = self.patch.node(id).and_then(|node| node.output(output)) else {
-            return Jack::port(PinInfo::circle(), ValueKind::Continuous);
+            return Jack::port(SignalKind::Audio, None, ValueKind::Continuous);
         };
         port_label(ui, short_label(&port.label), scale);
-        let mut jack = Jack::port(pin(port.kind, level), port.value);
+        let mut jack = Jack::port(port.kind, level, port.value);
         // Une valeur de contrôle peut dépasser 1 sans rien saturer.
         jack.clipping = port.kind == SignalKind::Audio && self.clipping.contains(&(id, output));
         let right = vec2(1.0, 0.0);
@@ -3382,11 +3437,13 @@ pub(crate) fn program_job(
         }
         // L'en-tête d'une section, comme un titre.
         if inside(headers, start) {
-            format.color = crate::ACCENT;
+            format.color = visuals.strong_text_color();
+            format.underline = egui::Stroke::new(1.0, crate::theme::LINE);
         }
+        // Ce qui joue en ce moment : en rouge.
         if inside(lit, start) {
-            format.background = visuals.selection.bg_fill;
-            format.color = visuals.selection.stroke.color;
+            format.background = crate::theme::LIVE;
+            format.color = crate::theme::BACKGROUND;
         }
         if inside(error.as_slice(), start) {
             format.color = visuals.error_fg_color;

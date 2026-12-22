@@ -146,6 +146,9 @@ test('une touche montre son bouton, allumé ou non', () => {
   assert.notEqual(lit, plugin.boxImage({ ...group, muted: true }));
   const track = plugin.boxImage({ track: [4], title: 'Basse', tracks: 1, lit: true, muted: false });
   assert.ok(track.includes('#4AB8A0') && !track.includes('piste'));
+  // La couleur que donne Ear, si c'en est une.
+  assert.ok(plugin.boxImage({ ...group, color: '#FF5C8A' }).includes('#FF5C8A'));
+  assert.equal(plugin.boxImage({ ...group, color: 'red"/>' }), lit);
   // Ce que montre chaque action, et Ear absent.
   const state = { playing: true, bar: 3, beat: 2, buttons: [group] };
   const box = { action: ACTIONS.box };

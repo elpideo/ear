@@ -15,8 +15,9 @@ use ear_patch::{
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
 
 use crate::sound::Sounds;
+use crate::theme::{BACKGROUND, INK, LIVE, OFF, ribbon};
 use crate::viewer::default_title;
-use crate::{ACCENT, Change, PatchEditor};
+use crate::{Change, PatchEditor};
 
 /// Largeur de la colonne des noms de pistes.
 const GUTTER: f32 = 170.0;
@@ -144,6 +145,8 @@ pub(crate) struct BoxItem {
     /// Son départ est tenu : le bouton est allumé.
     pub active: bool,
     pub muted: bool,
+    /// Rang de son ruban : celui de sa ligne dans la frise.
+    pub ribbon: usize,
 }
 
 /// Ce que la frise range de haut en bas : un groupe et ses pistes, ou une
@@ -508,6 +511,19 @@ fn items_of(rows: &[Track]) -> Vec<Item> {
         }
     }
     items
+}
+
+/// Rang du ruban de chaque ligne de la frise : un par groupe, que ses
+/// pistes partagent, et un par piste sans groupe, de haut en bas.
+fn ribbon_ranks(rows: &[Track]) -> Vec<usize> {
+    let mut count = 0_usize;
+    let rank = |track: &Track| {
+        if track.member.is_none() {
+            count += 1;
+        }
+        count.saturating_sub(1)
+    };
+    rows.iter().map(rank).collect()
 }
 
 /// Couleur de la section de rang `rank` parmi les sections du morceau.
@@ -1103,10 +1119,22 @@ impl PatchEditor {
             .collect()
     }
 
+    /// Rang du ruban de chaque piste du morceau (voir [`ribbon_ranks`]).
+    pub(crate) fn track_ribbons(&mut self, patch: &Patch) -> HashMap<TrackKey, usize> {
+        let rows = self.track_rows(patch);
+        let ranks = ribbon_ranks(&rows);
+        let tracks = rows.iter().zip(ranks);
+        tracks
+            .filter(|(track, _)| track.head.is_none())
+            .map(|(track, rank)| (track.key(), rank))
+            .collect()
+    }
+
     /// Boutons de la « Box » : un par groupe de pistes et un par piste sans
     /// groupe, dans l'ordre de la frise.
     pub(crate) fn box_items(&mut self, patch: &Patch) -> Vec<BoxItem> {
         let rows = self.track_rows(patch);
+        let ranks = ribbon_ranks(&rows);
         let mut items = Vec::new();
         for (row, track) in rows.iter().enumerate() {
             if track.member.is_some() {
@@ -1123,6 +1151,7 @@ impl PatchEditor {
                     title: track.title.clone(),
                     tracks: 1,
                     muted: track.muted,
+                    ribbon: ranks[row],
                 });
                 continue;
             };
@@ -1133,6 +1162,7 @@ impl PatchEditor {
                 tracks: members.count(),
                 active: patch.track_group(id).is_some_and(|group| group.live),
                 muted: track.muted,
+                ribbon: ranks[row],
             });
         }
         items
@@ -1272,6 +1302,12 @@ impl PatchEditor {
         let color_of =
             |name: &str| section_color(names.iter().position(|other| *other == name).unwrap_or(0));
         let small = FontId::proportional(10.5);
+        // Le ruban de chaque ligne : éteint quand elle est coupée.
+        let ranks = ribbon_ranks(shown);
+        let ribbon_of = |row: usize| match shown[row].muted {
+            true => OFF,
+            false => ribbon(ranks[row]),
+        };
 
         // Fond des pistes, une sur deux un peu plus claire ; l'en-tête d'un
         // groupe se détache.
@@ -1315,11 +1351,7 @@ impl PatchEditor {
             }
             let (low, high) = track.notes.range;
             let span = f32::from(high - low).max(1.0);
-            let color = if track.muted {
-                visuals.weak_text_color().gamma_multiply(0.5)
-            } else {
-                ACCENT
-            };
+            let color = ribbon_of(row);
             // La source tourne d'un bout à l'autre du morceau ; celle qui
             // attend son départ ne joue que là où il est donné, et là où un
             // départ donné à la main la fait jouer en ce moment.
@@ -1439,8 +1471,8 @@ impl PatchEditor {
                 }
             }
         }
-        // Les départs : leurs mesures teintées, soulignées en haut de la
-        // piste ; et celles qu'un glisser est en train de prendre.
+        // Les départs : leurs mesures cernées de la couleur du ruban ; et
+        // celles qu'un glisser est en train de prendre.
         for (row, track) in shown.iter().enumerate() {
             let Some(cues) = &track.cues else {
                 continue;
@@ -1449,17 +1481,13 @@ impl PatchEditor {
             let band = |from: u64, to: u64, strength: f32| {
                 let left = layout.x_of(from as f64 * beats_per_bar);
                 let right = layout.x_of(to as f64 * beats_per_bar);
-                let color = Color32::from_rgb(0xE8, 0xB8, 0x4A);
-                painter.rect_filled(
-                    Rect::from_min_max(pos2(left, top), pos2(right, top + ROW)),
-                    0.0,
-                    color.gamma_multiply(0.10 * strength),
+                let zone = Rect::from_min_max(
+                    pos2(left + 1.0, top + 1.5),
+                    pos2(right - 1.0, top + ROW - 1.5),
                 );
-                painter.rect_filled(
-                    Rect::from_min_max(pos2(left + 0.5, top), pos2(right - 0.5, top + 2.5)),
-                    0.0,
-                    color.gamma_multiply(0.85 * strength),
-                );
+                let color = ribbon_of(row).gamma_multiply(strength);
+                let stroke = Stroke::new(1.5, color);
+                painter.rect_stroke(zone, 3.0, stroke, egui::StrokeKind::Inside);
             };
             // Les départs de son groupe, en retrait derrière les siens.
             if let Some((_, group)) = &track.member {
@@ -1484,7 +1512,7 @@ impl PatchEditor {
             )
         });
         if let Some(looped) = looped {
-            painter.rect_filled(looped, 0.0, ACCENT.gamma_multiply(0.10));
+            painter.rect_filled(looped, 0.0, INK.gamma_multiply(0.05));
         }
 
         // Lignes du haut : elles restent en place quand les pistes défilent.
@@ -1546,11 +1574,12 @@ impl PatchEditor {
                 pos2(looped.left(), top + HEADER + RULER - 3.0),
                 pos2(looped.right(), top + HEADER + RULER),
             );
-            painter.rect_filled(bracket, 0.0, ACCENT);
+            painter.rect_filled(bracket, 0.0, INK);
         }
-        // Position de lecture ; à l'arrêt, celle d'où elle partira.
+        // Position de lecture, en rouge : c'est ce qui joue. À l'arrêt, celle
+        // d'où elle partira.
         let (position, color) = match self.playhead {
-            Some(playing) => (playing.rem_euclid(song), ACCENT),
+            Some(playing) => (playing.rem_euclid(song), LIVE),
             None => (self.playback_start.min(song), visuals.weak_text_color()),
         };
         let x = layout.x_of(position);
@@ -1597,12 +1626,12 @@ impl PatchEditor {
             }
             let indent = if track.member.is_some() { 10.0 } else { 0.0 };
             let states = [
-                ("M", track.muted, visuals.warn_fg_color, Spot::Mute(row)),
-                ("S", alone, ACCENT, Spot::Solo(row)),
+                ("M", track.muted, Spot::Mute(row)),
+                ("S", alone, Spot::Solo(row)),
             ];
-            for (rect, (letter, active, lit, spot)) in layout.buttons(row).into_iter().zip(states) {
+            for (rect, (letter, active, spot)) in layout.buttons(row).into_iter().zip(states) {
                 let fill = match (active, hovered == Some(&spot)) {
-                    (true, _) => lit,
+                    (true, _) => INK,
                     (false, true) => visuals.widgets.hovered.bg_fill,
                     (false, false) => visuals.widgets.inactive.bg_fill,
                 };
@@ -1613,35 +1642,44 @@ impl PatchEditor {
                     letter,
                     small.clone(),
                     if active {
-                        visuals.extreme_bg_color
+                        BACKGROUND
                     } else {
                         visuals.text_color()
                     },
                 );
             }
-            let left = layout.buttons(row)[1].right() + 6.0 + indent;
-            let name = Rect::from_min_max(
-                pos2(left, layout.row_top(row)),
-                pos2(gutter.right() - 4.0, layout.row_top(row) + ROW),
+            // Le nom, dans une étiquette au contour de son ruban.
+            let left = layout.buttons(row)[1].right() + 5.0 + indent;
+            let tag = Rect::from_min_max(
+                pos2(left, layout.row_top(row) + 2.0),
+                pos2(gutter.right() - 4.0, layout.row_top(row) + ROW - 2.0),
             );
-            painter.with_clip_rect(name.intersect(clip)).text(
-                pos2(left, center),
-                Align2::LEFT_CENTER,
-                &track.title,
-                FontId::proportional(if track.head.is_some() { 12.5 } else { 11.5 }),
-                match (track.muted, track.head.is_some()) {
-                    (true, _) => visuals.weak_text_color(),
-                    (false, true) => visuals.strong_text_color(),
-                    (false, false) => visuals.text_color(),
-                },
-            );
+            let outline = Stroke::new(1.5, ribbon_of(row));
+            painter.rect_stroke(tag, 3.0, outline, egui::StrokeKind::Inside);
+            // Trop long, il finit par des points de suspension ; d'une piste
+            // coupée, il est barré.
+            let name = tag.shrink2(vec2(5.0, 0.0));
+            let ink = match (track.muted, track.head.is_some()) {
+                (true, _) => visuals.weak_text_color(),
+                (false, true) => visuals.strong_text_color(),
+                (false, false) => visuals.text_color(),
+            };
+            let font = FontId::proportional(if track.head.is_some() { 12.5 } else { 11.5 });
+            let mut job = egui::text::LayoutJob::simple_singleline(track.title.clone(), font, ink);
+            job.wrap = egui::text::TextWrapping::truncate_at_width(name.width());
+            if track.muted {
+                job.sections[0].format.strikethrough = Stroke::new(1.0, ink);
+            }
+            let galley = painter.layout_job(job);
+            let at = pos2(name.left(), center - galley.size().y / 2.0);
+            painter.with_clip_rect(clip).galley(at, galley, ink);
         }
         // Une piste qu'on déplace : un trait là où elle tomberait.
         if let Some(Pending::Track(_, slot, _)) = pending {
             let y = layout.row_top(slot);
             painter.line_segment(
                 [pos2(layout.pinned.x, y), pos2(clip.right(), y)],
-                Stroke::new(2.0, ACCENT),
+                Stroke::new(2.0, INK),
             );
         }
         // Le coin, au-dessus de tout.

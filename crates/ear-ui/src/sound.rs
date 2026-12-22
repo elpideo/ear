@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use ear_patch::{Audition, AuditionSound, ModuleKind, Node, NodeId, Patch, PortRef, SoundRegion};
 use egui::{Align2, Color32, FontId, Rect, Sense, Stroke, Ui, pos2, vec2};
 
-use crate::theme::ACCENT;
+use crate::theme::INK;
 use crate::{Change, Listening, PatchEditor};
 
 /// Un fichier lu, ou la raison pour laquelle il ne se lit pas.
@@ -548,7 +548,7 @@ fn paint_strip(
         pos2(x_of(begins), rect.top()),
         pos2(x_of(region.end()), rect.bottom()),
     );
-    painter.rect_filled(chosen, 0.0, ACCENT.gamma_multiply(0.13));
+    painter.rect_filled(chosen, 0.0, INK.gamma_multiply(0.13));
     if let Some(loaded) = loaded {
         let mut x = rect.left();
         while x < rect.right() {
@@ -556,7 +556,7 @@ fn paint_strip(
             let (low, high) = loaded.peaks.range(from, to);
             let inside = from >= region.skip && from < region.end();
             let color = match inside {
-                true => ACCENT,
+                true => INK,
                 false => visuals.weak_text_color().gamma_multiply(0.7),
             };
             let (top, bottom) = (middle - high * half, middle - low * half);

@@ -1375,15 +1375,15 @@ pub(crate) fn color_legend(ui: &mut Ui) {
     ui.horizontal_wrapped(|ui| {
         swatch(ui, SignalKind::Audio, ValueKind::Continuous);
         ui.label(
-            "Orange : audio. Le son lui-même, qui vibre des centaines ou des milliers de \
-             fois par seconde.",
+            "Clair : audio. Le son lui-même, qui vibre des centaines ou des milliers de \
+             fois par seconde. Son câble est épais et plein.",
         );
     });
     ui.horizontal_wrapped(|ui| {
         swatch(ui, SignalKind::Control, ValueKind::Continuous);
         ui.label(
-            "Bleu : contrôle. Un signal qui commande un réglage : hauteur de note, gate, \
-             enveloppe, LFO.",
+            "Bleu pâle : contrôle. Un signal qui commande un réglage : hauteur de note, \
+             gate, enveloppe, LFO. Son câble est fin et en tirets.",
         );
     });
     ui.label(
@@ -1410,7 +1410,7 @@ pub(crate) fn color_legend(ui: &mut Ui) {
         });
     }
     ui.label(
-        "Une sortie orange peut aller vers une entrée orange ou bleue (le son peut moduler \
+        "Une sortie claire peut aller vers une entrée claire ou bleue (le son peut moduler \
          un réglage, comme en FM). Une sortie bleue ne va que vers une entrée bleue : un \
          signal de contrôle n'est pas un son. Les entrées des modules Maths, Oscilloscope \
          et des groupes acceptent tout.",
@@ -1419,6 +1419,16 @@ pub(crate) fn color_legend(ui: &mut Ui) {
         "Un câble s'éclaire avec le niveau du signal qu'il porte. Plusieurs câbles sur une \
          même entrée s'additionnent ; une entrée « Hauteur » qui reçoit plusieurs sources \
          de notes est entourée d'orange.",
+    );
+    ui.label(RichText::new("Couleur des modules").strong());
+    ui.label(
+        "Chaque piste de la frise sans groupe, et chaque groupe de pistes, a sa couleur : \
+         celle du nom de ses pistes dans la frise, de leurs notes, de leurs départs et de \
+         son bouton dans la Box. Le module de la piste la porte aussi, et avec lui ceux \
+         qui en descendent, par le son ou par le contrôle. Un module où se rejoignent des \
+         pistes de couleurs différentes (un mixeur, par exemple), ce qui le suit, et un \
+         module qui ne descend d'aucune piste restent clairs. Le rouge est gardé à ce qui \
+         joue.",
     );
 }
 
@@ -1662,7 +1672,7 @@ pub(crate) fn show_general_help(ui: &mut Ui) {
          un LFO carré le hache.",
         "Clic sur les deux points reliés, à gauche du haut-parleur : contourner un module qui \
          traite le son (bypass), ou le remettre dans le circuit. Contourné, il est grisé et \
-         n'est plus calculé : une ligne orange montre que sa sortie donne le son qu'il \
+         n'est plus calculé : une ligne claire montre que sa sortie donne le son qu'il \
          reçoit, tel quel.",
         "⌘ + glisser depuis une broche : déplacer ses câbles vers une autre broche ; lâchés \
          sur le fond, ils sont supprimés.",
@@ -1716,7 +1726,8 @@ pub(crate) fn show_general_help(ui: &mut Ui) {
          lancent toutes ses pistes, en plus des leurs. « M » et « S » de l'en-tête coupent \
          ou isolent tout le groupe.",
         "« ▦ Box », à côté de « ▤ Frise » : à droite du plan de travail, un bouton carré \
-         par groupe de pistes et par piste sans groupe. Un clic allume le bouton : ses \
+         par groupe de pistes et par piste sans groupe, de la couleur que ses pistes ont \
+         dans la frise : plein quand il est allumé, cerné sinon. Un clic allume le bouton : ses \
          pistes partent au début de la prochaine mesure et reprennent tant qu'il est \
          allumé. Un clic sur un bouton allumé les arrête au début de la prochaine mesure. \
          Une piste lancée ou arrêtée ainsi attend désormais son départ. Glisser un bouton \

@@ -251,6 +251,28 @@ pub fn draw_wire(
     }
 }
 
+/// Turns the wire shapes pushed since `start` into dashed lines.
+/// (Ajout d'Ear.)
+pub fn dash_wire(shapes: &mut Vec<Shape>, start: usize, dash: f32, gap: f32) {
+    let drawn: Vec<Shape> = shapes.drain(start..).collect();
+    for shape in drawn {
+        match shape {
+            Shape::Path(path) => {
+                let color = match path.stroke.color {
+                    egui::epaint::ColorMode::Solid(color) => color,
+                    egui::epaint::ColorMode::UV(_) => Color32::WHITE,
+                };
+                let stroke = Stroke::new(path.stroke.width, color);
+                shapes.extend(Shape::dashed_line(&path.points, stroke, dash, gap));
+            }
+            Shape::LineSegment { points, stroke } => {
+                shapes.extend(Shape::dashed_line(&points, stroke, dash, gap));
+            }
+            other => shapes.push(other),
+        }
+    }
+}
+
 /// Control points of a wire that leaves `from` along `from_dir` and
 /// reaches `to` along `-to_dir` (both unit vectors pointing out of their
 /// pin). (Ajout d'Ear.)

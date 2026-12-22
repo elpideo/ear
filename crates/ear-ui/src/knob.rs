@@ -3,7 +3,7 @@
 use std::f32::consts::PI;
 
 use ear_patch::Param;
-use egui::{Sense, Shape, Stroke, Ui, Vec2, pos2};
+use egui::{Color32, Sense, Shape, Stroke, Ui, Vec2, pos2};
 
 /// Valeur lisible, avec son unité.
 pub(crate) fn format_value(param: &Param, value: f32) -> String {
@@ -90,6 +90,7 @@ pub(crate) fn knob(
     param: &Param,
     value: &mut f32,
     driven: Option<f32>,
+    accent: Color32,
     scale: f32,
 ) -> (bool, egui::Response) {
     let diameter = KNOB_DIAMETER * scale;
@@ -125,7 +126,7 @@ pub(crate) fn knob(
             let red = ui.visuals().error_fg_color;
             (red, red)
         } else {
-            (ui.visuals().selection.bg_fill, visuals.fg_stroke.color)
+            (accent, visuals.fg_stroke.color)
         };
         let center = rect.center();
         let radius = diameter * 0.5 - 2.0 * scale;

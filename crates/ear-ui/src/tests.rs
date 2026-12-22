@@ -104,6 +104,7 @@ fn act(
         sound_played: None,
         bar_seconds: 2.0,
         audition_available: false,
+        ribbons: &HashMap::new(),
     };
     gesture(&mut viewer, &mut editor.snarl);
     viewer.apply_removal(&mut editor.snarl);
@@ -1501,7 +1502,8 @@ fn a_program_is_laid_out_with_its_comment_lit_segment_and_error() {
                 .collect();
             assert_eq!(pieces, ["60@1s", " ", "// ok\n", "500"]);
             let lit = &job.sections[0].format;
-            assert_eq!(lit.background, ui.visuals().selection.bg_fill);
+            // Ce qui joue : en rouge.
+            assert_eq!(lit.background, crate::theme::LIVE);
             assert_eq!(job.sections[2].format.color, ui.visuals().weak_text_color());
             assert!(job.sections[3].format.underline.width > 0.0);
         });
@@ -2744,12 +2746,13 @@ fn a_phrases_module_shows_the_notes_of_a_phrase() {
     frame_seen(&ctx, &mut editor, &mut patch, none, Vec::new());
     let seen = frame_seen(&ctx, &mut editor, &mut patch, none, Vec::new());
     let texts = |seen: &Seen| -> Vec<String> { seen.texts.iter().map(|t| t.0.clone()).collect() };
-    // Les notes dessinées dans le module, à pleine vélocité.
+    // Les notes dessinées dans le module, à pleine vélocité : à l'encre
+    // claire, le module ne descendant d'aucune piste.
     let notes = |seen: &Seen| {
         let frame = seen.frames[&phrases];
         let drawn = seen.rects.iter();
         drawn
-            .filter(|(rect, fill)| *fill == crate::theme::ACCENT && frame.contains_rect(*rect))
+            .filter(|(rect, fill)| *fill == crate::theme::INK && frame.contains_rect(*rect))
             .count()
     };
     // La première phrase : sa longueur, ses notes, leur étendue.

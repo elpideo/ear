@@ -12,9 +12,18 @@ une application autonome, et un plugin CLAP / VST3 pour les DAW.
 Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
 « ? » de chaque module ouvre son aide (rôle, branchement, réglages).
 
-- Couleur des broches : orange pour l'audio, bleu pour le contrôle (hauteur,
-  gate, enveloppe, LFO). Une sortie orange peut alimenter une entrée bleue,
-  pas l'inverse.
+- Couleur des broches : claire pour l'audio, bleu pâle pour le contrôle
+  (hauteur, gate, enveloppe, LFO). Une sortie claire peut alimenter une
+  entrée bleue, pas l'inverse. Le câble du son est épais et plein, celui du
+  contrôle fin et en tirets.
+- Couleur des modules : chaque piste de la frise sans groupe, et chaque
+  groupe de pistes, a sa couleur, celle de son ruban (six couleurs, dans
+  l'ordre de la frise). Elle cerne le nom de ses pistes dans la frise, leurs
+  notes et leurs départs, son bouton dans la Box, et dans le plan de travail
+  le module de la piste et ceux qui en descendent, par le son ou par le
+  contrôle. Un module où se rejoignent des pistes de rubans différents (un
+  mixeur, par exemple), ce qui le suit, et un module qui ne descend
+  d'aucune piste restent clairs. Le rouge est gardé à ce qui joue.
 - « − » / « + » en haut d'un module masque ou affiche ses réglages.
 - Clic droit sur le fond : ajouter un module (oscillateur, filtre, enveloppe,
   LFO, VCA, sortie).
@@ -216,7 +225,7 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
 - À gauche du haut-parleur, les modules qui ont une entrée et une sortie
   audio (filtre, VCA, délai… et les groupes) ont un bouton de contournement
   (bypass), deux points reliés par un trait. Le module contourné est grisé et
-  n'est plus calculé ; une ligne orange, de son entrée à sa sortie, montre
+  n'est plus calculé ; une ligne claire, de son entrée à sa sortie, montre
   qu'il donne le son tel qu'il le reçoit. Un son mono va alors à gauche et à
   droite, un mixeur additionne ses entrées sans les doser, et le panoramique
   5.1 ne joue que devant.
@@ -571,8 +580,8 @@ Stream Deck d'Elgato (macOS) : le Stream Deck devient la Box d'Ear, avec
 les commandes de lecture. Ses actions sont dans la catégorie « Ear » :
 
 - « Bouton de la Box » montre un bouton de la Box : plein quand il est
-  allumé, cerné sinon, orange pour un groupe de pistes, vert pour une piste
-  seule. Un appui le lance à la prochaine mesure, un autre l'arrête. Rien à
+  allumé, cerné sinon, de la couleur que ses pistes ont dans la frise. Un
+  appui le lance à la prochaine mesure, un autre l'arrête. Rien à
   régler : les touches qui portent cette action se remplissent dans l'ordre
   de la Box, de gauche à droite puis de haut en bas, et suivent ce qui
   change dans Ear (boutons rangés, renommés, pistes ajoutées).

@@ -11,7 +11,6 @@ use ear_patch::{
 };
 use egui::{Align, Align2, Color32, FontId, Layout, Sense, Stroke, Ui, pos2, vec2};
 
-use crate::theme::ACCENT;
 use crate::viewer::{Listened, instrument_menu};
 
 /// De quoi écouter une phrase seule, depuis son module.
@@ -132,6 +131,7 @@ pub(crate) fn phrase_preview(
     scale: f32,
     quiet: bool,
     listen: Option<Listen>,
+    accent: Color32,
 ) -> Option<PreviewAction> {
     if blocks.is_empty() {
         return None;
@@ -289,7 +289,7 @@ pub(crate) fn phrase_preview(
             pos2(left, top + (0.5 * scale).min(row_height / 4.0)),
             pos2(right.max(left + 2.0 * scale), top + row_height),
         );
-        let fill = Color32::from_gray(38).lerp_to_gamma(ACCENT, 0.3 + 0.7 * note.velocity);
+        let fill = Color32::from_gray(38).lerp_to_gamma(accent, 0.3 + 0.7 * note.velocity);
         painter.rect_filled(bar, scale, fill);
     }
     // L'écoute en cours : là où elle en est.

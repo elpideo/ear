@@ -13,6 +13,7 @@ mod launch;
 mod meter;
 mod phrase;
 mod presets;
+mod ribbon;
 mod roll;
 mod scope;
 mod sound;
@@ -33,7 +34,7 @@ pub use help::describe_modules;
 pub use history::History;
 pub use launch::{BoxButton, TrackInfo};
 pub use presets::{NodePresetStore, PresetError, PresetStore};
-pub use theme::{ACCENT, apply_theme};
+pub use theme::{INK, LIVE, RIBBONS, apply_theme, ribbon, toggle};
 use viewer::{Viewer, build_snarl};
 
 /// Durée pendant laquelle une sortie qui a saturé reste rouge.
@@ -1872,6 +1873,9 @@ impl PatchEditor {
             })
         });
         let mut listen_request = None;
+        // Le ruban de chaque module : celui de la piste dont il descend.
+        let tracks = self.track_ribbons(patch);
+        let ribbons = ribbon::level_colors(patch, &self.path, &ribbon::descents(patch, &tracks));
         if let Some(current) = patch.subpatch_mut(&self.path) {
             let mut removal = None;
             let view = self.view_id();
@@ -1935,6 +1939,7 @@ impl PatchEditor {
                 listen,
                 listen_request: &mut listen_request,
                 clipboard: &mut self.clipboard,
+                ribbons: &ribbons,
             };
             let style = SnarlStyle {
                 collapsible: Some(false),
@@ -1948,6 +1953,14 @@ impl PatchEditor {
                 // Des broches un peu plus grosses que par défaut : un câble
                 // s'y accroche plus facilement.
                 pin_size: Some(PIN_SIZE),
+                // Un liseré de la couleur du fond, autour de la prise, la
+                // détache du bord du module et du câble qui y arrive.
+                pin_stroke: Some(egui::Stroke::new(2.0, theme::BACKGROUND)),
+                // Le son en trait épais ; un câble de contrôle, lui, est
+                // fin et en tirets (voir `viewer::Jack`).
+                wire_width: Some(3.0),
+                select_stoke: Some(egui::Stroke::new(1.0, theme::INK)),
+                select_fill: Some(theme::INK.gamma_multiply(0.06)),
                 ..SnarlStyle::new()
             };
             let corner = ui.cursor().min;

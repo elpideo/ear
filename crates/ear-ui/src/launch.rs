@@ -7,13 +7,15 @@
 use ear_patch::{BoxSlot, Patch, TrackKey};
 use egui::{Align2, Color32, FontId, Rect, Sense, Stroke, Ui, pos2, vec2};
 
-use crate::theme::ACCENT;
+use crate::theme::{BACKGROUND, OFF, ribbon};
 use crate::timeline::BoxItem;
 use crate::{Change, PatchEditor};
 
 /// Côté d'un bouton et écart entre deux, en points.
 const SIDE: f32 = 96.0;
 const GAP: f32 = 10.0;
+/// Arrondi de ses coins.
+const RADIUS: f32 = 8.0;
 
 /// Range les boutons dans l'ordre choisi ; les autres suivent.
 fn ordered(mut items: Vec<BoxItem>, order: &[BoxSlot]) -> Vec<BoxItem> {
@@ -81,6 +83,9 @@ pub struct BoxButton {
     /// Son départ est tenu : le bouton est allumé.
     pub lit: bool,
     pub muted: bool,
+    /// Couleur de son ruban, celle de ses pistes dans la frise : rouge,
+    /// vert, bleu.
+    pub color: [u8; 3],
 }
 
 impl PatchEditor {
@@ -93,6 +98,10 @@ impl PatchEditor {
             tracks: item.tracks,
             lit: item.active,
             muted: item.muted,
+            color: {
+                let color = ribbon(item.ribbon);
+                [color.r(), color.g(), color.b()]
+            },
         };
         items.into_iter().map(button).collect()
     }
@@ -247,73 +256,76 @@ impl PatchEditor {
     }
 }
 
-/// Dessine un bouton : allumé quand son départ est tenu.
+/// Dessine un bouton, à la couleur de son ruban : plein quand son départ
+/// est tenu, cerné sinon, et gris quand ses pistes sont coupées.
 fn paint_button(ui: &Ui, rect: Rect, item: &BoxItem, hovered: bool, lifted: bool) {
     let visuals = ui.visuals();
     let painter = ui.painter();
     let group = matches!(item.slot, BoxSlot::Group(_));
-    let lit = match group {
-        true => ACCENT,
-        false => Color32::from_rgb(0x4A, 0xB8, 0xA0),
+    let color = match item.muted {
+        true => OFF,
+        false => ribbon(item.ribbon),
     };
-    let fill = match (item.active, hovered) {
-        (true, true) => lit,
-        (true, false) => lit.gamma_multiply(0.88),
-        (false, true) => visuals.widgets.hovered.bg_fill,
-        (false, false) => visuals.widgets.inactive.bg_fill,
-    };
-    let fill = if item.muted {
-        fill.gamma_multiply(0.5)
-    } else {
-        fill
+    let lit = item.active && !item.muted;
+    let fill = match (lit, hovered) {
+        (true, true) => color,
+        (true, false) => color.gamma_multiply(0.92),
+        (false, true) => visuals.widgets.inactive.bg_fill,
+        (false, false) => BACKGROUND,
     };
     if lifted {
         painter.rect_filled(
             rect.translate(vec2(2.0, 4.0)),
-            10.0,
+            RADIUS,
             Color32::from_black_alpha(90),
         );
     }
-    painter.rect_filled(rect, 10.0, fill);
-    let edge = match item.active {
-        true => lit,
-        false => lit.gamma_multiply(0.55),
+    painter.rect_filled(rect, RADIUS, fill);
+    let edge = Stroke::new(2.0, color);
+    painter.rect_stroke(rect, RADIUS, edge, egui::StrokeKind::Inside);
+    let (ink, faint) = match (lit, item.muted) {
+        (true, _) => (BACKGROUND, BACKGROUND.lerp_to_gamma(color, 0.16)),
+        (false, true) => (visuals.weak_text_color(), visuals.weak_text_color()),
+        (false, false) => (visuals.text_color(), visuals.weak_text_color()),
     };
-    painter.rect_stroke(rect, 10.0, Stroke::new(1.5, edge), egui::StrokeKind::Inside);
-    let ink = match item.active {
-        true => visuals.extreme_bg_color,
-        false => visuals.text_color(),
-    };
-    // Le nom, sur plusieurs lignes s'il le faut.
-    let galley = painter.layout(
-        item.title.clone(),
-        FontId::proportional(13.0),
-        ink,
-        rect.width() - 14.0,
-    );
-    let clip = painter.with_clip_rect(rect.shrink(5.0));
-    let at = pos2(
-        rect.center().x - galley.size().x / 2.0,
-        rect.center().y - (galley.size().y / 2.0).min(rect.height() / 2.0 - 20.0),
-    );
-    clip.galley(at, galley, ink);
-    painter.text(
-        rect.left_top() + vec2(9.0, 7.0),
-        Align2::LEFT_TOP,
-        if item.active { "▶" } else { "■" },
-        FontId::proportional(10.0),
-        ink.gamma_multiply(0.8),
-    );
-    if group {
-        painter.text(
-            rect.center_bottom() - vec2(0.0, 7.0),
-            Align2::CENTER_BOTTOM,
-            match item.tracks {
-                1 => "1 piste".to_owned(),
-                count => format!("{count} pistes"),
-            },
-            FontId::proportional(10.0),
-            ink.gamma_multiply(0.75),
-        );
+    // En haut à gauche : un disque et son triangle quand le bouton joue.
+    if lit {
+        let center = rect.left_top() + vec2(17.0, 17.0);
+        painter.circle_filled(center, 8.0, ink);
+        let at = |x: f32, y: f32| center + vec2(x, y);
+        painter.add(egui::Shape::convex_polygon(
+            vec![at(-2.5, -4.0), at(4.0, 0.0), at(-2.5, 4.0)],
+            color,
+            Stroke::NONE,
+        ));
     }
+    // En bas : le nom, sur plusieurs lignes s'il le faut, puis ce que le
+    // bouton lance.
+    let what = match (item.muted, group, item.tracks) {
+        (true, ..) => "coupée".to_owned(),
+        (false, false, _) => "Piste".to_owned(),
+        (false, true, 1) => "Groupe · 1 piste".to_owned(),
+        (false, true, count) => format!("Groupe · {count} pistes"),
+    };
+    let small = FontId::proportional(10.5);
+    let bottom = rect.bottom() - 8.0;
+    painter.text(
+        pos2(rect.left() + 9.0, bottom),
+        Align2::LEFT_BOTTOM,
+        what,
+        small,
+        faint,
+    );
+    let font = FontId::proportional(13.0);
+    let mut job = egui::text::LayoutJob::simple(item.title.clone(), font, ink, rect.width() - 16.0);
+    // Des pistes coupées : le nom barré.
+    if item.muted {
+        for section in &mut job.sections {
+            section.format.strikethrough = Stroke::new(1.0, ink);
+        }
+    }
+    let galley = painter.layout_job(job);
+    let clip = painter.with_clip_rect(rect.shrink(5.0));
+    let top = (bottom - 15.0 - galley.size().y).max(rect.top() + 5.0);
+    clip.galley(pos2(rect.left() + 9.0, top), galley, ink);
 }

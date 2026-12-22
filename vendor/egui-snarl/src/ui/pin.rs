@@ -36,6 +36,14 @@ pub struct PinWireInfo {
     /// `None` keeps the default: to the left for inputs, to the right for
     /// outputs. (Ajout d'Ear.)
     pub direction: Option<egui::Vec2>,
+
+    /// Width of the wires that leave this output pin, as a factor of the
+    /// style's wire width. (Ajout d'Ear.)
+    pub width: f32,
+
+    /// Lengths of the dashes and of the gaps of the wires that leave this
+    /// output pin, before scaling. `None` draws them solid. (Ajout d'Ear.)
+    pub dash: Option<(f32, f32)>,
 }
 
 /// Uses `Painter` to draw a pin.
@@ -227,6 +235,8 @@ impl PinInfo {
                 .zoomed(scale)
                 .unwrap_or(snarl_style.get_wire_style(scale)),
             direction: None,
+            width: 1.0,
+            dash: None,
         }
     }
 }

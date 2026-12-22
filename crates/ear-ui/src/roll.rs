@@ -81,6 +81,7 @@ pub(crate) fn piano_roll(
     bar: f64,
     notes: &[ClipNote],
     low: u8,
+    accent: Color32,
 ) -> Option<Vec<ClipNote>> {
     // Pas d'une mesure : entier pour tous les chiffrages (14 en 7/8).
     let bar_steps = ((bar * STEPS_PER_BEAT as f64).round() as usize).max(1);
@@ -169,7 +170,6 @@ pub(crate) fn piano_roll(
 
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
-        let accent = ui.visuals().selection.bg_fill;
         let marker = ui.visuals().warn_fg_color;
         painter.rect_filled(rect, 0.0, Color32::from_gray(38));
         for row in 0..ROWS {

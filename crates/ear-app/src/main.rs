@@ -786,14 +786,13 @@ impl EarApp {
     /// départ à sa mesure de fin.
     fn loop_controls(&mut self, ui: &mut egui::Ui) {
         let mut region = self.patch.playback_loop();
-        ui.toggle_value(&mut region.enabled, "⟲ Boucle")
-            .on_hover_text(
-                "Enfoncé : la lecture reprend en boucle, sur les mesures choisies ou, avec \
+        ear_ui::toggle(ui, &mut region.enabled, "⟲ Boucle").on_hover_text(
+            "Enfoncé : la lecture reprend en boucle, sur les mesures choisies ou, avec \
                  « Tout », sur le morceau entier. Relâché : le morceau est joué une fois, \
                  puis la lecture s'arrête. Le programme du module « Tempo » et les courbes \
                  suivent le temps écoulé et ne rebouclent pas.",
-            );
-        ui.toggle_value(&mut region.whole, "Tout").on_hover_text(
+        );
+        ear_ui::toggle(ui, &mut region.whole, "Tout").on_hover_text(
             "Avec « Boucle » : tout le morceau est rejoué en boucle, sans tenir compte des \
              mesures de départ et de fin.",
         );
@@ -842,18 +841,14 @@ impl EarApp {
             } else {
                 "▶ Lecture"
             };
-            // Métronome : le bouton s'allume à chaque temps, plus fort au
+            // Métronome : le bouton s'allume à chaque temps, et en rouge au
             // premier temps de la mesure.
             let beats = self.handle.lock().meters().beats();
             let normal = ui.visuals().widgets.inactive.weak_bg_fill;
             let signature = self.patch.time_signature();
             let fill = match beats.map(|beats| beat_flash(beats, signature)) {
-                Some((strength, true)) => {
-                    normal.lerp_to_gamma(ui.visuals().warn_fg_color, strength)
-                }
-                Some((strength, false)) => {
-                    normal.lerp_to_gamma(ui.visuals().selection.bg_fill, strength)
-                }
+                Some((strength, true)) => normal.lerp_to_gamma(ear_ui::LIVE, strength),
+                Some((strength, false)) => normal.lerp_to_gamma(ear_ui::INK, 0.5 * strength),
                 None => normal,
             };
             let toggle = ui.add(egui::Button::new(label).fill(fill)).on_hover_text(
@@ -994,7 +989,7 @@ impl eframe::App for EarApp {
                 let line = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
                 ui.allocate_ui_with_layout(line, right, |ui| {
                     let mut timeline = self.timeline_shown();
-                    let toggle = ui.toggle_value(&mut timeline, "▤ Frise").on_hover_text(
+                    let toggle = ear_ui::toggle(ui, &mut timeline, "▤ Frise").on_hover_text(
                         "La frise du morceau, en bas : sa forme section par section, et une \
                          ligne par source de notes. On y place la lecture, on y boucle une \
                          section et on y pose les départs.",
@@ -1002,13 +997,12 @@ impl eframe::App for EarApp {
                     if toggle.changed() {
                         self.timeline = Some(timeline);
                     }
-                    ui.toggle_value(&mut self.launch_box, "▦ Box")
-                        .on_hover_text(
-                            "La « Box », à droite du plan de travail : un bouton carré par groupe \
+                    ear_ui::toggle(ui, &mut self.launch_box, "▦ Box").on_hover_text(
+                        "La « Box », à droite du plan de travail : un bouton carré par groupe \
                          de pistes et par piste sans groupe. Un clic lance le bouton au début \
                          de la prochaine mesure, et il reprend tant qu'il est allumé ; un \
                          autre clic l'arrête à la prochaine mesure.",
-                        );
+                    );
                     ui.separator();
                     let left = egui::Layout::left_to_right(egui::Align::Center);
                     ui.with_layout(left, |ui| {
@@ -1190,8 +1184,8 @@ fn tracks_report(editor: &mut PatchEditor, patch: &Patch) -> String {
 /// Demande `deck` : ce qu'une surface de contrôle (le plugin Stream Deck)
 /// montre d'Ear. La lecture, la mesure et le temps joués (comptés de 1,
 /// absents à l'arrêt), et les boutons de la « Box » dans leur ordre, chacun
-/// avec ce qui le désigne auprès de `press` : son groupe de pistes, ou sa
-/// piste.
+/// avec la couleur de son ruban et ce qui le désigne auprès de `press` : son
+/// groupe de pistes, ou sa piste.
 fn deck_report(
     editor: &mut PatchEditor,
     patch: &Patch,
@@ -1204,11 +1198,13 @@ fn deck_report(
         .box_buttons(patch)
         .into_iter()
         .map(|button| {
+            let [red, green, blue] = button.color;
             let mut shown = json!({
                 "title": button.title,
                 "tracks": button.tracks,
                 "lit": button.lit,
                 "muted": button.muted,
+                "color": format!("#{red:02X}{green:02X}{blue:02X}"),
             });
             match button.slot {
                 BoxSlot::Group(id) => shown["group"] = json!(id),
@@ -1648,6 +1644,10 @@ mod tests {
         assert_eq!(buttons[1]["title"], "Refrain");
         assert_eq!(buttons[1]["tracks"], 2);
         assert_eq!(buttons[1]["lit"], false);
+        // Chacun à la couleur de son ruban : le groupe vient en premier
+        // dans la frise.
+        assert_eq!(buttons[1]["color"], "#FF5C8A");
+        assert_eq!(buttons[0]["color"], "#4BA3F5");
         // Un appui allume le bouton, le suivant l'éteint.
         let lit = |editor: &mut PatchEditor, patch: &Patch, rank: usize| {
             deck_report(editor, patch, true, None)["buttons"][rank]["lit"].clone()
