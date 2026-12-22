@@ -270,11 +270,17 @@ struct EarApp {
 
 impl EarApp {
     fn new() -> Self {
-        let patch = std::fs::read_to_string(session_file())
+        let session = std::fs::read_to_string(session_file())
             .ok()
-            .and_then(|json| Patch::from_json(&json).ok())
-            .unwrap_or_else(Patch::default_synth);
+            .and_then(|json| Patch::from_json(&json).ok());
+        // Sans session à reprendre : un projet vide, et les presets
+        // proposés.
+        let fresh = session.is_none();
+        let patch = session.unwrap_or_default();
         let mut editor = PatchEditor::new(&patch, data_dir().join("Presets"));
+        if fresh {
+            editor.offer_presets();
+        }
         editor.set_audition_available(true);
         // La barre d'outils va au-dessus de celle de lecture, qui prend les
         // boutons d'édition.

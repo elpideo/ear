@@ -492,8 +492,12 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   le niveau et les fondus) plutôt que des notes. En script :
   `soundtrack(sample="/chemin/son.mp3", offset=-2, length=12.5, fade_in=1)`.
   Un fichier de plus de trente minutes est coupé.
-- « Fichier › Nouveau projet » propose de partir d'un preset, ou de garder
-  le synthé de départ.
+- « Fichier › Nouveau projet » ouvre un projet vide et propose de partir
+  d'un preset. « Défaut » est l'ancienne scène de départ, menée jusqu'à une
+  sortie stéréo : clavier, oscillateur, filtre et enveloppe, puis un
+  panoramique et, de chaque côté, un VCA, un mixeur et un vu-mètre.
+  L'application s'ouvre de la même façon quand elle n'a pas de session à
+  reprendre.
 - Le menu « Presets » propose des presets fournis ; les vôtres sont des
   fichiers JSON rangés dans le dossier de données de l'utilisateur
   (`Ear/Presets`).

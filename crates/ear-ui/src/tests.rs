@@ -2561,9 +2561,10 @@ fn a_new_project_offers_the_presets() {
     };
     assert!(place(&draw(&mut editor, &mut patch, Vec::new()), "Mélodie").is_none());
     editor.new_project(&mut patch);
+    assert!(patch.nodes().is_empty(), "plus de scène de départ");
     draw(&mut editor, &mut patch, Vec::new());
     let seen = draw(&mut editor, &mut patch, Vec::new());
-    assert!(place(&seen, "Garder le synthé de départ").is_some());
+    assert!(place(&seen, "Projet vide").is_some());
     // Un clic sur un preset le charge et ferme la fenêtre.
     let at = place(&seen, "Mélodie").expect("les presets sont proposés");
     let button = |pressed| egui::Event::PointerButton {
@@ -2583,7 +2584,7 @@ fn a_new_project_offers_the_presets() {
     );
     assert_eq!(editor.project_file(), None);
     let seen = draw(&mut editor, &mut patch, Vec::new());
-    assert!(place(&seen, "Garder le synthé de départ").is_none());
+    assert!(place(&seen, "Projet vide").is_none());
 }
 
 #[test]

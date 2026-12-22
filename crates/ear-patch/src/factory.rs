@@ -60,7 +60,7 @@ impl Builder {
 }
 
 use ModuleKind::{
-    Chorus, Compressor, Delay, Envelope, Filter, Instrument, Keyboard, Lfo, Mixer, Noise,
+    Chorus, Compressor, Delay, Envelope, Filter, Instrument, Keyboard, Lfo, Meter, Mixer, Noise,
     Oscillator, Output, Pan, Pattern, Percussion, Phaser, PianoRoll, Reverb, Sequencer,
     SurroundOutput, SurroundPan, Tempo, Vca, Wavetable,
 };
@@ -69,6 +69,37 @@ const SAW: f32 = 1.0;
 const SQUARE: f32 = 2.0;
 const SINE: f32 = 0.0;
 const TRIANGLE: f32 = 3.0;
+
+/// La voix simple qu'Ear ouvrait autrefois d'office, menée jusqu'à une
+/// sortie stéréo : panoramique, puis, de chaque côté, VCA, mixeur et
+/// vu-mètre. L'enveloppe tient les deux VCA.
+fn default_voice() -> Patch {
+    let mut b = Builder::new();
+    let keys = b.add(Keyboard, &[]);
+    let osc = b.add(Oscillator, &[]);
+    let filter = b.add(Filter, &[]);
+    let env = b.add(Envelope, &[]);
+    let pan = b.add(Pan, &[]);
+    let out = b.add(Output, &[]);
+    b.wire((keys, "pitch"), (osc, "pitch"));
+    b.wire((keys, "gate"), (env, "gate"));
+    b.chain(&[osc, filter, pan]);
+    for (side, port, input) in [("gauche", "out", "in"), ("droit", "right", "right")] {
+        let vca = b.add(Vca, &[]);
+        let mixer = b.add(Mixer, &[]);
+        let meter = b.add(Meter, &[]);
+        for (id, name) in [(vca, "VCA"), (mixer, "Mixeur"), (meter, "Vu-mètre")] {
+            let label = Some(format!("{name} {side}"));
+            b.patch.set_label(id, label).expect("module de preset");
+        }
+        b.wire((pan, port), (vca, "in"));
+        b.wire((env, "out"), (vca, "cv"));
+        b.wire((vca, "out"), (mixer, "in1"));
+        b.chain(&[mixer, meter]);
+        b.wire((meter, "out"), (out, input));
+    }
+    b.finish()
+}
 
 fn bass() -> Patch {
     let mut b = Builder::new();
@@ -787,6 +818,7 @@ fn ambient() -> Patch {
 /// Les presets fournis, avec leur nom.
 pub fn factory_presets() -> Vec<(&'static str, Patch)> {
     vec![
+        ("Défaut", default_voice()),
         ("Basse ronde", bass()),
         ("Nappe", pad()),
         ("Lead", lead()),

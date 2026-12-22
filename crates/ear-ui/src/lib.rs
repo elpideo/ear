@@ -759,7 +759,13 @@ impl PatchEditor {
         self.project = None;
         self.status = Some("Nouveau projet.".to_owned());
         self.choosing_preset = true;
-        self.load_patch(Patch::default_synth(), patch)
+        self.load_patch(Patch::new(), patch)
+    }
+
+    /// Propose les presets, comme après « Nouveau projet » : l'application
+    /// le fait quand elle s'ouvre sur un projet vide.
+    pub fn offer_presets(&mut self) {
+        self.choosing_preset = true;
     }
 
     /// Ouvre une boîte de dialogue de fichier. Une seule à la fois.
@@ -1475,7 +1481,7 @@ impl PatchEditor {
     }
 
     /// Fenêtre qui suit « Nouveau projet » : elle propose de partir d'un
-    /// preset plutôt que du synthé de départ.
+    /// preset plutôt que d'un projet vide.
     fn new_project_window(&mut self, ui: &mut Ui, patch: &mut Patch, changes: &mut Vec<Change>) {
         if !self.choosing_preset {
             return;
@@ -1488,13 +1494,13 @@ impl PatchEditor {
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .show(ui.ctx(), |ui| {
-                ui.label("Partir d'un preset, ou garder le synthé de départ.");
+                ui.label("Partir d'un preset, ou d'un projet vide.");
                 ui.separator();
                 egui::ScrollArea::vertical()
                     .max_height(420.0)
                     .show(ui, |ui| done = self.preset_list(ui, patch, changes));
                 ui.separator();
-                done |= ui.button("Garder le synthé de départ").clicked();
+                done |= ui.button("Projet vide").clicked();
             });
         // Un nouveau projet n'a pas de fichier, preset ou non.
         self.choosing_preset = open && !done;
