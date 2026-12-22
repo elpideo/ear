@@ -1063,6 +1063,25 @@ impl PatchEditor {
         (SNARL_ID, self.path.clone())
     }
 
+    /// Après un débranchement sur un mixeur du niveau affiché, range ses
+    /// entrées : celle qui ne sert plus part, les suivantes prennent sa
+    /// place. Renvoie `true` si le patch a changé.
+    fn tidy_mixers(&self, patch: &mut Patch) -> bool {
+        // Les câbles d'avant ce dessin, vers un mixeur qui est toujours là.
+        let Some(before) = self.mirror.subpatch(&self.path) else {
+            return false;
+        };
+        let Some(level) = patch.subpatch_mut(&self.path) else {
+            return false;
+        };
+        let unplugged = before.cables().iter().any(|cable| {
+            let mixer = level.node(cable.to.node);
+            mixer.is_some_and(|node| node.kind == ModuleKind::Mixer)
+                && !level.cables().contains(cable)
+        });
+        unplugged && level.tidy_mixers()
+    }
+
     /// Reconstruit la vue pour le niveau affiché. Si le sous-patch ouvert
     /// n'existe plus (annulation, état restauré), on remonte.
     fn rebuild(&mut self, patch: &Patch) {
@@ -1940,6 +1959,7 @@ impl PatchEditor {
                 listen_request: &mut listen_request,
                 clipboard: &mut self.clipboard,
                 ribbons: &ribbons,
+                mixers: HashMap::new(),
             };
             let style = SnarlStyle {
                 collapsible: Some(false),
@@ -2095,7 +2115,7 @@ impl PatchEditor {
         if changes.contains(&Change::Structure) {
             patch.prune_macros();
             patch.prune_tracks();
-            if patch.prune_connectors() {
+            if patch.prune_connectors() | self.tidy_mixers(patch) {
                 self.rebuild(patch);
             }
         }

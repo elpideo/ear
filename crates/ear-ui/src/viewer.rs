@@ -2,9 +2,9 @@
 //! appliqué au patch, qui peut le refuser.
 
 use ear_patch::{
-    Cable, KEYBOARD_OCTAVE_CENTER, MACRO_COUNT, MUTE_PORT, MacroTarget, ModuleCategory, ModuleKind,
-    NodeId, PIANO_ROLL_BARS, Param, Patch, PortInfo, PortRef, SEQUENCER_FIRST_STEP_PARAM,
-    SEQUENCER_STEPS, SignalKind, ValueKind, read_program,
+    Cable, KEYBOARD_OCTAVE_CENTER, MACRO_COUNT, MIXER_SLOTS, MUTE_PORT, MacroTarget,
+    ModuleCategory, ModuleKind, NodeId, PIANO_ROLL_BARS, Param, Patch, PortInfo, PortRef,
+    SEQUENCER_FIRST_STEP_PARAM, SEQUENCER_STEPS, SignalKind, ValueKind, read_program,
 };
 use egui::{Align, Color32, Layout, Painter, Pos2, Rect, Style, Ui, Vec2, pos2, vec2};
 use egui_snarl::ui::{AnyPins, PinInfo, PinWireInfo, SnarlPin, SnarlStyle, SnarlViewer};
@@ -834,6 +834,27 @@ pub(crate) struct Viewer<'a> {
     pub pin_menu: &'a mut Option<PinMenu>,
     /// Ruban de chaque module du niveau affiché (voir [`crate::ribbon`]).
     pub ribbons: &'a HashMap<NodeId, Color32>,
+    /// Ce que montre chaque mixeur dessiné dans cette image.
+    pub mixers: HashMap<NodeId, MixerView>,
+}
+
+/// Ce qu'un mixeur montre de ses entrées, et le nom de chacune : celui du
+/// module branché dessus, ou son numéro.
+pub(crate) struct MixerView {
+    face: ear_patch::MixerFace,
+    names: Vec<String>,
+}
+
+/// Longueur au-delà de laquelle le nom d'une entrée de mixeur est coupé.
+const MIXER_NAME: usize = 18;
+
+/// Nom d'une entrée de mixeur, coupé s'il est trop long pour sa prise.
+fn clipped(name: &str) -> String {
+    if name.chars().count() <= MIXER_NAME {
+        return name.to_owned();
+    }
+    let kept: String = name.chars().take(MIXER_NAME - 1).collect();
+    format!("{}…", kept.trim_end())
 }
 
 /// Geste fait sur une bande son.
@@ -894,6 +915,25 @@ pub(crate) enum MacroEdit {
 }
 
 impl Viewer<'_> {
+    /// Ce que montre le mixeur `id` ; `None` pour un autre module.
+    fn mixer(&mut self, id: NodeId) -> Option<&MixerView> {
+        if !self.mixers.contains_key(&id) {
+            let face = self.patch.mixer_face(id)?;
+            let name = |slot: usize| {
+                let plugged = self.patch.mixer_input_name(id, slot);
+                plugged.unwrap_or_else(|| format!("Entrée {}", slot + 1))
+            };
+            let names = (0..face.jacks).map(name).collect();
+            self.mixers.insert(id, MixerView { face, names });
+        }
+        self.mixers.get(&id)
+    }
+
+    /// Nom de l'entrée `slot` du mixeur `id`, si elle est montrée.
+    fn mixer_name(&mut self, id: NodeId, slot: usize) -> Option<String> {
+        self.mixer(id)?.names.get(slot).cloned()
+    }
+
     /// Ruban du module : la couleur de la piste dont il descend, ou l'encre
     /// claire.
     fn ribbon(&self, id: NodeId) -> Color32 {
@@ -1170,7 +1210,9 @@ impl Viewer<'_> {
         }
         for (input, output) in routes {
             let place = |key| self.jacks.tips.get(&key).map(Place::get);
-            if let (Some(from), Some(to)) = (place((id, true, input)), place((id, false, output))) {
+            // Une entrée qui n'est pas montrée n'a pas de place.
+            let from = place((id, true, input)).filter(|from| from.is_positive());
+            if let (Some(from), Some(to)) = (from, place((id, false, output))) {
                 let color = wire_color(AUDIO_COLOR, self.level(id, output).unwrap_or(1.0));
                 painter.line_segment(
                     [from.right_center(), to.left_center()],
@@ -1253,6 +1295,7 @@ impl Viewer<'_> {
         if let (Some(from), Some(to)) = (self.output_ref(snarl, from), self.input_ref(snarl, to))
             && self.patch.disconnect(&from, &to)
         {
+            self.mixers.clear();
             self.changes.push(Change::Structure);
         }
     }
@@ -2384,6 +2427,11 @@ impl Viewer<'_> {
         ui: &mut Ui,
         scale: f32,
     ) {
+        // Un mixeur ne montre que les niveaux de ses entrées qui servent,
+        // au nom de ce qui y est branché, puis son niveau général.
+        let mixer = self
+            .mixer(id)
+            .map(|mixer| mixer.names[..mixer.face.knobs].to_vec());
         let Some(node) = self.patch.node(id) else {
             return;
         };
@@ -2397,7 +2445,18 @@ impl Viewer<'_> {
             .collect();
         ui.horizontal_top(|ui| {
             for (index, (param, value)) in params {
-                let x = self.show_param(id, index, param, value, ui, scale);
+                let name = match &mixer {
+                    Some(names) if index < MIXER_SLOTS => match names.get(index) {
+                        Some(name) => Some(name.as_str()),
+                        None => {
+                            // Sa prise part avec lui.
+                            self.jacks.spots.remove(&(id, index));
+                            continue;
+                        }
+                    },
+                    _ => None,
+                };
+                let x = self.show_param(id, index, param, name, value, ui, scale);
                 if kind.input_of_param(index).is_some() {
                     self.border_jack(id, index, x, scale);
                 }
@@ -2587,11 +2646,15 @@ impl Viewer<'_> {
     }
 
     /// Dessine un réglage ; renvoie le milieu de sa colonne à l'écran.
+    /// `name` remplace son nom : sur un mixeur, celui de l'entrée qu'il
+    /// dose, coupé à la largeur de la colonne.
+    #[allow(clippy::too_many_arguments)]
     fn show_param(
         &mut self,
         id: NodeId,
         index: usize,
         param: &Param,
+        name: Option<&str>,
         mut value: f32,
         ui: &mut Ui,
         scale: f32,
@@ -2609,10 +2672,21 @@ impl Viewer<'_> {
         let column = Layout::top_down(Align::Center);
         let drawn = ui.allocate_ui_with_layout(egui::vec2(width, 0.0), column, |ui| {
             ui.set_width(width);
-            match macro_index {
-                Some(index) => ui.small(format!("{} · M{}", param.label, index + 1)),
-                None => ui.small(param.label),
+            let label = name.unwrap_or(param.label);
+            let label = match macro_index {
+                Some(index) => format!("{label} · M{}", index + 1),
+                None => label.to_owned(),
             };
+            match name {
+                Some(name) => {
+                    let small = egui::RichText::new(label).small();
+                    ui.add(egui::Label::new(small).truncate())
+                        .on_hover_text(name);
+                }
+                None => {
+                    ui.small(label);
+                }
+            }
             if param.choices.is_empty() {
                 let (_, response) = knob(ui, param, &mut value, driven, self.ribbon(id), scale);
                 if !param.structural {
@@ -2804,6 +2878,10 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
         }
         let opacity = ui.opacity();
         self.dim(id, ui);
+        // Un mixeur ne montre que les entrées qui servent, au nom de ce
+        // qui y est branché.
+        let mixed = (self.kind(id) == Some(ModuleKind::Mixer) && input < MIXER_SLOTS)
+            .then(|| self.mixer_name(id, input));
         let Some(node) = self.patch.node(id) else {
             return Jack::port(SignalKind::Audio, None, ValueKind::Continuous);
         };
@@ -2851,10 +2929,20 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
             .reduce(f32::max);
         let left = vec2(-1.0, 0.0);
         let mut jack = match spot {
-            None => {
-                port_label(ui, short_label(&port.label), scale);
-                Jack::port(port.kind, level, port.value)
-            }
+            None => match &mixed {
+                Some(None) => Jack {
+                    hidden: true,
+                    ..Jack::port(port.kind, level, port.value)
+                },
+                Some(Some(name)) => {
+                    port_label(ui, &clipped(name), scale);
+                    Jack::port(port.kind, level, port.value)
+                }
+                None => {
+                    port_label(ui, short_label(&port.label), scale);
+                    Jack::port(port.kind, level, port.value)
+                }
+            },
             Some(spot) if open => {
                 // Sur le bord bas, sous le réglage ; les câbles partent vers
                 // le bas.
@@ -3295,6 +3383,7 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
         };
         match self.patch.connect(output, input) {
             Ok(()) => {
+                self.mixers.clear();
                 snarl.connect(from.id, to.id);
                 self.changes.push(Change::Structure);
                 *self.status = None;

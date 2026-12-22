@@ -87,6 +87,37 @@ fn several_cables_on_one_input_are_summed() {
 }
 
 #[test]
+fn a_mixer_sums_as_many_inputs_as_it_is_given() {
+    // Un oscillateur seul, puis le même sur douze entrées d'un mixeur, à
+    // demi-niveau sur la dernière.
+    let mut patch = Patch::new();
+    let osc = patch.add_node(ModuleKind::Oscillator, [0.0, 0.0]);
+    let mixer = patch.add_node(ModuleKind::Mixer, [0.0, 0.0]);
+    let out = patch.add_node(ModuleKind::Output, [0.0, 0.0]);
+    patch.set_param(out, "volume", 0.05).unwrap();
+    patch
+        .connect(PortRef::new(osc, "out"), PortRef::new(out, "in"))
+        .unwrap();
+    let single = render(&patch, SR, 0.1, &[NoteEvent::on(0.0, 60)]).unwrap();
+    assert!(patch.disconnect(&PortRef::new(osc, "out"), &PortRef::new(out, "in")));
+    for input in 1..=12 {
+        let port = format!("in{input}");
+        patch
+            .connect(PortRef::new(osc, "out"), PortRef::new(mixer, &port))
+            .unwrap();
+    }
+    patch.set_param(mixer, "level12", 0.5).unwrap();
+    patch
+        .connect(PortRef::new(mixer, "out"), PortRef::new(out, "in"))
+        .unwrap();
+    let mixed = render(&patch, SR, 0.1, &[NoteEvent::on(0.0, 60)]).unwrap();
+    assert!(peak(&single) > 0.001);
+    for (one, twelve) in single.iter().zip(&mixed) {
+        assert!((twelve - 11.5 * one).abs() < 1e-4, "{one} {twelve}");
+    }
+}
+
+#[test]
 fn wav_file_holds_the_rendered_samples() {
     let patch = Patch::default_synth();
     let events = reference_events();

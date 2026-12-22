@@ -161,8 +161,8 @@ impl Module for Distortion {
     }
 }
 
-/// Mixeur à quatre entrées : chacune a son niveau, et leur somme passe par
-/// le niveau général.
+/// Mixeur : chaque entrée a son niveau, et leur somme passe par le niveau
+/// général.
 #[derive(Clone, Debug)]
 pub(crate) struct Mixer {
     levels: [Smoothed; Self::INPUTS],
@@ -170,7 +170,7 @@ pub(crate) struct Mixer {
 }
 
 impl Mixer {
-    const INPUTS: usize = 4;
+    const INPUTS: usize = MAX_INPUTS;
 
     pub fn new() -> Self {
         Self {
@@ -207,11 +207,14 @@ impl Module for Mixer {
         &mut self,
         _ctx: &Context,
         inputs: &[[f32; MAX_BLOCK]; MAX_INPUTS],
-        _connected: [bool; MAX_INPUTS],
+        connected: [bool; MAX_INPUTS],
         out: &mut [f32],
     ) {
         out.fill(0.0);
-        for (input, level) in inputs.iter().zip(&mut self.levels) {
+        // Seules les entrées branchées comptent : les autres ne sont même
+        // pas remplies.
+        let fed = inputs.iter().zip(&mut self.levels).zip(connected);
+        for ((input, level), _) in fed.filter(|(_, connected)| *connected) {
             for (out, &x) in out.iter_mut().zip(input) {
                 *out += x * level.next();
             }
@@ -774,9 +777,26 @@ mod tests {
         let out = run(&mut mixer, &[&a, &b, &c, &d], 64);
         assert!(out.iter().all(|&x| (x - 1.0).abs() < 1e-6));
         // Le niveau général s'applique à la somme.
-        let mut mixer = ready(Mixer::new(), &[1.0, 0.5, 1.0, 0.0, 1.5]);
+        let mut mixer = Mixer::new();
+        mixer.set_param(MAX_INPUTS, 1.5);
+        let mut mixer = ready(mixer, &[1.0, 0.5, 1.0, 0.0]);
         let out = run(&mut mixer, &[&a, &b, &c, &d], 64);
         assert!(out.iter().all(|&x| (x - 1.5).abs() < 1e-6));
+        // La dernière entrée compte comme la première.
+        let mut mixer = ready(Mixer::new(), &[]);
+        let mut block = [[0.0; MAX_BLOCK]; MAX_INPUTS];
+        block[MAX_INPUTS - 1] = [0.75; MAX_BLOCK];
+        let mut connected = [false; MAX_INPUTS];
+        connected[MAX_INPUTS - 1] = true;
+        let ctx = Context {
+            sample_rate: SR,
+            voice: &Voice::default(),
+            transport: &Transport::default(),
+            meters: None,
+        };
+        let mut out = [0.0; MAX_BLOCK];
+        mixer.process(&ctx, &block, connected, &mut out);
+        assert!(out.iter().all(|&x| (x - 0.75).abs() < 1e-6));
     }
 
     #[test]

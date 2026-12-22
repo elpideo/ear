@@ -1166,7 +1166,8 @@ fn the_sound_goes_straight_through_a_bypassed_module() {
     );
     assert_eq!(routes(ModuleKind::Reverb), [(0, 0), (0, 1)]);
     assert_eq!(routes(ModuleKind::SurroundPan), [(0, 0), (0, 1)]);
-    assert_eq!(routes(ModuleKind::Mixer), [(0, 0), (1, 0), (2, 0), (3, 0)]);
+    let mixed: Vec<(usize, usize)> = (0..crate::MIXER_SLOTS).map(|input| (input, 0)).collect();
+    assert_eq!(routes(ModuleKind::Mixer), mixed);
     for kind in [
         ModuleKind::Oscillator,
         ModuleKind::Output,

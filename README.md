@@ -229,6 +229,13 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   qu'il donne le son tel qu'il le reçoit. Un son mono va alors à gauche et à
   droite, un mixeur additionne ses entrées sans les doser, et le panoramique
   5.1 ne joue que devant.
+- Un mixeur a deux entrées, leurs niveaux et son niveau général quand on le
+  pose. Dès que toutes ses entrées sont branchées, une entrée de plus
+  apparaît, sans potentiomètre ; branchée, elle prend le sien, et une autre
+  la suit, jusqu'à 32. Chaque entrée porte le nom du module branché, que
+  rappelle son potentiomètre. Débranchée, une entrée disparaît avec son
+  potentiomètre et les suivantes prennent sa place ; elle reste si un câble
+  ou une macro commande son niveau.
 - Une sortie audio dont le signal dépasse 1 (et serait écrêté à la sortie
   générale) devient rouge pendant 3 secondes.
 - Le moteur ne calcule que les modules qui mènent quelque part (sortie,

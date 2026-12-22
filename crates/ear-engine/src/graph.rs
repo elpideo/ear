@@ -7,7 +7,9 @@ use ear_patch::{
     Pattern, SEQUENCER_CHORDS, SignalKind, TrackStart,
 };
 
-use crate::dsp::{Context, MAX_BLOCK, MAX_INPUTS, MAX_OUTPUTS, Played, Processor, Tempo, Voice};
+use crate::dsp::{
+    Context, FEW_INPUTS, MAX_BLOCK, MAX_INPUTS, MAX_OUTPUTS, Played, Processor, Tempo, Voice,
+};
 use crate::engine::Transport;
 use crate::flatten::{Flat, FlatId, FlatNode, Link, flat_id_at, flatten};
 use crate::meters::{
@@ -158,6 +160,9 @@ struct GraphNode {
     processors: Vec<Processor>,
     /// Pour chaque entrée, les sorties qui y arrivent.
     inputs: [Vec<Source>; MAX_INPUTS],
+    /// Entrées à remettre à zéro avant chaque bloc : celles que le module
+    /// peut lire.
+    rows: usize,
     /// Réglages modulés par un câble, appliqués au début de chaque bloc.
     modulations: Vec<Modulation>,
     /// Réglages pilotés par un câble, dans l'ordre de leurs cases de mesure,
@@ -701,6 +706,14 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
                     processor
                 })
                 .collect(),
+            // Un mixeur ne lit que ses entrées branchées.
+            rows: match node.kind {
+                ModuleKind::Mixer => inputs
+                    .iter()
+                    .rposition(|sources| !sources.is_empty())
+                    .map_or(0, |last| last + 1),
+                _ => FEW_INPUTS,
+            },
             inputs,
             modulations,
             readings,
@@ -1082,6 +1095,8 @@ impl CompiledGraph {
         // Voix dont un gate s'ouvre, et voix qu'on entend, dans ce bloc.
         let mut gate_open = [false; MAX_VOICES];
         let mut loud = [false; MAX_VOICES];
+        // Entrées du module en cours ; chacun n'en vide que ce qu'il lit.
+        let mut scratch = [[0.0; MAX_BLOCK]; MAX_INPUTS];
         self.work = 0;
         let seconds = len as f64 / f64::from(sample_rate);
         self.played.advance(transport, seconds);
@@ -1154,7 +1169,10 @@ impl CompiledGraph {
                     continue;
                 }
                 self.work += 1;
-                let mut inputs = [[0.0; MAX_BLOCK]; MAX_INPUTS];
+                let inputs = &mut scratch;
+                for row in &mut inputs[..node.rows] {
+                    row[..len].fill(0.0);
+                }
                 let mut connected = [false; MAX_INPUTS];
                 for (port, cables) in node.inputs.iter().enumerate() {
                     for source in cables {
@@ -1248,7 +1266,7 @@ impl CompiledGraph {
                     meters,
                 };
                 let outputs = &mut rest[first..first + node.buffer_count];
-                node.processors[voice].process(&ctx, &inputs, connected, outputs, len);
+                node.processors[voice].process(&ctx, inputs, connected, outputs, len);
                 if node.kind.is_output() && !node.mutes.is_empty() {
                     let (from, to) = gain(mutes, &node.mutes);
                     let slope = (to - from) / len as f32;

@@ -27,8 +27,11 @@ use crate::timeline::Timeline;
 
 /// Taille maximale d'un bloc traité d'un seul tenant.
 pub const MAX_BLOCK: usize = 64;
-/// Nombre maximal d'entrées d'un module.
-pub(crate) const MAX_INPUTS: usize = 6;
+/// Nombre maximal d'entrées d'un module : celles d'un mixeur.
+pub(crate) const MAX_INPUTS: usize = ear_patch::MIXER_SLOTS;
+/// Entrées que lit au plus un module autre qu'un mixeur.
+pub(crate) const FEW_INPUTS: usize = 6;
+const _: () = assert!(FEW_INPUTS <= MAX_INPUTS);
 /// Nombre maximal de sorties d'un module.
 pub(crate) const MAX_OUTPUTS: usize = 6;
 /// Note MIDI de référence : hauteur d'un oscillateur dont l'entrée de
@@ -1791,7 +1794,8 @@ mod tests {
         let mut inputs = [[0.0; MAX_BLOCK]; MAX_INPUTS];
         inputs[0] = [input; MAX_BLOCK];
         inputs[1] = [modulation.unwrap_or(0.0); MAX_BLOCK];
-        let connected = [true, modulation.is_some(), false, false, false, false];
+        let mut connected = [false; MAX_INPUTS];
+        (connected[0], connected[1]) = (true, modulation.is_some());
         let mut result = [Vec::new(), Vec::new()];
         while result[0].len() < n {
             let mut outputs = [[0.0; MAX_BLOCK]; MAX_OUTPUTS];
@@ -2240,7 +2244,8 @@ mod tests {
             inputs[0].copy_from_slice(block);
             inputs[1] = [modulation.unwrap_or(0.0); MAX_BLOCK];
             let mut outputs = [[0.0; MAX_BLOCK]; 1];
-            let connected = [true, modulation.is_some(), false, false, false, false];
+            let mut connected = [false; MAX_INPUTS];
+            (connected[0], connected[1]) = (true, modulation.is_some());
             filter.process(&ctx, &inputs, connected, &mut outputs, MAX_BLOCK);
             all.extend_from_slice(&outputs[0]);
         }

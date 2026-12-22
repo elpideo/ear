@@ -619,12 +619,31 @@ const INSTRUMENT_INPUTS: &[Port] = &[
     gate(),
     port("velocity", "Vélocité", Control),
 ];
-const MIXER_INPUTS: &[Port] = &[
-    port("in1", "Entrée 1", Audio),
-    port("in2", "Entrée 2", Audio),
-    port("in3", "Entrée 3", Audio),
-    port("in4", "Entrée 4", Audio),
-];
+/// Entrées et niveaux d'un mixeur : une entrée et son niveau par numéro,
+/// puis le niveau général. L'éditeur n'en montre que ce qui sert (voir
+/// `Patch::mixer_face`).
+macro_rules! mixer_slots {
+    ($($n:literal)*) => {
+        const MIXER_INPUTS: &[Port] = &[
+            $(port(concat!("in", $n), concat!("Entrée ", $n), Audio),)*
+        ];
+        const MIXER_PARAMS: &[Param] = &[
+            $(Param::continuous(
+                concat!("level", $n),
+                concat!("Niveau ", $n),
+                0.0,
+                1.0,
+                1.0,
+                "",
+                Linear,
+            ),)*
+            Param::continuous("master", "Master", 0.0, 2.0, 1.0, "", Linear),
+        ];
+    };
+}
+mixer_slots!(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32);
+/// Nombre d'entrées qu'un mixeur peut recevoir.
+pub const MIXER_SLOTS: usize = MIXER_INPUTS.len();
 /// Les entrées de contrôle acceptent aussi l'audio : le module sert aux deux.
 const MATH_INPUTS: &[Port] = &[port("a", "A", Control), port("b", "B", Control)];
 
@@ -648,13 +667,6 @@ const REVERB_PARAMS: &[Param] = &[
 const DISTORTION_PARAMS: &[Param] = &[
     Param::continuous("drive", "Gain", 1.0, 50.0, 4.0, "", Logarithmic),
     Param::continuous("level", "Niveau", 0.0, 1.0, 0.7, "", Linear),
-];
-const MIXER_PARAMS: &[Param] = &[
-    Param::continuous("level1", "Niveau 1", 0.0, 1.0, 1.0, "", Linear),
-    Param::continuous("level2", "Niveau 2", 0.0, 1.0, 1.0, "", Linear),
-    Param::continuous("level3", "Niveau 3", 0.0, 1.0, 1.0, "", Linear),
-    Param::continuous("level4", "Niveau 4", 0.0, 1.0, 1.0, "", Linear),
-    Param::continuous("master", "Master", 0.0, 2.0, 1.0, "", Linear),
 ];
 /// Opérations du module « Maths », dans l'ordre des valeurs du paramètre.
 pub const MATH_OPERATIONS: &[&str] = &["A + B", "A − B", "A × B", "Minimum", "Maximum"];

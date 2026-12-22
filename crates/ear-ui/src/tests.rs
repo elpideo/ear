@@ -105,6 +105,7 @@ fn act(
         bar_seconds: 2.0,
         audition_available: false,
         ribbons: &HashMap::new(),
+        mixers: HashMap::new(),
     };
     gesture(&mut viewer, &mut editor.snarl);
     viewer.apply_removal(&mut editor.snarl);
@@ -1581,6 +1582,75 @@ fn button(pos: egui::Pos2, pressed: bool, modifiers: Modifiers) -> egui::Event {
         pressed,
         modifiers,
     }
+}
+
+#[test]
+fn a_mixer_shows_the_inputs_in_use_under_the_name_of_what_feeds_them() {
+    let mut patch = Patch::new();
+    let mixer = patch.add_node(ModuleKind::Mixer, [600.0, 0.0]);
+    let sources: Vec<NodeId> = ["Vent", "Pluie", "Orage"]
+        .iter()
+        .zip(0u8..)
+        .map(|(name, rank)| {
+            let id = patch.add_node(ModuleKind::Noise, [0.0, 300.0 * f32::from(rank)]);
+            patch.set_label(id, Some((*name).to_owned())).unwrap();
+            id
+        })
+        .collect();
+    let mut editor = editor(&patch);
+    let ctx = egui::Context::default();
+    // Combien de fois chaque nom est écrit sur le mixeur : sur une prise,
+    // et au-dessus d'un potentiomètre.
+    let written = |editor: &mut PatchEditor, patch: &mut Patch, names: [&str; 4]| {
+        let mut seen = frame_seen(&ctx, editor, patch, Modifiers::NONE, Vec::new());
+        for _ in 0..3 {
+            seen = frame_seen(&ctx, editor, patch, Modifiers::NONE, Vec::new());
+        }
+        let frame = seen.frames[&mixer];
+        names.map(|name| {
+            let texts = seen.texts.iter();
+            texts
+                .filter(|(text, at, _)| text == name && frame.contains(*at))
+                .count()
+        })
+    };
+    let plug = |patch: &mut Patch, source: NodeId, port: &str| {
+        patch
+            .connect(PortRef::new(source, "out"), PortRef::new(mixer, port))
+            .unwrap();
+    };
+    // Posé : deux entrées, leurs potentiomètres et le niveau général.
+    let names = ["Entrée 1", "Entrée 2", "Entrée 3", "Master"];
+    assert_eq!(written(&mut editor, &mut patch, names), [2, 2, 0, 1]);
+    // Toutes branchées : une entrée de plus, sans potentiomètre.
+    plug(&mut patch, sources[0], "in1");
+    plug(&mut patch, sources[1], "in2");
+    let names = ["Vent", "Pluie", "Entrée 3", "Entrée 4"];
+    assert_eq!(written(&mut editor, &mut patch, names), [2, 2, 1, 0]);
+    // Branchée, elle prend le sien, et une autre la suit.
+    plug(&mut patch, sources[2], "in3");
+    let names = ["Vent", "Orage", "Entrée 3", "Entrée 4"];
+    assert_eq!(written(&mut editor, &mut patch, names), [2, 2, 0, 1]);
+
+    // Débranchée, la première part avec son potentiomètre : les suivantes
+    // prennent sa place.
+    let first = PortRef::new(mixer, "in1");
+    assert_eq!(
+        editor.unplug_pin(&first, true, &mut patch),
+        [Change::Structure]
+    );
+    assert!(editor.tidy_mixers(&mut patch));
+    let names = ["Vent", "Pluie", "Orage", "Entrée 3"];
+    assert_eq!(written(&mut editor, &mut patch, names), [0, 2, 2, 1]);
+    let fed = |patch: &Patch, port: &str| {
+        let to = PortRef::new(mixer, port);
+        let from = patch.cables().iter().find(|cable| cable.to == to);
+        from.map(|cable| cable.from.node)
+    };
+    assert_eq!(fed(&patch, "in1"), Some(sources[1]));
+    assert_eq!(fed(&patch, "in2"), Some(sources[2]));
+    // Rien à ranger quand rien n'a été débranché.
+    assert!(!editor.tidy_mixers(&mut patch));
 }
 
 #[test]

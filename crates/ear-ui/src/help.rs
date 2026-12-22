@@ -1,7 +1,7 @@
 //! Aide intégrée : à quoi sert chaque module, comment le brancher, et, dans
 //! l'aide générale, ce que veulent dire les couleurs des broches.
 
-use ear_patch::{ModuleKind, Port, SignalKind, ValueKind};
+use ear_patch::{MIXER_SLOTS, ModuleKind, Port, SignalKind, ValueKind};
 use egui::{RichText, Ui};
 
 use crate::viewer::{AUDIO_COLOR, CONTROL_COLOR, draw_shape};
@@ -334,10 +334,14 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
              réglé.",
         ),
         ModuleKind::Mixer => (
-            "Additionne jusqu'à quatre sons, chacun avec son niveau. « Master » règle \
-             ensuite le niveau de leur somme, de 0 à 2.",
-            "Branchez plusieurs sources sur les entrées 1 à 4, et la sortie vers un effet \
-             ou la sortie générale.",
+            "Additionne des sons, chacun avec son niveau. « Master » règle ensuite le \
+             niveau de leur somme, de 0 à 2. Il a deux entrées quand on le pose ; dès \
+             qu'elles sont toutes branchées, une entrée de plus apparaît, puis son niveau \
+             quand on la branche, et ainsi de suite jusqu'à 32.",
+            "Branchez une source par entrée, et la sortie vers un effet ou la sortie \
+             générale. Chaque entrée, et son niveau, porte le nom du module branché. \
+             Débranchée, une entrée disparaît avec son niveau, et les suivantes prennent sa \
+             place ; elle reste si un câble commande son niveau.",
         ),
         ModuleKind::Pan => (
             "Place un son mono entre la gauche et la droite.",
@@ -1073,6 +1077,7 @@ pub(crate) fn port_help(kind: ModuleKind, port: &str, input: bool) -> Option<&'s
         (ModuleKind::SubOutput, _, true) => {
             "Ce qui repartait par la sortie de même rang du groupe."
         }
+        (ModuleKind::Mixer, _, true) => "Son à mêler aux autres.",
         (_, "in" | "in1" | "in2" | "in3" | "in4", true) => "Son à traiter.",
         (_, "pitch", true) => {
             "Hauteur : la sortie « Hauteur » d'un clavier, d'un séquenceur, d'un piano roll \
@@ -1297,7 +1302,7 @@ pub(crate) fn param_help(kind: ModuleKind, param: &str) -> Option<&'static str> 
             "Niveau général : multiplie la somme des entrées. À 1, elle sort telle quelle ; \
              au-delà, elle est amplifiée, jusqu'à deux fois."
         }
-        (ModuleKind::Mixer, _) => "Niveau de l'entrée de même numéro.",
+        (ModuleKind::Mixer, _) => "Niveau de l'entrée de même numéro, dont il porte le nom.",
         (ModuleKind::Pan, "pan") => "Position : -1 à gauche, 0 au centre, 1 à droite.",
         (ModuleKind::SurroundPan, "angle") => {
             "Direction du son : 0° devant, 90° à droite, -90° à gauche, ±180° derrière."
@@ -1360,10 +1365,16 @@ fn ports(ui: &mut Ui, kind: ModuleKind, title: &str, ports: &[Port], input: bool
     }
     ui.add_space(6.0);
     ui.label(RichText::new(title).strong());
-    for port in ports {
+    // Les entrées d'un mixeur se ressemblent toutes : une seule ligne.
+    let alike = input && kind == ModuleKind::Mixer;
+    for port in ports.iter().take(if alike { 1 } else { ports.len() }) {
         ui.horizontal_wrapped(|ui| {
             swatch(ui, port.kind, port.value);
-            ui.label(RichText::new(port.label).strong());
+            let label = match alike {
+                true => format!("Entrées 1 à {MIXER_SLOTS}"),
+                false => port.label.to_owned(),
+            };
+            ui.label(RichText::new(label).strong());
             ui.label(port_help(kind, port.id, input).unwrap_or(""));
         });
     }
@@ -1483,6 +1494,15 @@ pub fn describe_modules(only: Option<&str>) -> String {
                 continue;
             }
             out.push_str(&format!("{title} :\n"));
+            if input && kind == ModuleKind::Mixer {
+                // Toutes pareilles : une ligne pour les dire.
+                let text = port_help(kind, ports[0].id, input).unwrap_or("");
+                out.push_str(&format!(
+                    "- in1 à in{MIXER_SLOTS} (Entrée 1 à {MIXER_SLOTS}) : {text} L'éditeur \
+                     ne montre que celles qui servent, et une de plus.\n"
+                ));
+                continue;
+            }
             for port in ports {
                 let text = port_help(kind, port.id, input).unwrap_or("");
                 out.push_str(&format!("- {} ({}) : {text}\n", port.id, port.label));
@@ -1494,8 +1514,19 @@ pub fn describe_modules(only: Option<&str>) -> String {
         );
         if !kind.params().is_empty() {
             out.push_str("Réglages :\n");
-            for param in kind.params() {
+            for (rank, param) in kind.params().iter().enumerate() {
                 let text = param_help(kind, param.id).unwrap_or("");
+                if kind == ModuleKind::Mixer && rank < MIXER_SLOTS {
+                    // Un niveau par entrée : une ligne pour tous.
+                    if rank == 0 {
+                        out.push_str(&format!(
+                            "- level1 à level{MIXER_SLOTS} (Niveau 1 à {MIXER_SLOTS}, {} à {}, \
+                             défaut {}) : {text}\n",
+                            param.min, param.max, param.default
+                        ));
+                    }
+                    continue;
+                }
                 let range = if param.choices.is_empty() {
                     format!(
                         "{} à {} {}, défaut {}",
@@ -1628,6 +1659,7 @@ pub(crate) fn show_module_help(ui: &mut Ui, kind: ModuleKind) {
             let name = match param.id {
                 id if kind == ModuleKind::Sequencer && id.starts_with("pitch") => "Notes",
                 id if kind == ModuleKind::Sequencer && id.starts_with("on") => "Pas",
+                id if kind == ModuleKind::Mixer && id.starts_with("level") => "Niveaux",
                 _ => param.label,
             };
             ui.horizontal_wrapped(|ui| {

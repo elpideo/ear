@@ -12,6 +12,7 @@ mod form;
 mod group;
 mod instrument;
 mod midi_file;
+mod mixer;
 mod module;
 mod node_preset;
 mod pattern;
@@ -35,12 +36,14 @@ pub use factory::factory_presets;
 pub use form::{DEFAULT_SECTION_BARS, Form, FormPart, MAX_SONG_BARS, TimeSignature, parse_form};
 pub use instrument::{INSTRUMENT_FAMILIES, INSTRUMENTS, PHRASE_SOUNDS, instrument_family};
 pub use midi_file::{MidiImport, MidiPart, MidiSong, patch_from_midi, read_midi};
+pub use mixer::MixerFace;
 pub use module::{
     CLOCK_WRAP, HARMONICS, KEYBOARD_OCTAVE_CENTER, KEYBOARD_OCTAVES, KEYBOARD_VOICES,
-    MATH_OPERATIONS, MAX_VOICES, MUTE_PORT, ModuleCategory, ModuleKind, PARAM_PORT_PREFIX,
-    PIANO_ROLL_BARS, Param, Port, SCOPE_DECIMATIONS, SEQUENCER_ACCENTS, SEQUENCER_CHORDS,
-    SEQUENCER_FIRST_STEP_PARAM, SEQUENCER_RATES, SEQUENCER_STEPS, SOUNDTRACK_LEAD,
-    SOUNDTRACK_SECONDS, Scale, SignalKind, TEMPO_RANGE, ValueKind, WAVEFORMS, WAVETABLES,
+    MATH_OPERATIONS, MAX_VOICES, MIXER_SLOTS, MUTE_PORT, ModuleCategory, ModuleKind,
+    PARAM_PORT_PREFIX, PIANO_ROLL_BARS, Param, Port, SCOPE_DECIMATIONS, SEQUENCER_ACCENTS,
+    SEQUENCER_CHORDS, SEQUENCER_FIRST_STEP_PARAM, SEQUENCER_RATES, SEQUENCER_STEPS,
+    SOUNDTRACK_LEAD, SOUNDTRACK_SECONDS, Scale, SignalKind, TEMPO_RANGE, ValueKind, WAVEFORMS,
+    WAVETABLES,
 };
 pub use node_preset::NodePreset;
 pub use pattern::{
