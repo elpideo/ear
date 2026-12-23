@@ -5,6 +5,8 @@
 //! rythme de la sortie. Le transcripteur cherche la hauteur de ce qu'il
 //! entend (méthode YIN) et en tire des notes.
 
+use std::f32::consts::TAU;
+
 use rtrb::{Consumer, Producer, RingBuffer};
 
 use crate::dsp::{Context, REFERENCE_NOTE};
@@ -111,6 +113,19 @@ const HISTORY: usize = 64;
 /// Écart, en demi-tons, entre la plus haute et la plus basse des hauteurs
 /// d'une tenue : au-delà, la hauteur glisse encore et n'est pas une note.
 const STEADY_SPREAD: f32 = 0.8;
+/// Nombre de hauteurs posées sur lesquelles se règle le diapason de ce qu'on
+/// écoute : une voix chante rarement au la 440, mais elle garde son écart.
+const TUNING_MEMORY: f32 = 1000.0;
+/// En dessous de cet accord entre les hauteurs posées (0 : elles tombent
+/// n'importe où entre deux notes, 1 : toutes au même endroit), on n'entend
+/// pas de diapason et on garde le précédent.
+const TUNING_AGREEMENT: f32 = 0.5;
+/// Une hauteur entendue tant de dB sous la note tenue n'est pas une autre
+/// note : c'est une consonne, ou la note qui s'éteint en glissant.
+const FADING: f32 = 6.0;
+/// Vitesse, en dB par seconde, à laquelle on oublie le niveau qu'a eu la
+/// note tenue : une note qui s'éteint doucement laisse la place à la suivante.
+const FORGETTING: f32 = 30.0;
 
 /// Transcripteur : écoute un son et sort la hauteur, le gate et la vélocité
 /// des notes qu'il y entend, une à la fois.
@@ -138,10 +153,20 @@ pub(crate) struct Transcriber {
     /// différence de YIN : préparées ici pour ne rien allouer.
     frame: [f32; WINDOW],
     difference: [f32; MAX_LAG + 1],
-    /// Hauteurs des dernières analyses (`None` : rien d'entendu), en anneau,
-    /// et prochaine case écrite.
-    recent: [Option<f32>; HISTORY],
+    /// Hauteur et niveau des dernières analyses (`None` : rien d'entendu),
+    /// en anneau, et prochaine case écrite.
+    recent: [Option<(f32, f32)>; HISTORY],
     cursor: usize,
+    /// Diapason de ce qu'on écoute : moyenne, sur le cercle du demi-ton, de
+    /// l'écart des hauteurs posées à la note juste, et leur nombre.
+    tuning: [f32; 2],
+    tuned: f32,
+    /// Écart du diapason entendu au la 440, en demi-tons.
+    shift: f32,
+    /// Niveau, en dB, de la note tenue tant qu'elle sonne à sa hauteur, et
+    /// diapason auquel elle a été lue : il ne change pas sous une note tenue.
+    held_level: f32,
+    held_shift: f32,
     /// Note jouée.
     note: Option<u8>,
     /// Hauteur, en octaves depuis le do central, et vélocité de la dernière
@@ -171,6 +196,11 @@ impl Transcriber {
             difference: [0.0; MAX_LAG + 1],
             recent: [None; HISTORY],
             cursor: 0,
+            tuning: [0.0; 2],
+            tuned: 0.0,
+            shift: 0.0,
+            held_level: 0.0,
+            held_shift: 0.0,
             note: None,
             pitch: 0.0,
             velocity: 1.0,
@@ -247,18 +277,20 @@ impl Transcriber {
     ///
     /// Une note commence quand la hauteur s'est posée : pendant la tenue,
     /// elle a presque toujours été entendue, sans glisser. La note est la
-    /// médiane de ces hauteurs, ramenée au demi-ton.
+    /// médiane de ces hauteurs, ramenée au demi-ton du diapason entendu.
     fn listen(&mut self) {
         let heard = self.analyse();
-        self.recent[self.cursor] = heard.map(|(note, _)| note);
+        self.recent[self.cursor] = heard;
         self.cursor = (self.cursor + 1) % HISTORY;
         let needed = ((self.hold * self.rate / HOP as f32).ceil() as usize).clamp(1, HISTORY);
         let mut pitches = [0.0f32; HISTORY];
         let mut voiced = 0;
+        let mut loudness = 0.0;
         for back in 1..=needed {
-            if let Some(note) = self.recent[(self.cursor + HISTORY - back) % HISTORY] {
+            if let Some((note, level)) = self.recent[(self.cursor + HISTORY - back) % HISTORY] {
                 pitches[voiced] = note;
                 voiced += 1;
+                loudness += level;
             }
         }
         if voiced == 0 {
@@ -271,28 +303,55 @@ impl Transcriber {
         if voiced * 4 < needed * 3 {
             return;
         }
+        let loudness = loudness / voiced as f32;
         let pitches = &mut pitches[..voiced];
         pitches.sort_unstable_by(f32::total_cmp);
         if pitches[voiced - 1] - pitches[0] > STEADY_SPREAD {
             return;
         }
         let median = pitches[voiced / 2];
-        if self
-            .note
-            .is_some_and(|playing| (median - f32::from(playing)).abs() < NOTE_HYSTERESIS)
-        {
-            return;
+        if let Some(playing) = self.note {
+            self.held_level -= FORGETTING * HOP as f32 / self.rate;
+            // Trop faible à côté de la note tenue pour en être une autre.
+            if loudness < self.held_level - FADING {
+                return;
+            }
+            if (median - self.held_shift - f32::from(playing)).abs() < NOTE_HYSTERESIS {
+                self.held_level = self.held_level.max(loudness);
+                self.tune(median);
+                return;
+            }
         }
-        let note = median.round().clamp(0.0, 127.0) as u8;
+        self.tune(median);
+        let note = (median - self.shift).round().clamp(0.0, 127.0) as u8;
         if self.note == Some(note) {
             return;
         }
         self.chained = self.note.is_some();
         self.pitch = (f32::from(note) - REFERENCE_NOTE) / 12.0;
         let level = heard.map_or(self.threshold, |(_, level)| level);
-        let loudness = ((level - self.threshold) / (-6.0 - self.threshold)).clamp(0.0, 1.0);
-        self.velocity = 0.3 + 0.7 * loudness;
+        let strength = ((level - self.threshold) / (-6.0 - self.threshold)).clamp(0.0, 1.0);
+        self.velocity = 0.3 + 0.7 * strength;
+        self.held_level = loudness;
+        self.held_shift = self.shift;
         self.note = Some(note);
+    }
+
+    /// Fait entrer une hauteur posée dans le diapason entendu.
+    fn tune(&mut self, pitch: f32) {
+        self.tuned = (self.tuned + 1.0).min(TUNING_MEMORY);
+        let turn = TAU * pitch.fract();
+        let share = 1.0 / self.tuned;
+        self.tuning[0] += share * (turn.cos() - self.tuning[0]);
+        self.tuning[1] += share * (turn.sin() - self.tuning[1]);
+        // L'écart se lit sur un cercle : on en prend la valeur la plus
+        // proche de la précédente, pour qu'une voix posée à mi-chemin de
+        // deux notes ne fasse pas sauter toutes les notes d'un demi-ton.
+        if self.tuning[0].hypot(self.tuning[1]) < TUNING_AGREEMENT {
+            return;
+        }
+        let raw = self.tuning[1].atan2(self.tuning[0]) / TAU;
+        self.shift = raw + (self.shift - raw).round();
     }
 
     /// Creux le plus net près de la période de la note tenue, et sa
@@ -388,8 +447,6 @@ impl Transcriber {
 
 #[cfg(test)]
 mod tests {
-    use std::f32::consts::TAU;
-
     use super::*;
     use crate::dsp::Voice;
     use crate::engine::Transport;
@@ -521,6 +578,76 @@ mod tests {
         let notes = notes_heard(&listen(&mut transcriber, &signal));
         assert_eq!(notes.len(), 1, "{notes:?}");
         assert!(notes[0] == 46 || notes[0] == 47, "{notes:?}");
+    }
+
+    /// Une voix à trois harmoniques qui chante ces notes, une demi-seconde
+    /// chacune, séparées d'un court silence.
+    fn sung(notes: &[f32]) -> Vec<f32> {
+        let mut signal = Vec::new();
+        for &note in notes {
+            let frequency = 440.0 * ((note - 69.0) / 12.0).exp2();
+            signal.extend((0..(SR * 0.5) as usize).map(|i| {
+                let turn = TAU * frequency * i as f32 / SR;
+                0.3 * (turn.sin() + 0.5 * (2.0 * turn).sin() + 0.3 * (3.0 * turn).sin())
+            }));
+            signal.extend(vec![0.0; (SR * 0.15) as usize]);
+        }
+        signal
+    }
+
+    #[test]
+    fn a_voice_between_two_notes_keeps_its_intervals() {
+        // Trois notes à un ton d'écart, chantées presque un quart de ton trop
+        // haut : lues au la 440, elles donneraient une tierce puis un
+        // demi-ton.
+        let mut transcriber = Transcriber::new(None);
+        transcriber.prepare(SR);
+        let notes = notes_heard(&listen(&mut transcriber, &sung(&[57.45, 59.55, 61.45])));
+        assert_eq!(notes.len(), 3, "{notes:?}");
+        assert_eq!(
+            [notes[1] - notes[0], notes[2] - notes[1]],
+            [2, 2],
+            "{notes:?}"
+        );
+        // Un instrument accordé garde ses notes.
+        let mut transcriber = Transcriber::new(None);
+        transcriber.prepare(SR);
+        assert_eq!(
+            notes_heard(&listen(&mut transcriber, &sung(&[57.0, 59.0, 61.0]))),
+            [57, 59, 61]
+        );
+    }
+
+    #[test]
+    fn a_note_that_dies_away_sliding_is_not_another_note() {
+        // Un la (57) tenu, dont la fin retombe de deux tons en s'éteignant,
+        // comme une voix qui relâche sa note.
+        let mut phase = 0.0f32;
+        let signal: Vec<f32> = (0..(SR * 0.75) as usize)
+            .map(|i| {
+                let t = i as f32 / SR;
+                let (note, level) = if t < 0.5 { (57.0, 0.3) } else { (53.0, 0.05) };
+                phase += 440.0 * ((note - 69.0) / 12.0f32).exp2() / SR;
+                let turn = TAU * phase;
+                level * (turn.sin() + 0.5 * (2.0 * turn).sin())
+            })
+            .collect();
+        let mut transcriber = Transcriber::new(None);
+        transcriber.prepare(SR);
+        assert_eq!(notes_heard(&listen(&mut transcriber, &signal)), [57]);
+        // À pleine voix, la même descente est bien une autre note.
+        let mut phase = 0.0f32;
+        let signal: Vec<f32> = (0..(SR * 0.75) as usize)
+            .map(|i| {
+                let note = if (i as f32) < SR * 0.5 { 57.0 } else { 53.0 };
+                phase += 440.0 * ((note - 69.0) / 12.0f32).exp2() / SR;
+                let turn = TAU * phase;
+                0.3 * (turn.sin() + 0.5 * (2.0 * turn).sin())
+            })
+            .collect();
+        let mut transcriber = Transcriber::new(None);
+        transcriber.prepare(SR);
+        assert_eq!(notes_heard(&listen(&mut transcriber, &signal)), [57, 53]);
     }
 
     #[test]

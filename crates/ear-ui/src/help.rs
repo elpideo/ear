@@ -191,7 +191,8 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
         ModuleKind::Transcriber => (
             "Écoute un son, le micro par exemple, et en tire des notes, une à la fois : \
              il cherche la hauteur de ce qu'il entend et la ramène au demi-ton le plus \
-             proche. Le module affiche la note entendue. « Seuil » : en dessous de ce \
+             proche. Une voix qui chante un peu trop haut ou trop bas garde ses \
+             intervalles : il se règle sur son diapason. Le module affiche la note entendue. « Seuil » : en dessous de ce \
              niveau, il n'entend rien ; « Tenue » : le temps qu'une hauteur doit tenir \
              pour devenir une note (plus long, moins de fausses notes, plus de retard) ; \
              une voix glisse vers sa note : comptez 0,15 à 0,2 s pour elle. Une voix \
