@@ -2,7 +2,7 @@
 //! un autre flux, qui donne au moteur le son du micro.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{
@@ -246,6 +246,9 @@ pub struct AudioInput {
     pub name: String,
     /// Passe à `true` si l'entrée disparaît.
     pub failed: Arc<AtomicBool>,
+    /// Nombre de fois où l'entrée a donné du son : s'il n'avance plus, elle
+    /// s'est tue sans le dire (un casque Bluetooth qui change de mode).
+    pub beats: Arc<AtomicU64>,
 }
 
 /// Ouvre l'entrée `name` (`None` : celle du système) : la moyenne de ses
@@ -265,13 +268,15 @@ pub fn open_input(name: Option<&str>, feed: SharedFeed) -> Result<AudioInput, St
     let device_name = device.name().unwrap_or_else(|_| "Entrée audio".to_owned());
     let config = device.default_input_config().map_err(|e| e.to_string())?;
     let failed = Arc::new(AtomicBool::new(false));
+    let beats = Arc::new(AtomicU64::new(0));
     let format = config.sample_format();
     let config = config.config();
+    let signs = (failed.clone(), beats.clone());
     let stream = match format {
-        SampleFormat::F32 => build_input::<f32>(&device, &config, feed, failed.clone()),
-        SampleFormat::I16 => build_input::<i16>(&device, &config, feed, failed.clone()),
-        SampleFormat::U16 => build_input::<u16>(&device, &config, feed, failed.clone()),
-        SampleFormat::I32 => build_input::<i32>(&device, &config, feed, failed.clone()),
+        SampleFormat::F32 => build_input::<f32>(&device, &config, feed, signs),
+        SampleFormat::I16 => build_input::<i16>(&device, &config, feed, signs),
+        SampleFormat::U16 => build_input::<u16>(&device, &config, feed, signs),
+        SampleFormat::I32 => build_input::<i32>(&device, &config, feed, signs),
         other => return Err(format!("format d'échantillon {other} non pris en charge")),
     }?;
     stream.play().map_err(|e| e.to_string())?;
@@ -279,6 +284,7 @@ pub fn open_input(name: Option<&str>, feed: SharedFeed) -> Result<AudioInput, St
         _stream: stream,
         name: device_name,
         failed,
+        beats,
     })
 }
 
@@ -307,12 +313,13 @@ impl Resampler {
     }
 }
 
-/// Crée le flux d'entrée.
+/// Crée le flux d'entrée ; `signs` : ce qui dit qu'il a disparu, et le
+/// compte de ses envois.
 fn build_input<T>(
     device: &cpal::Device,
     config: &cpal::StreamConfig,
     feed: SharedFeed,
-    failed: Arc<AtomicBool>,
+    (failed, beats): (Arc<AtomicBool>, Arc<AtomicU64>),
 ) -> Result<cpal::Stream, String>
 where
     T: SizedSample,
@@ -325,6 +332,7 @@ where
         .build_input_stream(
             config,
             move |data: &[T], _| {
+                beats.fetch_add(1, Ordering::Relaxed);
                 // Le verrou n'est disputé qu'à l'ouverture d'une sortie :
                 // le son reçu à ce moment-là est perdu.
                 let Some(mut feed) = feed.try_lock() else {

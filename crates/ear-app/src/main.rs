@@ -26,6 +26,43 @@ use midi_out::MidiOutputs;
 
 /// Intervalle entre deux relevés des périphériques branchés.
 const DEVICE_SCAN: Duration = Duration::from_secs(2);
+/// Temps sans son reçu au bout duquel une entrée ouverte est tenue pour
+/// muette, et temps entre deux essais d'ouverture d'une entrée ou d'une
+/// sortie qui manque.
+const DEVICE_RETRY: Duration = Duration::from_secs(2);
+
+/// État d'une entrée ouverte.
+#[derive(Copy, Clone, Debug, Default)]
+struct InputHealth {
+    /// Elle a disparu.
+    failed: bool,
+    /// Temps écoulé depuis son dernier envoi.
+    silent_for: Duration,
+    /// Ce n'est pas l'entrée demandée, qui est de nouveau branchée.
+    wanted_is_back: bool,
+}
+
+/// Indique s'il faut (r)ouvrir l'entrée audio. `changed` : le patch en
+/// demande une autre ; `open` : celle qui est ouverte ; `wanted` : le patch
+/// en demande une ; `since_try` : temps écoulé depuis le dernier essai.
+fn input_is_due(
+    changed: bool,
+    open: Option<InputHealth>,
+    wanted: bool,
+    since_try: Option<Duration>,
+) -> bool {
+    if changed {
+        return true;
+    }
+    // Hors changement, on ne recommence pas à chaque image.
+    if since_try.is_some_and(|elapsed| elapsed < DEVICE_RETRY) {
+        return false;
+    }
+    match open {
+        Some(input) => input.failed || input.silent_for >= DEVICE_RETRY || input.wanted_is_back,
+        None => wanted,
+    }
+}
 /// Délai avant d'enregistrer la session après une modification.
 const AUTOSAVE_DELAY: Duration = Duration::from_secs(2);
 
@@ -229,6 +266,11 @@ struct EarApp {
     input: Option<AudioInput>,
     input_for: Option<Option<String>>,
     input_problem: Option<String>,
+    /// Dernier compte d'envois relevé sur l'entrée, et quand il a changé.
+    input_beat: (u64, Instant),
+    /// Dernier essai d'ouverture de l'entrée, et de la sortie.
+    input_tried: Option<Instant>,
+    output_tried: Option<Instant>,
     /// Mène le son de l'entrée au moteur qui joue.
     feed: SharedFeed,
     midi: MidiInputs,
@@ -305,6 +347,9 @@ impl EarApp {
             input: None,
             input_for: None,
             input_problem: None,
+            input_beat: (0, Instant::now()),
+            input_tried: None,
+            output_tried: None,
             feed: SharedFeed::default(),
             midi: MidiInputs::default(),
             midi_out: MidiOutputs::default(),
@@ -345,9 +390,16 @@ impl EarApp {
                 .output
                 .as_ref()
                 .is_some_and(|output| output.surround_capable && !output.is_surround());
-        if self.opened_for.as_ref() == Some(&wanted) && !lost && !widen {
+        // Une sortie qui n'a pas pu s'ouvrir se retente : un casque Bluetooth
+        // qui change de mode manque un instant.
+        let missing = self.output.is_none()
+            && self
+                .output_tried
+                .is_none_or(|at| at.elapsed() >= DEVICE_RETRY);
+        if self.opened_for.as_ref() == Some(&wanted) && !lost && !widen && !missing {
             return;
         }
+        self.output_tried = Some(Instant::now());
         // L'ancienne sortie se ferme avant d'ouvrir la nouvelle.
         self.output = None;
         self.audition = None;
@@ -388,16 +440,31 @@ impl EarApp {
     }
 
     /// Ouvre l'entrée audio demandée par les modules « Micro », la ferme
-    /// s'il n'y en a plus, et la rouvre si elle a disparu.
+    /// s'il n'y en a plus, et la rouvre si elle a disparu, si elle s'est tue,
+    /// si elle n'a pas pu s'ouvrir, ou si celle qu'on voulait est revenue.
     fn update_input(&mut self) {
         let wanted = wanted_input(&self.patch);
-        let lost = self
-            .input
-            .as_ref()
-            .is_some_and(|input| input.failed.load(Ordering::Relaxed));
-        if self.input_for == wanted && !lost {
+        let now = Instant::now();
+        let open = self.input.as_ref().map(|input| {
+            let beats = input.beats.load(Ordering::Relaxed);
+            if beats != self.input_beat.0 {
+                self.input_beat = (beats, now);
+            }
+            let named = wanted.as_ref().and_then(|name| name.as_ref());
+            InputHealth {
+                failed: input.failed.load(Ordering::Relaxed),
+                silent_for: now.duration_since(self.input_beat.1),
+                wanted_is_back: named.is_some_and(|name| {
+                    *name != input.name && self.devices.audio_inputs.contains(name)
+                }),
+            }
+        });
+        let since_try = self.input_tried.map(|at| now.duration_since(at));
+        if !input_is_due(self.input_for != wanted, open, wanted.is_some(), since_try) {
             return;
         }
+        self.input_tried = Some(now);
+        self.input_beat = (0, now);
         self.input = None;
         self.input_problem = None;
         self.input_for = wanted.clone();
@@ -1690,5 +1757,38 @@ mod tests {
         patch.set_time_signature("6/8".parse().unwrap());
         assert_eq!(place(&patch, &mut editor, 3.0), (2, 1));
         assert_eq!(place(&patch, &mut editor, 5.75), (2, 6));
+    }
+
+    #[test]
+    fn a_missing_silent_or_replaced_input_is_opened_again_but_not_at_every_frame() {
+        let fine = InputHealth::default();
+        let long = Some(DEVICE_RETRY);
+        let short = Some(Duration::from_millis(100));
+        // Le patch demande un autre micro : tout de suite.
+        assert!(input_is_due(true, Some(fine), true, short));
+        // Un micro qui marche reste ouvert ; sans module « Micro », rien.
+        assert!(!input_is_due(false, Some(fine), true, long));
+        assert!(!input_is_due(false, None, false, long));
+        // Il n'a pas pu s'ouvrir : on réessaie, après un temps.
+        assert!(input_is_due(false, None, true, long));
+        assert!(!input_is_due(false, None, true, short));
+        // Il a disparu, il s'est tu, ou celui qu'on voulait est revenu.
+        for ill in [
+            InputHealth {
+                failed: true,
+                ..fine
+            },
+            InputHealth {
+                silent_for: DEVICE_RETRY,
+                ..fine
+            },
+            InputHealth {
+                wanted_is_back: true,
+                ..fine
+            },
+        ] {
+            assert!(input_is_due(false, Some(ill), true, long), "{ill:?}");
+            assert!(!input_is_due(false, Some(ill), true, short), "{ill:?}");
+        }
     }
 }
