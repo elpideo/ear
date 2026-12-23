@@ -783,6 +783,12 @@ const TEMPO_OUTPUTS: &[Port] = &[
 /// Entrée « Horloge » du séquenceur et du piano roll : la sortie « Position »
 /// d'un module « Tempo », qui les cadence à la place du tempo du patch.
 const CLOCK_INPUTS: &[Port] = &[port("clock", "Horloge", Control)];
+/// Le Transcripteur écoute un son ; son « Horloge », facultative, donne le
+/// temps sur lequel se cale ce qu'il enregistre.
+const TRANSCRIBER_INPUTS: &[Port] = &[
+    port("in", "Entrée", Audio),
+    port("clock", "Horloge", Control),
+];
 /// La sortie « Position » compte les temps depuis le début de la lecture et
 /// repart de zéro tous les `CLOCK_WRAP` temps (64 mesures), pour garder sa
 /// précision.
@@ -1235,8 +1241,8 @@ impl ModuleKind {
             | ModuleKind::Distortion
             | ModuleKind::Chorus
             | ModuleKind::Phaser
-            | ModuleKind::Meter
-            | ModuleKind::Transcriber => AUDIO_INPUT,
+            | ModuleKind::Meter => AUDIO_INPUT,
+            ModuleKind::Transcriber => TRANSCRIBER_INPUTS,
             ModuleKind::Wavetable => WAVETABLE_INPUTS,
             ModuleKind::Harmonics | ModuleKind::FilteredNoise => PITCH_INPUT,
             ModuleKind::Compressor => COMPRESSOR_INPUTS,

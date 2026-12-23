@@ -241,6 +241,7 @@ impl Transcriber {
         &mut self,
         ctx: &Context,
         input: &[f32],
+        clock: Option<&[f32]>,
         pitch: &mut [f32],
         gate: &mut [f32],
         velocity: &mut [f32],
@@ -270,6 +271,10 @@ impl Transcriber {
         }
         if let (Some(slot), Some(meters)) = (self.slot, ctx.meters) {
             meters.set_heard(slot, self.note);
+            // Le temps de l'horloge branchée, pour caler ce qu'on enregistre.
+            let position = clock.and_then(|clock| clock.last().copied());
+            let position = position.filter(|_| ctx.transport.playing);
+            meters.set_heard_position(slot, position.map(f64::from));
         }
     }
 
@@ -473,6 +478,7 @@ mod tests {
             transcriber.process(
                 &ctx,
                 block,
+                None,
                 &mut pitch[..n],
                 &mut gate[..n],
                 &mut velocity[..n],

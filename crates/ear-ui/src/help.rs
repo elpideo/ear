@@ -199,7 +199,11 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
              d'homme sonne une octave sous la note du même nom chantée par une femme : \
              remontez l'instrument de 12 demi-tons s'il le faut. \
              « ● Enregistrer » note ce qu'il entend pendant la lecture (elle attend qu'on \
-             la lance), calé sur la double croche ; après « ■ Arrêter », « Copier » met \
+             la lance) et le rapproche du tempo : chaque note est remise à sa place \
+             (il l'entend avec un peu de retard), posée sur la double croche la plus \
+             proche, et les hésitations plus courtes qu'une triple croche rejoignent la \
+             note voisine. Les sorties, elles, jouent ce qu'il entend sans attendre. \
+             Après « ■ Arrêter », « Copier » met \
              le texte du motif dans le presse-papier, et « Créer un Motif » ajoute un \
              module « Motif » qui le rejoue.",
             "Branchez la sortie d'un micro (ou d'un échantillonneur) sur « Entrée ». Ses \
@@ -1018,6 +1022,10 @@ pub(crate) fn port_help(kind: ModuleKind, port: &str, input: bool) -> Option<&'s
         (ModuleKind::Meter, "out", false) => "Le même son, inchangé.",
         (ModuleKind::Transcriber, "in", true) => {
             "Son à écouter : un micro, un échantillon, un instrument."
+        }
+        (ModuleKind::Transcriber, "clock", true) => {
+            "Facultative : la « Position » d'un module « Tempo ». Ce qu'on enregistre se \
+             cale sur elle au lieu de la lecture du patch."
         }
         (ModuleKind::Transcriber, "velocity", false) => {
             "Force de la note entendue, de 0,3 à 1 : vers l'entrée « Vélocité » d'une \

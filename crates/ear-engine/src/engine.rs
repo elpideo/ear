@@ -1876,5 +1876,35 @@ mod tests {
         let layout = crate::meter_layout(&patch).unwrap();
         let slot = layout.heard_slot(crate::flat_id_at(&[], listener)).unwrap();
         assert_eq!(handle.meters().heard(slot), Some(57));
+        // Sans horloge branchée, il ne donne pas de position.
+        assert_eq!(handle.meters().heard_position(slot), None);
+    }
+
+    #[test]
+    fn a_transcriber_gives_the_position_of_its_clock_while_playing() {
+        let mut patch = Patch::new();
+        let tempo = patch.add_node(ModuleKind::Tempo, [0.0, 0.0]);
+        let listener = patch.add_node(ModuleKind::Transcriber, [0.0, 0.0]);
+        patch
+            .connect(
+                PortRef::new(tempo, "position"),
+                PortRef::new(listener, "clock"),
+            )
+            .unwrap();
+        let (mut handle, mut engine) = engine(48_000.0);
+        engine.install(compile(&patch).unwrap());
+        let layout = crate::meter_layout(&patch).unwrap();
+        let slot = layout.heard_slot(crate::flat_id_at(&[], listener)).unwrap();
+        let mut block = [0.0f32; 480];
+        // À l'arrêt : pas de position.
+        engine.process(&mut block);
+        assert_eq!(handle.meters().heard_position(slot), None);
+        // En lecture, une seconde à 120 : deux temps.
+        handle.set_playback(true, 120.0).unwrap();
+        for _ in 0..100 {
+            engine.process(&mut block);
+        }
+        let position = handle.meters().heard_position(slot).unwrap();
+        assert!((position - 2.0).abs() < 0.05, "{position}");
     }
 }

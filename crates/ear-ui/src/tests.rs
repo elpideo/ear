@@ -1960,13 +1960,15 @@ fn what_the_transcriber_hears_becomes_a_pattern_wired_in_its_place() {
     editor.start_take(ear);
     let ctx = egui::Context::default();
     // Les touches tenues ne comptent pas : seul compte ce qu'il entend, un
-    // la du temps 1 au temps 2, puis un mi du temps 2 au temps 3.
+    // la du temps 1 au temps 2, puis un mi du temps 2 au temps 3. Il les
+    // entend avec le retard de sa tenue et de l'analyse (0,1 s, soit 0,2
+    // temps à 120) : la prise les remet à leur place.
     let heard = |note: Option<u8>| {
         note.map(|n| ((Vec::new(), ear), n))
             .into_iter()
             .collect::<HashMap<_, _>>()
     };
-    for (beats, note) in [(0.0, None), (1.0, Some(57)), (2.0, Some(64)), (3.0, None)] {
+    for (beats, note) in [(0.0, None), (1.2, Some(57)), (2.2, Some(64)), (3.2, None)] {
         editor.set_playhead(Some(beats));
         editor.set_held_notes(1 << 60);
         editor.set_heard(heard(note));
@@ -1991,6 +1993,33 @@ fn what_the_transcriber_hears_becomes_a_pattern_wired_in_its_place() {
     assert!(from.contains(&(pattern, "velocity")));
     assert!(from.contains(&(mic, "out")));
     assert!(!from.iter().any(|&(node, _)| node == ear));
+}
+
+#[test]
+fn a_transcriber_with_a_clock_times_its_take_on_it() {
+    let mut patch = Patch::new();
+    let tempo = patch.add_node(ModuleKind::Tempo, [0.0, 0.0]);
+    let ear = patch.add_node(ModuleKind::Transcriber, [0.0, 200.0]);
+    patch
+        .connect(PortRef::new(tempo, "position"), PortRef::new(ear, "clock"))
+        .unwrap();
+    let mut editor = editor(&patch);
+    editor.start_take(ear);
+    let ctx = egui::Context::default();
+    // La lecture du patch est ailleurs : seule compte l'horloge, sur
+    // laquelle un la est entendu du temps 2 au temps 3.
+    for (clock, note) in [(0.0, None), (2.2, Some(57u8)), (3.2, None), (4.0, None)] {
+        editor.set_playhead(Some(40.0 + clock / 2.0));
+        editor.set_heard_positions(HashMap::from([((Vec::new(), ear), clock)]));
+        editor.set_heard(note.map(|n| ((Vec::new(), ear), n)).into_iter().collect());
+        frame(&ctx, &mut editor, &mut patch);
+    }
+    // À l'arrêt, l'horloge ne donne plus de position : la prise attend.
+    editor.set_heard_positions(HashMap::new());
+    editor.set_heard(HashMap::from([((Vec::new(), ear), 60)]));
+    frame(&ctx, &mut editor, &mut patch);
+    editor.stop_take();
+    assert_eq!(editor.take_text(ear), Some("[~@2 a3 ~]"));
 }
 
 #[test]

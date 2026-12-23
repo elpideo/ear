@@ -169,6 +169,9 @@ pub struct PatchEditor {
     take: Option<(Vec<NodeId>, capture::Take)>,
     /// Note qu'entend chaque transcripteur : son niveau, son module.
     heard: HashMap<(Vec<NodeId>, NodeId), u8>,
+    /// Position de l'horloge branchée sur chaque transcripteur (absente
+    /// sans horloge ou à l'arrêt).
+    heard_at: HashMap<(Vec<NodeId>, NodeId), f64>,
     /// Dernière prise de chaque module « Clavier » : son niveau, son module
     /// et le texte du motif joué.
     takes: Vec<(Vec<NodeId>, NodeId, String)>,
@@ -468,6 +471,7 @@ impl PatchEditor {
             playhead: None,
             take: None,
             heard: HashMap::new(),
+            heard_at: HashMap::new(),
             takes: Vec::new(),
             program_reading: None,
             listening: None,
@@ -524,6 +528,12 @@ impl PatchEditor {
     /// et son identifiant (absent s'il n'entend rien).
     pub fn set_heard(&mut self, heard: HashMap<(Vec<NodeId>, NodeId), u8>) {
         self.heard = heard;
+    }
+
+    /// Donne la position, en temps, de l'horloge branchée sur chaque
+    /// transcripteur (absente sans horloge ou à l'arrêt) : sa prise s'y cale.
+    pub fn set_heard_positions(&mut self, positions: HashMap<(Vec<NodeId>, NodeId), f64>) {
+        self.heard_at = positions;
     }
 
     /// L'hôte sait jouer une phrase seule, à part du patch (voir
@@ -2087,19 +2097,41 @@ impl PatchEditor {
         let mut key_action = None;
         if let Some((path, take)) = &mut self.take {
             let playback_loop = patch.playback_loop().beats(patch.bar());
+            let tempo = f64::from(patch.tempo());
             // Un transcripteur joue la note qu'il entend ; un clavier, les
             // touches tenues.
-            let listens = patch
-                .subpatch(path)
+            let level = patch.subpatch(path);
+            let listener = level
                 .and_then(|level| level.node(take.node))
-                .is_some_and(|node| node.kind == ModuleKind::Transcriber);
-            let held = if listens {
-                let heard = self.heard.get(&(path.clone(), take.node));
-                heard.map_or(0, |&note| 1u128 << (note & 127))
+                .filter(|node| node.kind == ModuleKind::Transcriber);
+            let key = (path.clone(), take.node);
+            let mut clock = (self.playhead, playback_loop);
+            let held = if let Some(listener) = listener {
+                // Une note est entendue après sa tenue et le temps de
+                // l'analyse : la prise la remet à sa place.
+                let hold = f64::from(listener.param_values().nth(1).unwrap_or(0.0));
+                let tempo = self.program_reading.map_or(tempo, |(tempo, _)| tempo);
+                take.listens((hold + capture::ANALYSIS) * tempo / 60.0);
+                // Son horloge, si elle est branchée, donne le temps à la
+                // place de la lecture du patch.
+                let clocked = level.is_some_and(|level| {
+                    let into =
+                        |c: &ear_patch::Cable| c.to.node == take.node && c.to.port == "clock";
+                    level.cables().iter().any(into)
+                });
+                if clocked {
+                    clock = (
+                        self.heard_at.get(&key).copied(),
+                        Some((0.0, f64::from(ear_patch::CLOCK_WRAP))),
+                    );
+                }
+                self.heard
+                    .get(&key)
+                    .map_or(0, |&note| 1u128 << (note & 127))
             } else {
                 self.held_notes
             };
-            take.update(held, self.playhead, playback_loop);
+            take.update(held, clock.0, clock.1);
         }
         let heard: HashMap<NodeId, u8> = self
             .heard

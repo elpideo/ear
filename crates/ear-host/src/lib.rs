@@ -183,20 +183,37 @@ pub fn read_meters(handle: &EngineHandle, patch: &Patch, editor: &mut PatchEdito
     editor.set_driven_params(driven);
     editor.set_shut(shut);
     let mut heard = HashMap::new();
-    collect_heard(handle, &layout, patch, &mut Vec::new(), &mut heard);
+    let mut clocks = HashMap::new();
+    collect_heard(
+        handle,
+        &layout,
+        patch,
+        &mut Vec::new(),
+        &mut heard,
+        &mut clocks,
+    );
     editor.set_heard(heard);
+    editor.set_heard_positions(clocks);
 }
 
 /// Note entendue par chaque transcripteur de `level` et de ses groupes,
-/// atteint par `path`.
+/// atteint par `path`, et position de son horloge s'il en a une.
 fn collect_heard(
     handle: &EngineHandle,
     layout: &MeterLayout,
     level: &Patch,
     path: &mut Vec<NodeId>,
     heard: &mut HashMap<(Vec<NodeId>, NodeId), u8>,
+    clocks: &mut HashMap<(Vec<NodeId>, NodeId), f64>,
 ) {
     for node in level.nodes() {
+        if node.kind == ModuleKind::Transcriber
+            && let Some(position) = layout
+                .heard_slot(flat_id_at(path, node.id))
+                .and_then(|slot| handle.meters().heard_position(slot))
+        {
+            clocks.insert((path.clone(), node.id), position);
+        }
         if node.kind == ModuleKind::Transcriber
             && let Some(note) = layout
                 .heard_slot(flat_id_at(path, node.id))
@@ -206,7 +223,7 @@ fn collect_heard(
         }
         if let Some(inner) = node.inner() {
             path.push(node.id);
-            collect_heard(handle, layout, inner, path, heard);
+            collect_heard(handle, layout, inner, path, heard, clocks);
             path.pop();
         }
     }

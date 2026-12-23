@@ -1598,9 +1598,11 @@ impl Processor {
         }
         if let Processor::Transcriber(transcriber) = self {
             if let [pitch, gate, velocity, ..] = outputs {
+                let clock = connected[1].then(|| &inputs[1][..len]);
                 transcriber.process(
                     ctx,
                     &inputs[0][..len],
+                    clock,
                     &mut pitch[..len],
                     &mut gate[..len],
                     &mut velocity[..len],

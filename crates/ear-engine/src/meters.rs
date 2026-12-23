@@ -76,6 +76,9 @@ pub struct MeterBank {
     params: Vec<AtomicU32>,
     /// Note entendue par chaque transcripteur, plus un (0 : aucune).
     heard: Vec<AtomicU32>,
+    /// Position de l'horloge de chaque transcripteur, en temps (NaN : pas
+    /// d'horloge, ou à l'arrêt).
+    heard_at: Vec<AtomicU64>,
     /// Notes à envoyer en MIDI, en anneau : le module qui les envoie et
     /// l'action, rangée dans un entier.
     midi: Vec<(AtomicU64, AtomicU32)>,
@@ -107,6 +110,9 @@ impl Default for MeterBank {
                 .map(|_| AtomicU32::new(f32::NAN.to_bits()))
                 .collect(),
             heard: zeros(HEARD_SLOTS),
+            heard_at: (0..HEARD_SLOTS)
+                .map(|_| AtomicU64::new(f64::NAN.to_bits()))
+                .collect(),
             midi: (0..MIDI_EVENTS)
                 .map(|_| (AtomicU64::new(0), AtomicU32::new(0)))
                 .collect(),
@@ -218,6 +224,19 @@ impl MeterBank {
     pub fn heard(&self, slot: usize) -> Option<u8> {
         let value = self.heard.get(slot)?.load(Ordering::Relaxed);
         value.checked_sub(1).map(|n| n as u8)
+    }
+
+    pub(crate) fn set_heard_position(&self, slot: usize, position: Option<f64>) {
+        if let Some(cell) = self.heard_at.get(slot) {
+            cell.store(position.unwrap_or(f64::NAN).to_bits(), Ordering::Relaxed);
+        }
+    }
+
+    /// Position, en temps, de l'horloge branchée sur le transcripteur
+    /// `slot` ; `None` sans horloge ou à l'arrêt.
+    pub fn heard_position(&self, slot: usize) -> Option<f64> {
+        let cell = self.heard_at.get(slot)?;
+        Some(f64::from_bits(cell.load(Ordering::Relaxed))).filter(|p| p.is_finite())
     }
 
     pub(crate) fn set_level(&self, slot: usize, level: f32) {
