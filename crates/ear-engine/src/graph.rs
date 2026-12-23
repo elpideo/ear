@@ -292,9 +292,8 @@ fn note_source(kind: ModuleKind) -> bool {
     )
 }
 
-/// Modules qui comptent même sans câble en sortie : on les entend, on les
-/// voit, ou ils montrent ce qu'ils entendent (le transcripteur s'enregistre
-/// en motif sans être câblé).
+/// Modules qui comptent même sans câble en sortie : on les entend ou on les
+/// voit.
 fn sink(kind: ModuleKind) -> bool {
     matches!(
         kind,
@@ -304,7 +303,6 @@ fn sink(kind: ModuleKind) -> bool {
             | ModuleKind::SurroundRecorder
             | ModuleKind::Scope
             | ModuleKind::Meter
-            | ModuleKind::Transcriber
             | ModuleKind::MidiOutput
     )
 }
@@ -359,9 +357,20 @@ fn roles(flat: &Flat<'_>, tempo: Option<FlatId>) -> (Vec<Role>, Vec<bool>) {
             depend(inner, mutes, used);
         }
     }
+    // Un transcripteur dont rien ne part se suffit : il montre ce qu'il
+    // entend et s'enregistre en motif. Câblé, il ne compte que si ce qu'il
+    // commande compte.
+    let mut wired = vec![false; count];
+    for source in (0..count)
+        .flat_map(feeds)
+        .chain(mute_feeds().map(|l| l.node))
+    {
+        wired[source] = true;
+    }
+    let ends = |i: usize| sink(kind(i)) || (kind(i) == ModuleKind::Transcriber && !wired[i]);
     let mut used = vec![false; mutes.len()];
     for i in (0..count).rev() {
-        alive[i] |= (sink(kind(i)) && !flat[i].off) || clock[i] || tempo == Some(flat[i].id);
+        alive[i] |= (ends(i) && !flat[i].off) || clock[i] || tempo == Some(flat[i].id);
         if alive[i] {
             for source in feeds(i) {
                 alive[source] = true;

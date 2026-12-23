@@ -980,6 +980,39 @@ mod tests {
     }
 
     #[test]
+    fn a_wired_transcriber_counts_only_if_something_plays_its_notes() {
+        let mut patch = Patch::new();
+        let osc = patch.add_node(ModuleKind::Oscillator, [0.0, 0.0]);
+        let listener = patch.add_node(ModuleKind::Transcriber, [0.0, 0.0]);
+        let voice = patch.add_node(ModuleKind::Oscillator, [0.0, 0.0]);
+        let out = patch.add_node(ModuleKind::Output, [0.0, 0.0]);
+        wire(&mut patch, &[(osc, "out", listener, "in")]);
+        let (_, mut engine) = engine(48_000.0);
+        // Seul, il montre ce qu'il entend : lui et sa source sont calculés.
+        engine.install(compile(&patch).unwrap());
+        run(&mut engine, 0.01);
+        assert_eq!(work(&engine).0, 3, "transcripteur, source et sortie");
+
+        // Câblé jusqu'à une sortie : toute la chaîne.
+        wire(
+            &mut patch,
+            &[
+                (listener, "pitch", voice, "pitch"),
+                (voice, "out", out, "in"),
+            ],
+        );
+        engine.install(compile(&patch).unwrap());
+        run(&mut engine, 0.01);
+        assert_eq!(work(&engine).0, 4);
+
+        // Sortie coupée : plus rien ne justifie de l'écouter.
+        patch.set_muted(out, true).unwrap();
+        engine.install(compile(&patch).unwrap());
+        run(&mut engine, 0.01);
+        assert_eq!(work(&engine).0, 0, "plus rien n'est calculé");
+    }
+
+    #[test]
     fn a_muted_curve_leaves_the_setting_where_it_was() {
         let (mut patch, curve, filter) = curve_patch("100@1s");
         patch.set_param(filter, "cutoff", 4_000.0).unwrap();
