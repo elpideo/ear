@@ -96,7 +96,7 @@ pub use tracks::{BoxSlot, TrackGroup, TrackKey, TrackStart};
 /// - 20 : modules qui attendent leur départ (motif, percussions, piano roll,
 ///   séquenceur), départs posés dans la frise, ordre de ses pistes, boucle
 ///   sur tout le morceau.
-pub const FORMAT_VERSION: u32 = 20;
+pub const FORMAT_VERSION: u32 = 21;
 
 /// Identifiant stable d'un nœud : jamais réutilisé au sein d'un patch.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -384,7 +384,7 @@ impl Node {
                 f64::from(self.param("steps").unwrap_or(1.0).round().max(1.0)) / per_beat
             }
             // Une bande son se compte en secondes : voir `played_beats`.
-            ModuleKind::Soundtrack => 0.0,
+            kind if kind.plays_sound() => 0.0,
             _ => self.pattern_in(form).length(),
         }
     }
@@ -770,6 +770,21 @@ impl RawPatch {
     }
 }
 
+impl RawPatch {
+    /// Version 21 : l'enregistreur rejoue ce qu'il a enregistré, avec les
+    /// réglages d'une bande son. Sa « Durée », celle du rendu hors ligne,
+    /// devient « Durée du rendu » : « Durée » dit désormais ce qui est joué.
+    fn migrate_from_v20(&mut self) {
+        for node in &mut self.nodes {
+            if node.kind == ModuleKind::Recorder
+                && let Some(length) = node.params.remove("length")
+            {
+                node.params.insert("render".to_owned(), length);
+            }
+        }
+    }
+}
+
 impl TryFrom<RawPatch> for Patch {
     type Error = PatchError;
 
@@ -789,6 +804,9 @@ impl TryFrom<RawPatch> for Patch {
         }
         if raw.version < 13 {
             raw.migrate_from_v12();
+        }
+        if raw.version < 21 {
+            raw.migrate_from_v20();
         }
         let mut patch = Patch {
             version: FORMAT_VERSION,
@@ -987,7 +1005,8 @@ impl Patch {
             let length = node.played_beats(form, tempo);
             // Une bande son sans fichier, ou dont la durée n'est pas encore
             // connue, ne dit rien de la longueur du morceau.
-            if node.kind == ModuleKind::Soundtrack && length <= 0.0 {
+            let silent = length <= 0.0 || !self.plays_sound(node.id);
+            if node.kind.plays_sound() && silent {
                 return None;
             }
             if !node.is_cued() {

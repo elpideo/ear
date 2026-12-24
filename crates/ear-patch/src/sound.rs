@@ -1,7 +1,7 @@
 //! Ce qu'une « Bande son » joue de son fichier : où elle commence, combien
 //! de temps, et ses fondus.
 
-use crate::{ModuleKind, Node};
+use crate::Node;
 
 /// Partie jouée d'un fichier son, en secondes.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -54,13 +54,29 @@ impl SoundRegion {
     }
 }
 
+impl crate::Patch {
+    /// Le module `id` de ce niveau a sa piste dans le morceau pour le son
+    /// qu'il joue : une « Bande son » toujours, un micro une fois sa prise
+    /// faite, un enregistreur dès qu'un câble part de lui.
+    pub fn plays_sound(&self, id: crate::NodeId) -> bool {
+        let Some(node) = self.node(id) else {
+            return false;
+        };
+        match node.kind {
+            crate::ModuleKind::Microphone => node.sample.is_some(),
+            crate::ModuleKind::Recorder => self.cables().iter().any(|c| c.from.node == id),
+            kind => kind.plays_sound(),
+        }
+    }
+}
+
 impl Node {
-    /// Partie de son fichier que joue une « Bande son » ; `None` pour un
-    /// autre module. `file` : la durée du fichier, quand on la connaît ; la
+    /// Partie de son fichier que joue une « Bande son », ou un module qui
+    /// rejoue ce qu'il a enregistré ; `None` pour un autre module. `file` : la durée du fichier, quand on la connaît ; la
     /// partie jouée n'en sort pas. Sans elle, une durée réglée à zéro (tout
     /// le fichier) reste nulle.
     pub fn sound_region(&self, file: Option<f64>) -> Option<SoundRegion> {
-        if self.kind != ModuleKind::Soundtrack {
+        if !self.kind.plays_sound() {
             return None;
         }
         let param = |id: &str| f64::from(self.param(id).unwrap_or(0.0));
@@ -88,6 +104,46 @@ impl Node {
 #[cfg(test)]
 mod tests {
     use crate::{ModuleKind, Patch};
+
+    #[test]
+    fn a_microphone_and_a_recorder_replay_their_take_like_a_soundtrack() {
+        use crate::PortRef;
+        let mut patch = Patch::new();
+        let mic = patch.add_node(ModuleKind::Microphone, [0.0, 0.0]);
+        let recorder = patch.add_node(ModuleKind::Recorder, [0.0, 0.0]);
+        let out = patch.add_node(ModuleKind::Output, [0.0, 0.0]);
+        // Les réglages et les départs d'une bande son.
+        for id in [mic, recorder] {
+            let node = patch.node(id).unwrap();
+            assert!(node.kind.takes_cues());
+            assert_eq!(node.sound_region(Some(10.0)).unwrap().total(), 10.0);
+        }
+        // Le micro a sa piste une fois sa prise faite ; l'enregistreur, dès
+        // qu'un câble part de lui.
+        assert!(!patch.plays_sound(mic) && !patch.plays_sound(recorder));
+        patch
+            .set_sample(mic, Some("/prises/voix.wav".into()))
+            .unwrap();
+        patch
+            .connect(PortRef::new(recorder, "out"), PortRef::new(out, "in"))
+            .unwrap();
+        assert!(patch.plays_sound(mic) && patch.plays_sound(recorder));
+        assert!(!patch.plays_sound(out));
+    }
+
+    #[test]
+    fn an_older_recorder_keeps_the_length_of_its_render() {
+        let mut patch = Patch::new();
+        let recorder = patch.add_node(ModuleKind::Recorder, [0.0, 0.0]);
+        let mut value = serde_json::to_value(&patch).unwrap();
+        value["version"] = 20.into();
+        value["nodes"][0]["params"] = serde_json::json!({ "length": 45.0 });
+        let read: Patch = serde_json::from_value(value).unwrap();
+        let node = read.node(recorder).unwrap();
+        // La durée du rendu a changé de nom : « Durée » dit ce qui est joué.
+        assert_eq!(node.param("render"), Some(45.0));
+        assert_eq!(node.param("length"), Some(0.0));
+    }
 
     #[test]
     fn a_soundtrack_plays_a_part_of_its_file_with_fades() {

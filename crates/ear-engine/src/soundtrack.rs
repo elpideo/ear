@@ -1,5 +1,6 @@
 //! Module « Bande son » : joue une partie d'un fichier son, calée sur le
-//! morceau. Sans attendre de départ, le son commence avec le morceau et
+//! morceau. Le micro et l'enregistreur rejouent de la même façon ce qu'ils
+//! ont enregistré (voir [`Role`]). Sans attendre de départ, le son commence avec le morceau et
 //! suit la lecture quand elle saute ; s'il attend son départ, il commence
 //! au début de la mesure où le départ est donné (voir [`crate::cue`]).
 
@@ -16,8 +17,36 @@ use crate::effects::Module;
 /// en temps.
 const JUMP: f64 = 0.5;
 
+/// Ce que fait le module en plus de jouer son fichier.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Role {
+    /// « Bande son » : rien d'autre.
+    File,
+    /// « Micro » : sans fichier, il laisse passer l'entrée audio, que le
+    /// graphe met sur sa deuxième entrée ; il la donne aussi à enregistrer,
+    /// dans la case `slot` de la banque de mesures.
+    Microphone { slot: Option<usize> },
+    /// « Enregistreur » : il donne à enregistrer ce qui arrive sur ses deux
+    /// premières entrées.
+    Recorder { slot: Option<usize> },
+}
+
+impl Role {
+    /// Rang de l'entrée « Horloge ».
+    fn clock(self) -> usize {
+        match self {
+            Role::File | Role::Microphone { .. } => 0,
+            Role::Recorder { .. } => 2,
+        }
+    }
+}
+
+/// Entrée où le graphe met le son de l'entrée audio d'un micro.
+pub(crate) const LIVE_INPUT: usize = 1;
+
 #[derive(Clone, Debug)]
 pub(crate) struct Soundtrack {
+    role: Role,
     sound: Option<Arc<Loaded>>,
     level: Smoothed,
     /// Monte quand le son commence et retombe quand il s'arrête : ni l'un ni
@@ -45,8 +74,9 @@ pub(crate) struct Soundtrack {
 }
 
 impl Soundtrack {
-    pub fn new() -> Self {
+    pub fn new(role: Role) -> Self {
         Self {
+            role,
             sound: None,
             level: Smoothed::new(1.0),
             active: Smoothed::new(0.0),
@@ -159,6 +189,12 @@ impl Module for Soundtrack {
         let mut right = [0.0; MAX_BLOCK];
         let len = out.len();
         self.process_stereo(ctx, inputs, connected, out, &mut right[..len]);
+        // Le micro n'a qu'une sortie : les deux côtés de sa prise s'y mêlent.
+        if matches!(self.role, Role::Microphone { .. }) {
+            for (out, right) in out.iter_mut().zip(&right) {
+                *out = (*out + right) / 2.0;
+            }
+        }
     }
 
     fn process_stereo(
@@ -175,9 +211,19 @@ impl Module for Soundtrack {
         let beats_per_sample = beats_per_second / f64::from(ctx.sample_rate);
         let step = 1.0 / f64::from(ctx.sample_rate);
         let total = self.region.total();
+        let len = left.len();
+        let clock = self.role.clock();
+        if let (Role::Recorder { slot: Some(slot) }, Some(meters)) = (self.role, ctx.meters) {
+            // Sans câble à droite, la gauche est enregistrée des deux côtés,
+            // comme pour la sortie générale.
+            let side = if connected[1] { &inputs[1] } else { &inputs[0] };
+            meters.push_record(slot, [&inputs[0][..len], &side[..len]]);
+        }
+        let listens = matches!(self.role, Role::Microphone { .. });
+        let mut live = [0.0; MAX_BLOCK];
         for (i, (left, right)) in left.iter_mut().zip(right.iter_mut()).enumerate() {
-            let beats = match connected[0] {
-                true => self.clock.beats(inputs[0][i], playing),
+            let beats = match connected[clock] {
+                true => self.clock.beats(inputs[clock][i], playing),
                 false => transport.beats + beats_per_sample * i as f64,
             };
             if self.cued {
@@ -224,7 +270,8 @@ impl Module for Soundtrack {
                 }
             }
             self.active.set(if self.sounding { 1.0 } else { 0.0 });
-            let gain = self.region.gain(self.cursor) * self.level.next() * self.active.next();
+            let level = self.level.next();
+            let gain = self.region.gain(self.cursor) * level * self.active.next();
             let (l, r) = match gain > 0.0 {
                 true => self.frame(self.region.file_time(self.cursor)),
                 false => (0.0, 0.0),
@@ -232,6 +279,17 @@ impl Module for Soundtrack {
             *left = l * gain;
             *right = r * gain;
             self.cursor += step;
+            if listens {
+                live[i] = inputs[LIVE_INPUT][i] * level;
+                // Tant qu'il n'a rien enregistré, le micro s'entend.
+                if self.sound.is_none() {
+                    *left = live[i];
+                    *right = live[i];
+                }
+            }
+        }
+        if let (Role::Microphone { slot: Some(slot) }, Some(meters)) = (self.role, ctx.meters) {
+            meters.push_record(slot, [&live[..len], &live[..len]]);
         }
     }
 }

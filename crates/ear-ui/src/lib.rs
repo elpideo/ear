@@ -229,6 +229,9 @@ pub struct PatchEditor {
     recorders: Option<HashMap<RecorderKey, RecorderStatus>>,
     /// Demandes faites depuis les enregistreurs, pour l'hôte.
     recorder_requests: Vec<RecorderRequest>,
+    /// Dernier fichier écrit que chaque micro ou enregistreur a pris pour
+    /// le rejouer.
+    adopted_takes: HashMap<RecorderKey, String>,
     /// Fichier du projet, une fois ouvert ou enregistré, et le patch tel
     /// qu'il y est écrit.
     project: Option<Project>,
@@ -269,6 +272,9 @@ pub struct RecorderStatus {
     pub rendering: bool,
     /// Dernier fichier écrit, ou dernière erreur.
     pub message: Option<String>,
+    /// Chemin du dernier fichier écrit en entier : un micro ou un
+    /// enregistreur le rejoue ensuite.
+    pub written: Option<String>,
 }
 
 /// Demande faite depuis un enregistreur.
@@ -437,6 +443,7 @@ impl PatchEditor {
             devices: None,
             recorders: None,
             recorder_requests: Vec::new(),
+            adopted_takes: HashMap::new(),
             project: None,
             modules: PresetStore::groups(presets_dir.with_file_name("Modules")),
             node_presets: NodePresetStore::new(presets_dir.with_file_name("Presets de modules")),
@@ -498,6 +505,54 @@ impl PatchEditor {
     /// Donne l'état des enregistreurs : l'hôte sait écrire leurs fichiers.
     pub fn set_recorders(&mut self, recorders: HashMap<RecorderKey, RecorderStatus>) {
         self.recorders = Some(recorders);
+    }
+
+    /// Un micro ou un enregistreur dont un fichier vient d'être écrit le
+    /// prend pour le rejouer, en entier. Renvoie `true` si le patch change.
+    fn adopt_takes(&mut self, patch: &mut Patch) -> bool {
+        let mut changed = false;
+        for (key, status) in self.recorders.iter().flatten() {
+            let Some(file) = &status.written else {
+                continue;
+            };
+            if self.adopted_takes.get(key) == Some(file) {
+                continue;
+            }
+            self.adopted_takes.insert(key.clone(), file.clone());
+            let Some(level) = patch.subpatch_mut(&key.0) else {
+                continue;
+            };
+            let records = level
+                .node(key.1)
+                .is_some_and(|n| n.kind.records_its_sound());
+            if records && level.set_sample(key.1, Some(file.clone())).is_ok() {
+                // Les réglages de la prise précédente ne valent plus.
+                for param in ["offset", "length", "fade_in", "fade_out"] {
+                    let _ = level.set_param(key.1, param, 0.0);
+                }
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Un micro qu'on se met à enregistrer oublie sa prise : il s'entend de
+    /// nouveau en direct. Renvoie `true` si le patch change.
+    fn free_recording_microphones(&mut self, patch: &mut Patch) -> bool {
+        let mut changed = false;
+        for request in &self.recorder_requests {
+            let RecorderRequest::Start((path, node)) = request else {
+                continue;
+            };
+            let Some(level) = patch.subpatch_mut(path) else {
+                continue;
+            };
+            let taped = level
+                .node(*node)
+                .is_some_and(|n| n.kind == ModuleKind::Microphone && n.sample.is_some());
+            changed |= taped && level.set_sample(*node, None).is_ok();
+        }
+        changed
     }
 
     /// Demandes faites depuis les enregistreurs depuis l'appel précédent.
@@ -1965,7 +2020,7 @@ impl PatchEditor {
         // Les fichiers des bandes son arrivent en arrière-plan : une bande
         // prend alors la durée de son fichier.
         self.sounds.follow(patch, ui.ctx());
-        if self.adopt_sound_lengths(patch) {
+        if self.adopt_takes(patch) | self.adopt_sound_lengths(patch) {
             self.mirror = patch.clone();
             changes.push(Change::Structure);
         }
@@ -2432,6 +2487,9 @@ impl PatchEditor {
         // macros : le patch principal, qui les porte, ne l'a pas vu passer.
         // De même, une prise intérieure disparue emporte son connecteur et
         // les câbles branchés dessus, dehors.
+        if self.free_recording_microphones(patch) {
+            changes.push(Change::Structure);
+        }
         if changes.contains(&Change::Structure) {
             patch.prune_macros();
             patch.prune_tracks();

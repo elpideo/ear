@@ -31,7 +31,7 @@ fn files(patch: &Patch, out: &mut HashSet<String>) {
         if let Some(inner) = node.inner() {
             files(inner, out);
         }
-        if node.kind == ModuleKind::Soundtrack
+        if node.kind.plays_sound()
             && let Some(file) = &node.sample
         {
             out.insert(file.clone());
@@ -309,10 +309,7 @@ impl PatchEditor {
         };
         let level = patch.subpatch(&window.path);
         let node = level.and_then(|level| level.node(window.node));
-        let Some(node) = node
-            .filter(|node| node.kind == ModuleKind::Soundtrack)
-            .cloned()
-        else {
+        let Some(node) = node.filter(|node| node.kind.plays_sound()).cloned() else {
             return;
         };
         let loaded = self.sounds.of(&node).cloned();

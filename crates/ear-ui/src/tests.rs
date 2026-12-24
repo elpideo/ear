@@ -1017,7 +1017,7 @@ fn a_wire_dropped_in_the_void_offers_modules_it_can_plug_into() {
     // Une entrée audio n'accepte pas une sortie de contrôle.
     let audio_in = DroppedWire::FromInput(SignalKind::Audio);
     assert_eq!(audio_in.port_on(ModuleKind::Envelope), None);
-    assert_eq!(audio_in.port_on(ModuleKind::Recorder), None);
+    assert_eq!(audio_in.port_on(ModuleKind::SurroundRecorder), None);
 }
 
 #[test]
@@ -1993,6 +1993,69 @@ fn what_the_transcriber_hears_becomes_a_pattern_wired_in_its_place() {
     assert!(from.contains(&(pattern, "velocity")));
     assert!(from.contains(&(mic, "out")));
     assert!(!from.iter().any(|&(node, _)| node == ear));
+}
+
+#[test]
+fn a_microphone_replays_its_take_and_forgets_it_to_record_again() {
+    let mut patch = Patch::new();
+    let mic = patch.add_node(ModuleKind::Microphone, [0.0, 0.0]);
+    let recorder = patch.add_node(ModuleKind::Recorder, [0.0, 300.0]);
+    let out = patch.add_node(ModuleKind::Output, [400.0, 0.0]);
+    patch.set_param(mic, "offset", 3.0).unwrap();
+    let mut editor = editor(&patch);
+    let ctx = egui::Context::default();
+    let titles = |editor: &mut PatchEditor, patch: &Patch| -> Vec<String> {
+        let titles = editor.track_titles(patch);
+        titles.into_iter().map(|(_, title, _)| title).collect()
+    };
+    // Rien d'enregistré : ni l'un ni l'autre n'a de piste.
+    frame(&ctx, &mut editor, &mut patch);
+    assert!(titles(&mut editor, &patch).is_empty());
+
+    // Une prise finie : le micro la rejoue, en entier, et a sa piste.
+    let written = |file: &str| RecorderStatus {
+        written: Some(file.to_owned()),
+        ..RecorderStatus::default()
+    };
+    let key = (Vec::new(), mic);
+    editor.set_recorders(HashMap::from([(key.clone(), written("/prises/voix.wav"))]));
+    let changes = frame(&ctx, &mut editor, &mut patch);
+    assert!(changes.contains(&Change::Structure));
+    let node = patch.node(mic).unwrap();
+    assert_eq!(node.sample.as_deref(), Some("/prises/voix.wav"));
+    assert_eq!(node.param("offset"), Some(0.0));
+    assert_eq!(titles(&mut editor, &patch), ["voix"]);
+    // Oubliée, elle ne revient pas d'elle-même.
+    patch.set_sample(mic, None).unwrap();
+    frame(&ctx, &mut editor, &mut patch);
+    assert_eq!(patch.node(mic).unwrap().sample, None);
+
+    // Une nouvelle prise remplace l'ancienne : le temps de la faire, le
+    // micro s'entend en direct.
+    patch
+        .set_sample(mic, Some("/prises/voix.wav".to_owned()))
+        .unwrap();
+    editor
+        .recorder_requests
+        .push(RecorderRequest::Start(key.clone()));
+    frame(&ctx, &mut editor, &mut patch);
+    assert_eq!(patch.node(mic).unwrap().sample, None);
+
+    // L'enregistreur rejoue aussi ce qu'il a écrit, mais n'a de piste
+    // qu'une fois sa sortie câblée.
+    let key = (Vec::new(), recorder);
+    editor.set_recorders(HashMap::from([(key, written("/prises/Morceau.wav"))]));
+    frame(&ctx, &mut editor, &mut patch);
+    assert_eq!(
+        patch.node(recorder).unwrap().sample.as_deref(),
+        Some("/prises/Morceau.wav")
+    );
+    assert!(titles(&mut editor, &patch).is_empty());
+    patch
+        .connect(PortRef::new(recorder, "out"), PortRef::new(out, "in"))
+        .unwrap();
+    editor.rebuild(&patch);
+    assert_eq!(titles(&mut editor, &patch), ["Morceau"]);
 }
 
 #[test]

@@ -21,7 +21,7 @@ use crate::meters::MeterBank;
 use crate::midi::{DEFAULT_VELOCITY, MidiInput, MidiOutput};
 use crate::modules::{Chorus, Compressor, FilteredNoise, Harmonics, Phaser, Wavetable};
 use crate::percussion::Percussion;
-use crate::soundtrack::Soundtrack;
+use crate::soundtrack::{Role, Soundtrack};
 use crate::surround::{CHANNELS, SurroundPan};
 use crate::timeline::Timeline;
 
@@ -695,7 +695,7 @@ impl Scope {
     }
 }
 
-/// Enregistreur : envoie au fil d'écriture ce qu'il reçoit.
+/// Enregistreur 5.1 : envoie au fil d'écriture ce qu'il reçoit.
 #[derive(Clone, Debug)]
 pub(crate) struct Recorder {
     /// Rang dans la banque de mesures ; `None` au-delà du nombre
@@ -937,11 +937,8 @@ pub(crate) enum Processor {
     /// Module « Motif » : un piano roll dont les notes viennent du texte.
     Pattern(PianoRoll),
     Scope(Scope),
-    Recorder(Recorder),
     /// Enregistreur 5.1 : toutes ses entrées, telles quelles.
     SurroundRecorder(Recorder),
-    /// Micro : gain lissé, appliqué au son de l'entrée audio.
-    Microphone(Smoothed),
     /// En boîte : il garde de quoi analyser le son.
     Transcriber(Box<Transcriber>),
     Oscillator(Oscillator),
@@ -1096,9 +1093,13 @@ impl Processor {
                 decimation: 4,
                 counter: 0,
             }),
-            ModuleKind::Recorder => Processor::Recorder(Recorder { slot: scope }),
+            ModuleKind::Recorder => {
+                Processor::Soundtrack(Box::new(Soundtrack::new(Role::Recorder { slot: scope })))
+            }
             ModuleKind::SurroundRecorder => Processor::SurroundRecorder(Recorder { slot: scope }),
-            ModuleKind::Microphone => Processor::Microphone(Smoothed::new(1.0)),
+            ModuleKind::Microphone => {
+                Processor::Soundtrack(Box::new(Soundtrack::new(Role::Microphone { slot: scope })))
+            }
             ModuleKind::Transcriber => Processor::Transcriber(Box::new(Transcriber::new(scope))),
             // Les sous-patchs et leurs frontières disparaissent à la mise à
             // plat : ces modules ne sont jamais exécutés. Un mixeur sans
@@ -1112,7 +1113,7 @@ impl Processor {
             ModuleKind::Noise => Processor::Noise(Noise::new(voice)),
             ModuleKind::Percussion => Processor::Percussion(Box::new(Percussion::new(scope))),
             ModuleKind::Sampler => Processor::Sampler(Sampler::new(sample)),
-            ModuleKind::Soundtrack => Processor::Soundtrack(Box::new(Soundtrack::new())),
+            ModuleKind::Soundtrack => Processor::Soundtrack(Box::new(Soundtrack::new(Role::File))),
             ModuleKind::Instrument | ModuleKind::DrumKit => {
                 Processor::Instrument(Box::new(InstrumentVoice::new(kind == ModuleKind::DrumKit)))
             }
@@ -1152,7 +1153,8 @@ impl Processor {
         }
     }
 
-    /// Donne son fichier à une « Bande son » ; sans effet ailleurs.
+    /// Donne son fichier à une « Bande son », un micro ou un enregistreur ;
+    /// sans effet ailleurs.
     pub fn set_sound(&mut self, sound: Option<std::sync::Arc<ear_sound::Loaded>>) {
         if let Processor::Soundtrack(soundtrack) = self {
             soundtrack.set_sound(sound);
@@ -1313,7 +1315,6 @@ impl Processor {
             (Processor::Output(volume) | Processor::SurroundOutput(volume), 0) => volume.set(value),
             (Processor::SurroundPan(pan), index) => pan.set_param(index, value),
             (Processor::Pan(position), 0) => position.set(value),
-            (Processor::Microphone(gain), 0) => gain.set(value),
             (Processor::Transcriber(t), 0) => t.threshold = value,
             (Processor::Transcriber(t), 1) => t.hold = value.max(0.0),
             _ => {}
@@ -1342,15 +1343,13 @@ impl Processor {
             | Processor::PianoRoll(_)
             | Processor::Pattern(_)
             | Processor::Scope(_)
-            | Processor::Recorder(_)
             | Processor::SurroundRecorder(_)
             | Processor::Envelope(_) => {}
             Processor::Lfo(l) => f(&mut l.depth),
             Processor::Vca(s)
             | Processor::Output(s)
             | Processor::SurroundOutput(s)
-            | Processor::Pan(s)
-            | Processor::Microphone(s) => f(s),
+            | Processor::Pan(s) => f(s),
             Processor::SurroundPan(pan) => pan.smoothed(f),
             _ => {}
         }
@@ -1425,8 +1424,7 @@ impl Processor {
             (Processor::Vca(new), Processor::Vca(old))
             | (Processor::Output(new), Processor::Output(old))
             | (Processor::SurroundOutput(new), Processor::SurroundOutput(old))
-            | (Processor::Pan(new), Processor::Pan(old))
-            | (Processor::Microphone(new), Processor::Microphone(old)) => new.adopt(old),
+            | (Processor::Pan(new), Processor::Pan(old)) => new.adopt(old),
             (Processor::SurroundPan(new), Processor::SurroundPan(old)) => new.adopt(old),
             (Processor::Transcriber(new), Processor::Transcriber(old)) => new.adopt(old),
             (Processor::Noise(new), Processor::Noise(old)) => new.adopt(old),
@@ -1722,15 +1720,6 @@ impl Processor {
                 out.fill(0.0);
                 scope.process(ctx, &inputs[0][..len]);
             }
-            Processor::Recorder(recorder) => {
-                out.fill(0.0);
-                // Sans câble à droite, la gauche est enregistrée des deux
-                // côtés, comme pour la sortie générale.
-                let right = if connected[1] { &inputs[1] } else { &inputs[0] };
-                if let (Some(slot), Some(meters)) = (recorder.slot, ctx.meters) {
-                    meters.push_record(slot, [&inputs[0][..len], &right[..len]]);
-                }
-            }
             Processor::SurroundRecorder(recorder) => {
                 out.fill(0.0);
                 if let (Some(slot), Some(meters)) = (recorder.slot, ctx.meters) {
@@ -1748,13 +1737,6 @@ impl Processor {
                 e.process(ctx, &inputs[0], velocity, out);
             }
             Processor::Lfo(l) => l.process(ctx, out),
-            // Le graphe a mis le son de l'entrée audio sur sa première
-            // entrée.
-            Processor::Microphone(gain) => {
-                for (out, &x) in out.iter_mut().zip(&inputs[0]) {
-                    *out = x * gain.next();
-                }
-            }
             Processor::Vca(gain) => {
                 for (i, out) in out.iter_mut().enumerate() {
                     let level = if connected[1] { inputs[1][i] } else { 1.0 };

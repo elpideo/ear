@@ -120,7 +120,11 @@ impl Shared {
         let status = self.status.entry(take.key).or_default();
         status.recording = false;
         let name = take.file.display().to_string();
-        status.message = Some(match (take.writer.finalize(), reason) {
+        let written = take.writer.finalize();
+        if written.is_ok() {
+            status.written = Some(name.clone());
+        }
+        status.message = Some(match (written, reason) {
             (Ok(()), None) => format!("Enregistré : {name}"),
             (Ok(()), Some(reason)) => format!("{reason}. Enregistré : {name}"),
             (Err(error), _) => format!("Fichier incomplet : {error}"),
@@ -343,7 +347,7 @@ impl Recorders {
         let duration = patch
             .subpatch(&key.0)
             .and_then(|level| level.node(key.1))
-            .and_then(|node| node.param("length"))
+            .and_then(|node| node.param("render").or(node.param("length")))
             .unwrap_or(30.0);
         // Le morceau entier, s'il a une fin ; sinon la durée réglée.
         let end = patch.song_bars().map(|bars| bars as f64 * patch.bar());
@@ -376,6 +380,9 @@ impl Recorders {
             let mut shared = shared.lock().unwrap_or_else(|e| e.into_inner());
             let status = shared.status.entry(key).or_default();
             status.rendering = false;
+            if result.is_ok() {
+                status.written = Some(file.display().to_string());
+            }
             status.message = Some(match result {
                 Ok(()) => format!("Rendu : {}", file.display()),
                 Err(error) => format!("Rendu impossible : {error}"),
@@ -422,7 +429,7 @@ mod tests {
         patch
             .set_folder(recorder, Some(folder.display().to_string()))
             .unwrap();
-        patch.set_param(recorder, "length", 2.0).unwrap();
+        patch.set_param(recorder, "render", 2.0).unwrap();
         (patch, recorder)
     }
 
@@ -573,7 +580,7 @@ mod tests {
         let mut song = patch.clone();
         let pattern = song.add_node(ModuleKind::Pattern, [0.0, 400.0]);
         song.set_program(pattern, "c3 e3".to_owned()).unwrap();
-        song.set_param(recorder, "length", 1.0).unwrap();
+        song.set_param(recorder, "render", 1.0).unwrap();
         song.set_file_name(recorder, Some("Morceau".to_owned()))
             .unwrap();
         for name in ["Morceau.wav", "Morceau 2.wav"] {

@@ -216,7 +216,12 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
             "Son du micro, ou d'une autre entrée audio de l'ordinateur, choisie dans le \
              module. Le système demande l'autorisation d'utiliser le micro la première \
              fois. Seule l'application autonome a une entrée : dans un plugin, il reste \
-             muet.",
+             muet. « ● Enregistrer » capte ce qu'il entend dans un fichier WAV, comme un \
+             enregistreur (dossier et nom au choix). Une fois la prise faite, le micro la \
+             rejoue comme une « Bande son » : début, durée, fondus, boucle, « Attend » et \
+             ses départs, sa piste sur la frise et son bouton dans la Box ; d'ici là, ces \
+             contrôles sont inactifs. Une nouvelle prise remplace l'ancienne, et « ✕ » \
+             l'oublie : le micro s'entend de nouveau en direct.",
             "Branchez « Sortie » sur un transcripteur pour en tirer des notes, sur un \
              enregistreur pour l'enregistrer, ou dans une chaîne d'effets. Vers la sortie \
              générale, prenez un casque : avec des haut-parleurs, le micro reprend ce \
@@ -426,13 +431,18 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
              le rendu dure alors la « Durée » réglée. Il ne contient que ce que le patch \
              joue de lui-même (motifs, percussions, piano rolls, séquenceurs, courbes), \
              pas le clavier : c'est l'export d'un morceau fini, d'une demi-heure au plus. \
-             Le module ne produit aucun son.",
+             Ce qu'il vient d'enregistrer ou de rendre, il le rejoue ensuite comme une \
+             « Bande son », avec les mêmes contrôles (inactifs tant qu'il n'a rien \
+             enregistré) ; « ✕ » oublie la prise.",
             "Branchez sur « Gauche » (et « Droite ») ce que vous voulez enregistrer, en plus \
              de la sortie générale : par exemple les deux sorties d'une réverbe. Une sortie \
              peut alimenter plusieurs entrées. Les fichiers vont dans le dossier choisi \
              (Musique/Ear par défaut), sous le « Nom » donné : « nom.wav », puis \
              « nom 2.wav » s'il existe déjà, rien n'est écrasé. Sans nom : « Ear – prise \
-             1 », « Ear – rendu 1 »…",
+             1 », « Ear – rendu 1 »… Branchez ses sorties « Gauche » et « Droite » pour \
+             entendre ce qu'il rejoue : il a alors sa piste sur la frise et son bouton \
+             dans la Box, comme une bande son. « Horloge », facultative, le cale sur un \
+             module « Tempo ».",
         ),
         ModuleKind::SurroundRecorder => (
             "Enregistre sur disque ce qui lui arrive en 5.1 : un fichier WAV à six canaux, quelle \
@@ -976,13 +986,13 @@ pub(crate) fn port_help(kind: ModuleKind, port: &str, input: bool) -> Option<&'s
             "Sortie « Position » d'un module « Tempo » : il joue à ce tempo. Sans câble, \
              au tempo du patch."
         }
-        (ModuleKind::Soundtrack, "clock", true) => {
+        (kind, "clock", true) if kind.plays_sound() => {
             "Sortie « Position » d'un module « Tempo » : la bande se cale sur cette \
              horloge, ses mesures et ses départs. Sans câble, sur la lecture du morceau. \
              Le son, lui, garde sa vitesse."
         }
-        (ModuleKind::Soundtrack, "out", false) => "Le son, côté gauche.",
-        (ModuleKind::Soundtrack, "right", false) => "Le son, côté droit.",
+        (ModuleKind::Soundtrack | ModuleKind::Recorder, "out", false) => "Le son, côté gauche.",
+        (ModuleKind::Soundtrack | ModuleKind::Recorder, "right", false) => "Le son, côté droit.",
         (ModuleKind::Oscillator, "fm", true) => {
             "Modulation de phase : un second oscillateur, dosé par l'indice FM."
         }
@@ -1031,7 +1041,9 @@ pub(crate) fn port_help(kind: ModuleKind, port: &str, input: bool) -> Option<&'s
             "Force de la note entendue, de 0,3 à 1 : vers l'entrée « Vélocité » d'une \
              enveloppe."
         }
-        (ModuleKind::Microphone, "out", false) => "Son reçu par l'entrée audio.",
+        (ModuleKind::Microphone, "out", false) => {
+            "Son reçu par l'entrée audio ; une fois une prise faite, cette prise."
+        }
         (ModuleKind::Output, "in", true) => "Canal gauche ; seul, il alimente les deux canaux.",
         (ModuleKind::Output, "right", true) => "Canal droit.",
         (ModuleKind::Recorder, "in", true) => {
@@ -1290,24 +1302,25 @@ pub(crate) fn param_help(kind: ModuleKind, param: &str) -> Option<&'static str> 
             | ModuleKind::Instrument
             | ModuleKind::Sampler
             | ModuleKind::Soundtrack
+            | ModuleKind::Recorder
             | ModuleKind::Distortion,
             "level",
         ) => "Volume en sortie.",
-        (ModuleKind::Soundtrack, "offset") => {
+        (kind, "offset") if kind.plays_sound() => {
             "Où le son commence dans le fichier, en secondes. Négatif : le silence laissé \
              avant le son, d'une mesure au plus."
         }
-        (ModuleKind::Soundtrack, "length") => {
+        (kind, "length") if kind.plays_sound() => {
             "Durée jouée du fichier, en secondes, à partir du début choisi. D'office, \
              jusqu'à la fin du fichier."
         }
-        (ModuleKind::Soundtrack, "fade_in") => {
+        (kind, "fade_in") if kind.plays_sound() => {
             "Temps que met le son à monter du silence à son niveau, en secondes."
         }
-        (ModuleKind::Soundtrack, "fade_out") => {
+        (kind, "fade_out") if kind.plays_sound() => {
             "Temps que met le son à retomber au silence, à la fin, en secondes."
         }
-        (ModuleKind::Soundtrack, "loop") => {
+        (kind, "loop") if kind.plays_sound() => {
             "Arrivé à la fin, le son reprend. Sans effet sur une bande qui attend son \
              départ : c'est le départ, tenu, qui la relance."
         }
@@ -1342,13 +1355,15 @@ pub(crate) fn param_help(kind: ModuleKind, param: &str) -> Option<&'static str> 
         (ModuleKind::Reverb, "size") => "Taille de la pièce, donc durée de la réverbération.",
         (ModuleKind::Reverb, "damping") => "Absorbe les aigus des réflexions : son plus feutré.",
         (_, "mix") => "Dosage entre le son d'origine (0) et le son traité (1).",
-        (ModuleKind::Recorder | ModuleKind::SurroundRecorder, "length") => {
+        (ModuleKind::Recorder, "render") | (ModuleKind::SurroundRecorder, "length") => {
             "Durée du fichier que « Rendre hors ligne » calcule quand le morceau n'a pas \
              de fin connue : ni forme, ni motif, percussions, piano roll ou séquenceur. \
              Sinon le rendu prend le morceau entier. « ● Enregistrer » n'en tient pas compte."
         }
         (ModuleKind::Scope, "time") => "Durée affichée : courte pour l'audio, longue pour un LFO.",
-        (ModuleKind::Microphone, "gain") => "Amplifie (ou baisse) le son du micro.",
+        (ModuleKind::Microphone, "gain") => {
+            "Amplifie (ou baisse) le son du micro, puis celui de sa prise."
+        }
         (ModuleKind::Transcriber, "threshold") => {
             "Niveau en dessous duquel le son est tenu pour du silence : montez-le si le \
              bruit de la pièce fait jouer des notes."

@@ -1451,6 +1451,81 @@ fn percussions_that_wait_strike_only_on_their_cues() {
 }
 
 #[test]
+fn a_microphone_and_a_recorder_play_back_what_they_recorded() {
+    // Deux secondes d'une rampe, des deux côtés : la prise.
+    let path = std::env::temp_dir().join(format!("ear-take-{}.wav", std::process::id()));
+    let spec = hound::WavSpec {
+        channels: 2,
+        sample_rate: 48_000,
+        bits_per_sample: 32,
+        sample_format: hound::SampleFormat::Float,
+    };
+    let mut writer = hound::WavWriter::create(&path, spec).unwrap();
+    for frame in 0..96_000 {
+        writer.write_sample(frame as f32 / 96_000.0).unwrap();
+        writer.write_sample(frame as f32 / 96_000.0).unwrap();
+    }
+    writer.finalize().unwrap();
+    let playing = Transport {
+        playing: true,
+        tempo: 120.0,
+        beats: 0.0,
+    };
+    let stereo = |patch: &Patch, transport: Transport| {
+        ear_engine::render_stereo(patch, 48_000, 3.0, &[], transport).unwrap()
+    };
+
+    // L'enregistreur : rien tant qu'il n'a rien enregistré, puis sa prise
+    // sur ses deux sorties, calée sur le morceau comme une bande son.
+    let mut patch = Patch::new();
+    let recorder = patch.add_node(ModuleKind::Recorder, [0.0, 0.0]);
+    let out = patch.add_node(ModuleKind::Output, [300.0, 0.0]);
+    patch.set_param(out, "volume", 1.0).unwrap();
+    for (from, to) in [("out", "in"), ("right", "right")] {
+        patch
+            .connect(PortRef::new(recorder, from), PortRef::new(out, to))
+            .unwrap();
+    }
+    let [left, _] = stereo(&patch, playing);
+    assert_eq!(peak(&left), 0.0);
+    patch
+        .set_sample(recorder, Some(path.display().to_string()))
+        .unwrap();
+    let [left, right] = stereo(&patch, playing);
+    assert!((left[48_000] - 0.5).abs() < 1e-3, "{}", left[48_000]);
+    assert!((right[48_000] - 0.5).abs() < 1e-3, "{}", right[48_000]);
+    assert_eq!(peak(&left[97_000..]), 0.0, "la prise est finie");
+    let [left, _] = stereo(&patch, Transport::default());
+    assert_eq!(peak(&left), 0.0, "à l'arrêt, rien");
+    // Ses réglages sont ceux d'une bande son : à mi-niveau, depuis une
+    // demi-seconde du début.
+    patch.set_param(recorder, "level", 0.5).unwrap();
+    patch.set_param(recorder, "offset", 0.5).unwrap();
+    let [left, _] = stereo(&patch, playing);
+    assert!((left[48_000] - 0.375).abs() < 1e-3, "{}", left[48_000]);
+
+    // Le micro : sa prise sur son unique sortie, à son gain.
+    let mut patch = Patch::new();
+    let mic = patch.add_node(ModuleKind::Microphone, [0.0, 0.0]);
+    let out = patch.add_node(ModuleKind::Output, [300.0, 0.0]);
+    patch.set_param(out, "volume", 1.0).unwrap();
+    patch
+        .connect(PortRef::new(mic, "out"), PortRef::new(out, "in"))
+        .unwrap();
+    patch
+        .set_sample(mic, Some(path.display().to_string()))
+        .unwrap();
+    patch.set_param(mic, "gain", 2.0).unwrap();
+    let [left, _] = stereo(&patch, playing);
+    assert!((left[48_000] - 1.0).abs() < 2e-3, "{}", left[48_000]);
+    // Il attend son départ : sans départ, rien.
+    patch.set_param(mic, "cued", 1.0).unwrap();
+    let [left, _] = stereo(&patch, playing);
+    assert_eq!(peak(&left), 0.0);
+    std::fs::remove_file(&path).ok();
+}
+
+#[test]
 fn a_soundtrack_plays_its_file_in_time_with_the_song() {
     // Deux secondes : une rampe à gauche, la même à l'envers à droite.
     let path = std::env::temp_dir().join(format!("ear-track-{}.wav", std::process::id()));

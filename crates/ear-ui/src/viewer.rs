@@ -202,7 +202,7 @@ pub(crate) fn default_title(node: &ear_patch::Node) -> String {
             return (*name).to_owned();
         }
     }
-    if node.kind == ModuleKind::Soundtrack
+    if node.kind.plays_sound()
         && let Some(name) = node.sample.as_deref().map(std::path::Path::new)
         && let Some(name) = name.file_stem().map(|name| name.to_string_lossy())
         && !name.trim().is_empty()
@@ -1948,6 +1948,10 @@ impl Viewer<'_> {
                 self.recorder_requests
                     .push(RecorderRequest::Start(key.clone()));
             }
+            // Le micro n'a rien à calculer : il ne capte qu'en direct.
+            if node.kind == ModuleKind::Microphone {
+                return;
+            }
             let render = ui
                 .add_enabled(!status.rendering, egui::Button::new("Rendre hors ligne"))
                 .on_hover_text(
@@ -1984,21 +1988,45 @@ impl Viewer<'_> {
         let region = node.sound_region(seconds).unwrap_or_default();
         let offset = f64::from(node.param("offset").unwrap_or(0.0));
         let looped = node.param("loop").is_some_and(|value| value >= 0.5);
+        let records = kind.records_its_sound();
+        let mut forget = false;
         ui.horizontal(|ui| {
-            let shown = match &file {
-                Some(file) => std::path::Path::new(file)
+            let shown = match (&file, records) {
+                (Some(file), _) => std::path::Path::new(file)
                     .file_name()
                     .map_or(file.clone(), |name| name.to_string_lossy().into_owned()),
-                None => "Aucun fichier".to_owned(),
+                (None, false) => "Aucun fichier".to_owned(),
+                (None, true) => "Rien d'enregistré".to_owned(),
             };
             let label = egui::Label::new(shown).truncate();
             let width = SAMPLE_FIELD_WIDTH * scale;
+            let hint = match records {
+                true => "Ce qui a été enregistré ici, et qui est rejoué.",
+                false => "WAV, MP3, Ogg Vorbis ou FLAC.",
+            };
             ui.add_sized([width, ui.spacing().interact_size.y], label)
-                .on_hover_text(file.as_deref().unwrap_or("WAV, MP3, Ogg Vorbis ou FLAC."));
-            if ui.button("Choisir…").clicked() {
-                *self.browse = Some(id);
+                .on_hover_text(file.as_deref().unwrap_or(hint));
+            if !records {
+                if ui.button("Choisir…").clicked() {
+                    *self.browse = Some(id);
+                }
+            } else if ui
+                .button("✕")
+                .on_hover_text(match kind {
+                    ModuleKind::Microphone => {
+                        "Oublie la prise : le micro s'entend de nouveau en direct. Le fichier \
+                         reste sur le disque."
+                    }
+                    _ => "Oublie la prise : le module ne joue plus rien. Le fichier reste sur le disque.",
+                })
+                .clicked()
+            {
+                forget = true;
             }
         });
+        if forget && self.patch.set_sample(id, None).is_ok() {
+            self.changes.push(Change::Structure);
+        }
         match (sound, &file) {
             (Some(Ok(loaded)), _) => {
                 let rate = loaded.sound.rate / 1000.0;
@@ -3328,6 +3356,7 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
         self.dim(id, ui);
         // Sortie MIDI : l'instrument se choisit ici, ou sur l'appareil.
         let chosen_here = patch_node.param("choose").unwrap_or(0.0) < 0.5;
+        let recorded = !kind.records_its_sound() || patch_node.sample.is_some();
         ui.vertical(|ui| {
             match kind {
                 ModuleKind::Keyboard => {
@@ -3335,11 +3364,23 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
                     self.show_keys(id, ui, scale);
                     self.show_take(id, ui);
                 }
-                ModuleKind::Output | ModuleKind::SurroundOutput | ModuleKind::Microphone => {
+                ModuleKind::Output | ModuleKind::SurroundOutput => {
                     self.show_device(id, kind, ui, scale);
                 }
-                ModuleKind::Recorder | ModuleKind::SurroundRecorder => {
-                    self.show_recorder(id, ui, scale)
+                ModuleKind::SurroundRecorder => self.show_recorder(id, ui, scale),
+                // Le micro et l'enregistreur rejouent ce qu'ils ont
+                // enregistré : d'ici là, il n'y a rien à régler ni à lancer.
+                ModuleKind::Microphone | ModuleKind::Recorder => {
+                    if kind == ModuleKind::Microphone {
+                        self.show_device(id, kind, ui, scale);
+                    }
+                    self.show_recorder(id, ui, scale);
+                    ui.scope(|ui| {
+                        if !recorded {
+                            ui.disable();
+                        }
+                        self.show_soundtrack(id, ui, scale);
+                    });
                 }
                 ModuleKind::Transcriber => {
                     self.show_heard(id, ui, scale);
@@ -3370,7 +3411,12 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
             if kind.has_program() {
                 self.show_program(id, ui, scale);
             } else if kind.takes_cues() {
-                self.show_cue_row(id, ui, scale);
+                ui.scope(|ui| {
+                    if !recorded {
+                        ui.disable();
+                    }
+                    self.show_cue_row(id, ui, scale);
+                });
             }
             // L'attente du départ a ses propres contrôles.
             let cued = kind.params().iter().position(|param| param.id == "cued");
@@ -3392,9 +3438,14 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
                     _ => usize::from(has_menu),
                 };
                 let last = cued.unwrap_or(kind.params().len());
-                if kind == ModuleKind::Soundtrack {
+                if kind.plays_sound() {
                     // Début, durée et fondus se règlent en secondes, au-dessus.
                     self.show_params(id, kind, 0..1, ui, scale);
+                    // La durée du rendu hors ligne d'un enregistreur.
+                    let params = kind.params();
+                    if let Some(render) = params.iter().position(|p| p.id == "render") {
+                        self.show_params(id, kind, render..render + 1, ui, scale);
+                    }
                 } else {
                     self.show_params(id, kind, first..last, ui, scale);
                 }

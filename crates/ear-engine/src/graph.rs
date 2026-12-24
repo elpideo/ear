@@ -215,7 +215,8 @@ struct GraphNode {
     exit: bool,
     /// Pour une source de notes : rang de sa sortie « Gate ».
     gate: Option<usize>,
-    /// Micro : sa première entrée reçoit le son de l'entrée audio.
+    /// Micro : son entrée [`crate::soundtrack::LIVE_INPUT`] reçoit le son
+    /// de l'entrée audio.
     listens: bool,
 }
 
@@ -367,7 +368,10 @@ fn roles(flat: &Flat<'_>, tempo: Option<FlatId>) -> (Vec<Role>, Vec<bool>) {
     {
         wired[source] = true;
     }
-    let ends = |i: usize| sink(kind(i)) || (kind(i) == ModuleKind::Transcriber && !wired[i]);
+    // Un micro dont rien ne part s'enregistre tout de même.
+    let alone =
+        |i: usize| matches!(kind(i), ModuleKind::Transcriber | ModuleKind::Microphone) && !wired[i];
+    let ends = |i: usize| sink(kind(i)) || alone(i);
     let mut used = vec![false; mutes.len()];
     for i in (0..count).rev() {
         alive[i] |= (ends(i) && !flat[i].off) || clock[i] || tempo == Some(flat[i].id);
@@ -637,7 +641,7 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
             outputs.push((buffer_total, buffer_count));
         }
         // Un fichier illisible donne un échantillonneur muet, pas une erreur.
-        let soundtrack = node.kind == ModuleKind::Soundtrack;
+        let soundtrack = node.kind.plays_sound();
         let file = node.sample.as_deref();
         let sample = file
             .filter(|_| !soundtrack)
@@ -1219,8 +1223,9 @@ impl CompiledGraph {
                     }
                 }
                 if node.listens {
-                    inputs[0][..len].copy_from_slice(&input[..len]);
-                    connected[0] = true;
+                    let live = crate::soundtrack::LIVE_INPUT;
+                    inputs[live][..len].copy_from_slice(&input[..len]);
+                    connected[live] = true;
                 }
                 for index in 0..node.modulations.len() {
                     let modulation = &mut node.modulations[index];

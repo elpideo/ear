@@ -783,6 +783,13 @@ const TEMPO_OUTPUTS: &[Port] = &[
 /// Entrée « Horloge » du séquenceur et du piano roll : la sortie « Position »
 /// d'un module « Tempo », qui les cadence à la place du tempo du patch.
 const CLOCK_INPUTS: &[Port] = &[port("clock", "Horloge", Control)];
+/// L'enregistreur prend ce qui lui arrive ; son « Horloge », facultative,
+/// cadence ce qu'il rejoue.
+const RECORDER_INPUTS: &[Port] = &[
+    port("in", "Gauche", Audio),
+    port("right", "Droite", Audio),
+    port("clock", "Horloge", Control),
+];
 /// Le Transcripteur écoute un son ; son « Horloge », facultative, donne le
 /// temps sur lequel se cale ce qu'il enregistre.
 const TRANSCRIBER_INPUTS: &[Port] = &[
@@ -843,23 +850,31 @@ pub const SOUNDTRACK_LEAD: f32 = 60.0;
 /// joué du fichier (0 : jusqu'à sa fin). Les fondus sont en secondes.
 const SOUNDTRACK_PARAMS: &[Param] = &[
     Param::continuous("level", "Niveau", 0.0, 2.0, 1.0, "", Linear),
-    Param::continuous(
-        "offset",
-        "Début",
-        -SOUNDTRACK_LEAD,
-        SOUNDTRACK_SECONDS,
-        0.0,
-        "s",
-        Linear,
-    )
-    .structural(),
-    Param::continuous("length", "Durée", 0.0, SOUNDTRACK_SECONDS, 0.0, "s", Linear).structural(),
-    Param::continuous("fade_in", "Fondu d'entrée", 0.0, 60.0, 0.0, "s", Linear).structural(),
-    Param::continuous("fade_out", "Fondu de sortie", 0.0, 60.0, 0.0, "s", Linear).structural(),
-    Param::choice("loop", "Boucle", NO_YES, 0).structural(),
+    SOUND_OFFSET,
+    SOUND_LENGTH,
+    SOUND_FADE_IN,
+    SOUND_FADE_OUT,
+    SOUND_LOOP,
     CUED,
     START,
 ];
+const SOUND_OFFSET: Param = Param::continuous(
+    "offset",
+    "Début",
+    -SOUNDTRACK_LEAD,
+    SOUNDTRACK_SECONDS,
+    0.0,
+    "s",
+    Linear,
+)
+.structural();
+const SOUND_LENGTH: Param =
+    Param::continuous("length", "Durée", 0.0, SOUNDTRACK_SECONDS, 0.0, "s", Linear).structural();
+const SOUND_FADE_IN: Param =
+    Param::continuous("fade_in", "Fondu d'entrée", 0.0, 60.0, 0.0, "s", Linear).structural();
+const SOUND_FADE_OUT: Param =
+    Param::continuous("fade_out", "Fondu de sortie", 0.0, 60.0, 0.0, "s", Linear).structural();
+const SOUND_LOOP: Param = Param::choice("loop", "Boucle", NO_YES, 0).structural();
 
 /// Nombre de sinusoïdes du module « Harmoniques », fondamentale comprise.
 /// Leurs niveaux sont ses premiers réglages.
@@ -925,7 +940,19 @@ const INSTRUMENT_PARAMS: &[Param] = &[
 ];
 
 /// Gain appliqué au son du micro.
-const MICROPHONE_PARAMS: &[Param] = &[Param::continuous("gain", "Gain", 0.0, 4.0, 1.0, "", Linear)];
+/// Réglages du micro : son gain, puis ceux d'une « Bande son », pour la prise
+/// qu'il a enregistrée (voir [`ModuleKind::plays_sound`]), dans le même
+/// ordre.
+const MICROPHONE_PARAMS: &[Param] = &[
+    Param::continuous("gain", "Gain", 0.0, 4.0, 1.0, "", Linear),
+    SOUND_OFFSET,
+    SOUND_LENGTH,
+    SOUND_FADE_IN,
+    SOUND_FADE_OUT,
+    SOUND_LOOP,
+    CUED,
+    START,
+];
 /// Réglages du transcripteur : le niveau sous lequel il n'entend rien, et le
 /// temps qu'une hauteur doit tenir pour devenir une note.
 const TRANSCRIBER_PARAMS: &[Param] = &[
@@ -933,9 +960,32 @@ const TRANSCRIBER_PARAMS: &[Param] = &[
     Param::continuous("hold", "Tenue", 0.02, 0.5, 0.06, "s", Logarithmic),
 ];
 
-/// Durée d'un rendu hors ligne de l'enregistreur, en secondes.
-const RECORDER_PARAMS: &[Param] =
+/// Durée d'un rendu hors ligne de l'enregistreur 5.1, en secondes.
+const SURROUND_RECORDER_PARAMS: &[Param] =
     &[Param::continuous("length", "Durée", 1.0, 600.0, 30.0, "s", Logarithmic).stepped()];
+/// Réglages de l'enregistreur : ceux d'une « Bande son », pour rejouer ce
+/// qu'il a enregistré, dans le même ordre ; puis la durée d'un rendu hors
+/// ligne, en secondes.
+const RECORDER_PARAMS: &[Param] = &[
+    Param::continuous("level", "Niveau", 0.0, 2.0, 1.0, "", Linear),
+    SOUND_OFFSET,
+    SOUND_LENGTH,
+    SOUND_FADE_IN,
+    SOUND_FADE_OUT,
+    SOUND_LOOP,
+    CUED,
+    START,
+    Param::continuous(
+        "render",
+        "Durée du rendu",
+        1.0,
+        600.0,
+        30.0,
+        "s",
+        Logarithmic,
+    )
+    .stepped(),
+];
 
 impl ModuleKind {
     /// Plage des valeurs du programme d'un module qui en a un.
@@ -1220,7 +1270,6 @@ impl ModuleKind {
             | ModuleKind::Lfo
             | ModuleKind::Noise
             | ModuleKind::Tempo
-            | ModuleKind::Microphone
             | ModuleKind::Phrases
             | ModuleKind::SubPatch
             | ModuleKind::SubInput => &[],
@@ -1229,6 +1278,7 @@ impl ModuleKind {
             | ModuleKind::PianoRoll
             | ModuleKind::Pattern
             | ModuleKind::Percussion
+            | ModuleKind::Microphone
             | ModuleKind::Soundtrack => CLOCK_INPUTS,
             ModuleKind::Curve => CURVE_INPUTS,
             ModuleKind::Scope => SCOPE_INPUTS,
@@ -1253,7 +1303,8 @@ impl ModuleKind {
             ModuleKind::Math => MATH_INPUTS,
             ModuleKind::Envelope => ENVELOPE_INPUTS,
             ModuleKind::Vca => VCA_INPUTS,
-            ModuleKind::Output | ModuleKind::Recorder => OUTPUT_INPUTS,
+            ModuleKind::Output => OUTPUT_INPUTS,
+            ModuleKind::Recorder => RECORDER_INPUTS,
         }
     }
 
@@ -1284,9 +1335,11 @@ impl ModuleKind {
             | ModuleKind::Microphone
             | ModuleKind::Meter
             | ModuleKind::Math => AUDIO_OUTPUT,
-            ModuleKind::Reverb | ModuleKind::Pan | ModuleKind::Chorus | ModuleKind::Soundtrack => {
-                STEREO_OUTPUTS
-            }
+            ModuleKind::Reverb
+            | ModuleKind::Pan
+            | ModuleKind::Chorus
+            | ModuleKind::Soundtrack
+            | ModuleKind::Recorder => STEREO_OUTPUTS,
             ModuleKind::SurroundPan => SURROUND_OUTPUTS,
             ModuleKind::Envelope | ModuleKind::Lfo | ModuleKind::Curve => CONTROL_OUTPUT,
             ModuleKind::Tempo => TEMPO_OUTPUTS,
@@ -1294,7 +1347,6 @@ impl ModuleKind {
             | ModuleKind::SurroundOutput
             | ModuleKind::SubOutput
             | ModuleKind::Scope
-            | ModuleKind::Recorder
             | ModuleKind::SurroundRecorder
             | ModuleKind::MidiOutput
             | ModuleKind::Phrases
@@ -1342,7 +1394,8 @@ impl ModuleKind {
             | ModuleKind::SubOutput
             | ModuleKind::Meter => &[],
             ModuleKind::Scope => SCOPE_PARAMS,
-            ModuleKind::Recorder | ModuleKind::SurroundRecorder => RECORDER_PARAMS,
+            ModuleKind::Recorder => RECORDER_PARAMS,
+            ModuleKind::SurroundRecorder => SURROUND_RECORDER_PARAMS,
             ModuleKind::Microphone => MICROPHONE_PARAMS,
             ModuleKind::Transcriber => TRANSCRIBER_PARAMS,
             ModuleKind::Tempo => TEMPO_PARAMS,
@@ -1363,8 +1416,27 @@ impl ModuleKind {
     /// Nombre de canaux qu'écrit un enregistreur ; `None` pour les autres
     /// modules.
     pub fn recorded_channels(self) -> Option<usize> {
-        matches!(self, ModuleKind::Recorder | ModuleKind::SurroundRecorder)
-            .then(|| self.inputs().len())
+        match self {
+            // Le micro s'enregistre lui-même, des deux côtés.
+            ModuleKind::Recorder | ModuleKind::Microphone => Some(2),
+            ModuleKind::SurroundRecorder => Some(self.inputs().len()),
+            _ => None,
+        }
+    }
+
+    /// Le module joue un fichier son calé sur le morceau, avec les réglages
+    /// et les départs d'une « Bande son » : elle-même, et le micro ou
+    /// l'enregistreur, qui rejouent ce qu'ils ont enregistré.
+    pub fn plays_sound(self) -> bool {
+        matches!(
+            self,
+            ModuleKind::Soundtrack | ModuleKind::Microphone | ModuleKind::Recorder
+        )
+    }
+
+    /// Le module enregistre lui-même le fichier qu'il rejoue.
+    pub fn records_its_sound(self) -> bool {
+        matches!(self, ModuleKind::Microphone | ModuleKind::Recorder)
     }
 
     /// Modules « Entrées » et « Sorties » des anciens groupes, remplacés par

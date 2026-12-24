@@ -404,7 +404,7 @@ impl Parser {
         let name = self.word("un nom de réglage")?;
         self.symbol('=')?;
         match (kind, name.as_str()) {
-            (ModuleKind::Sampler | ModuleKind::Soundtrack, "sample") => {
+            (kind, "sample") if kind == ModuleKind::Sampler || kind.plays_sound() => {
                 let Some(Token::Text(path)) = self.next() else {
                     return error(line, "le fichier d'un module s'écrit entre guillemets");
                 };
@@ -419,7 +419,10 @@ impl Parser {
                 | ModuleKind::MidiOutput,
                 "device",
             )
-            | (ModuleKind::Recorder | ModuleKind::SurroundRecorder, "folder" | "file") => {
+            | (
+                ModuleKind::Recorder | ModuleKind::SurroundRecorder | ModuleKind::Microphone,
+                "folder" | "file",
+            ) => {
                 let Some(Token::Text(text)) = self.next() else {
                     return error(line, format!("« {name} » s'écrit entre guillemets"));
                 };

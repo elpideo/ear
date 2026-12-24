@@ -406,7 +406,7 @@ fn tracks(
             kind if kind.plays_pattern() => cache.get(node, form.0, form.1),
             ModuleKind::PianoRoll => Arc::new(Unfolded::new(roll_pattern(node, form.1.bar()))),
             ModuleKind::Sequencer => Arc::new(Unfolded::new(sequencer_pattern(node, form.1.bar()))),
-            ModuleKind::Soundtrack => Arc::new(Unfolded::new(Pattern {
+            _ if patch.plays_sound(node.id) => Arc::new(Unfolded::new(Pattern {
                 notes: Vec::new(),
                 cycles: 1,
                 bar: form.1.bar(),
