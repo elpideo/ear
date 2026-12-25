@@ -270,7 +270,16 @@ impl Module for Soundtrack {
             5 => self.looped = value >= 0.5,
             6 => self.cued = value >= 0.5,
             7 => self.cue.set_live(value >= 0.5),
-            8 => self.speed = ear_patch::Node::sound_speed(Some(value)),
+            8 => {
+                // La vitesse change en cours de route : le son continue de
+                // là où il en est dans le fichier.
+                let speed = ear_patch::Node::sound_speed(Some(value));
+                let lead = self.region.lead;
+                if speed != self.speed && self.cursor > lead {
+                    self.cursor = lead + (self.cursor - lead) * self.speed / speed;
+                }
+                self.speed = speed;
+            }
             _ => {}
         }
         self.update();

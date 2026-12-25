@@ -1320,7 +1320,8 @@ pub(crate) fn param_help(kind: ModuleKind, param: &str) -> Option<&'static str> 
             "Vitesse de lecture, sans changer la hauteur : à 2, le son passe deux fois \
              plus vite et dure deux fois moins longtemps ; à 0,5, deux fois plus. « Début », \
              « Durée » et les fondus se comptent toujours dans le fichier. Loin de 1, le \
-             son perd en netteté."
+             son perd en netteté. Sa prise reçoit un câble : la vitesse varie alors \
+             pendant que le son joue, qui continue de là où il en est."
         }
         (kind, "offset") if kind.plays_sound() => {
             "Où le son commence dans le fichier, en secondes. Négatif : le silence laissé \

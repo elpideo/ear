@@ -895,9 +895,9 @@ const SOUND_FADE_OUT: Param =
     Param::continuous("fade_out", "Fondu de sortie", 0.0, 60.0, 0.0, "s", Linear).structural();
 const SOUND_LOOP: Param = Param::choice("loop", "Boucle", NO_YES, 0).structural();
 /// Vitesse de lecture : le son dure moins ou plus longtemps, à la même
-/// hauteur.
-const SOUND_SPEED: Param =
-    Param::continuous("speed", "Vitesse", 0.25, 4.0, 1.0, "×", Logarithmic).structural();
+/// hauteur. Elle a sa prise : un câble la fait varier pendant que le son
+/// joue.
+const SOUND_SPEED: Param = Param::continuous("speed", "Vitesse", 0.25, 4.0, 1.0, "×", Logarithmic);
 
 /// Nombre de sinusoïdes du module « Harmoniques », fondamentale comprise.
 /// Leurs niveaux sont ses premiers réglages.

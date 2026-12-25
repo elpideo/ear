@@ -1572,6 +1572,59 @@ fn a_cued_soundtrack_starts_on_the_grain_of_its_cues() {
 }
 
 #[test]
+fn a_soundtrack_changes_speed_without_jumping_in_its_file() {
+    // Quatre secondes d'un niveau qui monte : il dit où en est la lecture.
+    let path = std::env::temp_dir().join(format!("ear-jack-{}.wav", std::process::id()));
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: 48_000,
+        bits_per_sample: 32,
+        sample_format: hound::SampleFormat::Float,
+    };
+    let mut writer = hound::WavWriter::create(&path, spec).unwrap();
+    for frame in 0..192_000 {
+        writer.write_sample(frame as f32 / 192_000.0).unwrap();
+    }
+    writer.finalize().unwrap();
+
+    let mut patch = Patch::new();
+    let track = patch.add_node(ModuleKind::Soundtrack, [0.0, 0.0]);
+    let out = patch.add_node(ModuleKind::Output, [300.0, 0.0]);
+    patch.set_param(out, "volume", 1.0).unwrap();
+    patch
+        .set_sample(track, Some(path.display().to_string()))
+        .unwrap();
+    patch
+        .connect(PortRef::new(track, "out"), PortRef::new(out, "in"))
+        .unwrap();
+    // La vitesse a sa prise : elle se règle sans recompiler le patch.
+    let speed = ModuleKind::Soundtrack.param_index("speed").unwrap();
+    assert!(ModuleKind::Soundtrack.input_of_param(speed).is_some());
+    assert!(ModuleKind::Microphone.input_of_param(speed).is_some());
+
+    let (mut handle, mut engine) = ear_engine::engine(48_000.0);
+    handle.set_patch(&patch).unwrap();
+    handle.set_playback(true, 120.0).unwrap();
+    let mut play = |seconds: f64| {
+        let mut sound = vec![0.0; (seconds * 48_000.0) as usize];
+        engine.process(&mut sound);
+        sound
+    };
+    // Une seconde à la vitesse du fichier : le quart du chemin.
+    let sound = play(1.0);
+    let before = *sound.last().unwrap();
+    assert!((before - 0.25).abs() < 0.01, "{before}");
+    // Deux fois plus vite : la lecture continue de là, sans saut, et fait
+    // en une seconde le chemin de deux.
+    handle.set_param(track, speed, 2.0).unwrap();
+    let sound = play(1.0);
+    assert!((sound[0] - before).abs() < 0.01, "{}", sound[0]);
+    let after = *sound.last().unwrap();
+    assert!((after - 0.75).abs() < 0.02, "{after}");
+    std::fs::remove_file(&path).ok();
+}
+
+#[test]
 fn a_faster_or_slower_soundtrack_keeps_its_pitch() {
     // Deux secondes d'un la grave, 220 Hz.
     let path = std::env::temp_dir().join(format!("ear-speed-{}.wav", std::process::id()));
