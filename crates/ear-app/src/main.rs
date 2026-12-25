@@ -286,6 +286,10 @@ struct EarApp {
     sent_loop: Option<Option<(f64, f64)>>,
     /// Fin du morceau déjà donnée au moteur (`None` : rien d'envoyé).
     sent_end: Option<Option<f64>>,
+    /// Le métronome s'entend ; et ce qui en a été donné au moteur (`None` :
+    /// rien d'envoyé).
+    metronome: bool,
+    sent_metronome: Option<Option<(f64, f64)>>,
     /// Longueur du morceau en mesures, et le patch pour lequel elle vaut.
     song: Option<(Patch, Option<u64>)>,
     /// Frise affichée ou non, quand l'utilisateur l'a choisi.
@@ -360,6 +364,8 @@ impl EarApp {
             resync: false,
             sent_loop: None,
             sent_end: None,
+            metronome: false,
+            sent_metronome: None,
             song: None,
             timeline: None,
             launch_box: false,
@@ -433,6 +439,7 @@ impl EarApp {
                 self.sent_tempo = None;
                 self.sent_loop = None;
                 self.sent_end = None;
+                self.sent_metronome = None;
                 self.output = Some(output);
             }
             Err(error) => self.audio_problem = Some(format!("Pas de son : {error}.")),
@@ -844,6 +851,14 @@ impl EarApp {
         if self.sent_end != Some(end) && handle.set_end(end).is_ok() {
             self.sent_end = Some(end);
         }
+        // Le métronome bat les temps du chiffrage : des croches en 6/8.
+        let signature = self.patch.time_signature();
+        let grid = self
+            .metronome
+            .then(|| (4.0 / f64::from(signature.unit), signature.bar()));
+        if self.sent_metronome != Some(grid) && handle.set_metronome(grid).is_ok() {
+            self.sent_metronome = Some(grid);
+        }
     }
 
     /// Donne au moteur la boucle, puis la lecture et le tempo. La boucle
@@ -958,6 +973,19 @@ impl EarApp {
                     let tempo = self.patch.tempo();
                     self.resync |= self.handle.lock().set_param(id, 0, tempo).is_err();
                 }
+            }
+            let speaker = if self.metronome { "🔊" } else { "🔇" };
+            let heard = ui
+                .selectable_label(self.metronome, speaker)
+                .on_hover_text(match self.metronome {
+                    true => "Le métronome s'entend en lecture : un clic à chaque temps, plus \
+                             aigu au premier de la mesure. Cliquer pour le couper.",
+                    false => "Faire entendre le métronome en lecture : un clic à chaque \
+                              temps, plus aigu au premier de la mesure. Il n'est ni \
+                              enregistré ni rendu avec le morceau.",
+                });
+            if heard.clicked() {
+                self.metronome = !self.metronome;
             }
             if let Some(signature) = signature_control(ui, self.patch.time_signature()) {
                 self.patch.set_time_signature(signature);
@@ -1439,6 +1467,15 @@ fn remote_tracks(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_speaker_of_the_metronome_can_be_drawn() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            let font = egui::TextStyle::Button.resolve(&ctx.style());
+            assert!(ctx.fonts(|fonts| fonts.has_glyphs(&font, "🔊🔇")));
+        });
+    }
 
     #[test]
     fn the_metronome_flashes_at_each_beat_and_more_on_the_first() {

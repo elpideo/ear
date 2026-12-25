@@ -64,6 +64,71 @@ enum Message {
     /// s'arrête pas d'elle-même.
     End(Option<f64>),
     Seek(f64),
+    /// Métronome : la longueur d'un temps et celle d'une mesure, en temps du
+    /// tempo. `None` : il se tait.
+    Metronome(Option<(f64, f64)>),
+}
+
+/// Durée du clic du métronome, en secondes, et le temps qu'il met à
+/// s'éteindre.
+const CLICK: f32 = 0.03;
+const CLICK_DECAY: f32 = 0.006;
+/// Hauteur du clic, en hertz : celui du premier temps de la mesure, puis
+/// celui des autres.
+const CLICK_PITCH: [f32; 2] = [1760.0, 1175.0];
+const CLICK_LEVEL: f32 = 0.5;
+
+/// Métronome : un clic à chaque temps de la lecture, plus aigu au premier
+/// de la mesure. Il s'ajoute à la sortie, après le patch.
+#[derive(Clone, Copy, Debug, Default)]
+struct Metronome {
+    /// Longueur d'un temps et d'une mesure, en temps du tempo ; `None` : il
+    /// se tait.
+    grid: Option<(f64, f64)>,
+    /// Rang du dernier temps rencontré ; `None` à l'arrêt.
+    last: Option<i64>,
+    /// Clic en cours : son âge, en échantillons, et sa hauteur.
+    click: Option<(u32, f32)>,
+}
+
+impl Metronome {
+    /// Ajoute aux `len` premiers échantillons de `out` les clics des temps
+    /// que la lecture y franchit.
+    fn process(&mut self, transport: &Transport, sample_rate: f32, out: &mut Frame, len: usize) {
+        let Some((step, bar)) = self.grid.filter(|_| transport.playing) else {
+            self.last = None;
+            self.click = None;
+            return;
+        };
+        let beats_per_sample = transport.tempo / 60.0 / f64::from(sample_rate);
+        let [left, right, ..] = out;
+        for (i, (left, right)) in left.iter_mut().zip(right).take(len).enumerate() {
+            let beats = transport.beats + beats_per_sample * i as f64;
+            let rank = (beats / step + 1e-9).floor() as i64;
+            // Un temps franchi ; ou la lecture qui part, ou saute, pile sur
+            // un temps.
+            let line = rank as f64 * step;
+            let struck = match self.last {
+                Some(last) => rank != last && (rank == last + 1 || beats - line < 0.01),
+                None => beats - line < 0.01,
+            };
+            self.last = Some(rank);
+            if struck {
+                let first = line.rem_euclid(bar) < 1e-6;
+                self.click = Some((0, CLICK_PITCH[usize::from(!first)]));
+            }
+            let Some((age, pitch)) = self.click else {
+                continue;
+            };
+            let at = age as f32 / sample_rate;
+            let sample = (std::f32::consts::TAU * pitch * at).sin()
+                * (-at / CLICK_DECAY).exp()
+                * CLICK_LEVEL;
+            *left += sample;
+            *right += sample;
+            self.click = (at < CLICK).then_some((age + 1, pitch));
+        }
+    }
 }
 
 /// Erreur renvoyée par [`EngineHandle`].
@@ -123,6 +188,7 @@ pub fn engine(sample_rate: f32) -> (EngineHandle, Engine) {
         messages: message_rx,
         garbage: garbage_tx,
         input: None,
+        metronome: Metronome::default(),
     };
     (handle, engine)
 }
@@ -249,6 +315,15 @@ impl EngineHandle {
             .map_err(|_| EngineError::QueueFull)
     }
 
+    /// Fait entendre le métronome de l'application autonome : un clic à
+    /// chaque temps de la lecture, long de `step` temps du tempo, plus aigu
+    /// au début de chaque mesure de `bar` temps. `None` : il se tait.
+    pub fn set_metronome(&mut self, grid: Option<(f64, f64)>) -> Result<(), EngineError> {
+        self.messages
+            .push(Message::Metronome(grid))
+            .map_err(|_| EngineError::QueueFull)
+    }
+
     /// Indique si la file de messages est pleine : le moteur ne les consomme
     /// plus, et le prochain envoi échouerait.
     pub fn is_full(&self) -> bool {
@@ -304,6 +379,7 @@ pub struct Engine {
     garbage: Producer<Box<CompiledGraph>>,
     /// Son de l'entrée audio, pour les modules « Micro ».
     input: Option<InputTap>,
+    metronome: Metronome,
 }
 
 impl Engine {
@@ -624,6 +700,9 @@ impl Engine {
                 Ok(Message::End(end)) => {
                     self.song_end = end.filter(|end| end.is_finite() && *end > 0.0);
                 }
+                Ok(Message::Metronome(grid)) => {
+                    self.metronome.grid = grid.filter(|(step, bar)| *step > 0.0 && *bar >= *step);
+                }
                 Ok(Message::Seek(beats)) => {
                     if beats.is_finite() {
                         self.start = beats.max(0.0);
@@ -781,6 +860,8 @@ impl Engine {
         self.meters
             .set_beats(transport.playing.then_some(transport.beats));
         if !self.fading {
+            self.metronome
+                .process(&transport, self.sample_rate, out, len);
             return;
         }
         let mut old = [[0.0; MAX_BLOCK]; CHANNELS];
@@ -805,6 +886,9 @@ impl Engine {
         if self.fade_pos >= fade_len {
             self.finish_fade();
         }
+        // Après le fondu : un patch qui change ne baisse pas le clic.
+        self.metronome
+            .process(&transport, self.sample_rate, out, len);
     }
 }
 
@@ -1631,6 +1715,54 @@ mod tests {
         handle.set_playback(true, 60.0).unwrap();
         engine.process(&mut [0.0; 48_000]);
         assert!((engine.transport.beats - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_metronome_clicks_on_each_beat_once_it_is_turned_on() {
+        let (mut handle, mut engine) = engine(48_000.0);
+        let play = |engine: &mut Engine| {
+            let mut out = vec![0.0; 72_000];
+            engine.process(&mut out);
+            out
+        };
+        let peak = |sound: &[f32]| sound.iter().fold(0.0f32, |peak, s| peak.max(s.abs()));
+        // Passages par zéro en montant, sur les dix premières millisecondes
+        // d'un clic : sa hauteur.
+        let turns = |sound: &[f32]| {
+            let rising = sound[..480]
+                .windows(2)
+                .filter(|w| w[0] <= 0.0 && w[1] > 0.0);
+            rising.count()
+        };
+        // D'office, il se tait.
+        handle.set_playback(true, 120.0).unwrap();
+        assert_eq!(peak(&play(&mut engine)), 0.0);
+        handle.set_playback(false, 120.0).unwrap();
+        engine.process(&mut [0.0; 64]);
+
+        // Allumé, en trois temps à 120 : un clic toutes les demi-secondes,
+        // plus aigu au premier temps de chaque mesure.
+        handle.set_metronome(Some((1.0, 3.0))).unwrap();
+        handle.set_playback(true, 120.0).unwrap();
+        let out = play(&mut engine);
+        for beat in 0..3 {
+            let at = beat * 24_000;
+            assert!(peak(&out[at..at + 480]) > 0.2, "temps {beat}");
+            assert!(peak(&out[at + 2_400..at + 23_900]) < 1e-3, "temps {beat}");
+        }
+        assert!(turns(&out) > turns(&out[24_000..]));
+        assert_eq!(turns(&out[24_000..]), turns(&out[48_000..]));
+        // La mesure suivante commence par un clic aigu.
+        let first = turns(&out);
+        let out = play(&mut engine);
+        assert_eq!(turns(&out), first);
+        // À l'arrêt, puis éteint : plus rien.
+        handle.set_playback(false, 120.0).unwrap();
+        engine.process(&mut [0.0; 4_800]);
+        assert_eq!(peak(&play(&mut engine)), 0.0);
+        handle.set_metronome(None).unwrap();
+        handle.set_playback(true, 120.0).unwrap();
+        assert_eq!(peak(&play(&mut engine)), 0.0);
     }
 
     #[test]
