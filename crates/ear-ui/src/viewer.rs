@@ -42,8 +42,9 @@ fn show_cues(id: NodeId, applied: &str, ui: &mut Ui, scale: f32) -> Option<Strin
                 .on_hover_text(
                     "Mesures où le départ est donné : « 1 5-12 17 ». Une mesure seule joue le \
                  texte une fois ; sur une suite de mesures, il reprend tant que sa fin y \
-                 tombe. Ils se posent aussi dans la frise, d'un clic ou d'un glisser sur \
-                 la piste.",
+                 tombe. Plus fin : « 3.2 » est le deuxième temps de la mesure 3, « 3.2.4 » \
+                 son dernier quart, « 3.2-3.4 » va du deuxième temps au quatrième compris. \
+                 Ils se posent aussi dans la frise, d'un clic ou d'un glisser sur la piste.",
                 );
             ui.add(
                 egui::TextEdit::singleline(&mut draft)
@@ -66,6 +67,30 @@ fn show_cues(id: NodeId, applied: &str, ui: &mut Ui, scale: f32) -> Option<Strin
         ui.data_mut(|d| d.remove::<String>(memory));
     }
     None
+}
+
+/// Choix de la division où un départ du module prend effet. Renvoie celle
+/// qui vient d'être choisie.
+fn cue_grain_menu(id: NodeId, node: &ear_patch::Node, ui: &mut Ui) -> Option<usize> {
+    let choices = ear_patch::CUE_GRAINS;
+    let chosen = node.param("grain")?.max(0.0) as usize;
+    let mut wanted = chosen.min(choices.len() - 1);
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("Granularité").small())
+            .on_hover_text(
+                "Où un départ prend effet : au début d'une mesure, ou sur une division plus \
+                 fine. Elle vaut pour le bouton « Départ », la Box et les départs qu'on pose \
+                 dans la frise ; la grille repart à chaque mesure.",
+            );
+        egui::ComboBox::from_id_salt(("ear-cue-grain", id.0))
+            .selected_text(egui::RichText::new(choices[wanted]).small())
+            .show_ui(ui, |ui| {
+                for (rank, choice) in choices.iter().enumerate() {
+                    ui.selectable_value(&mut wanted, rank, *choice);
+                }
+            });
+    });
+    (wanted != chosen).then_some(wanted)
 }
 
 /// Ce qu'il faut pour dessiner les contrôles de départ d'un module.
@@ -2330,6 +2355,7 @@ impl Viewer<'_> {
             true => show_cues(id, &cues, ui, scale),
             false => None,
         };
+        let new_grain = cued.then(|| cue_grain_menu(id, node, ui)).flatten();
         let commit_key = ui.memory(|m| m.has_focus(edit_id))
             && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter));
         let error_span = error.as_ref().or(missing.as_ref()).map(|e| e.span.clone());
@@ -2533,6 +2559,7 @@ impl Viewer<'_> {
             self.changes.push(Change::Structure);
         }
         self.set_cue_params(id, module, set_cued, set_start);
+        self.set_cue_grain(id, module, new_grain);
         if let Some(text) = rhythm
             && text != applied
             && self.patch.set_program(id, text.to_owned()).is_ok()
@@ -2570,6 +2597,15 @@ impl Viewer<'_> {
         }
     }
 
+    /// Applique la granularité choisie dans [`cue_grain_menu`].
+    fn set_cue_grain(&mut self, id: NodeId, kind: ModuleKind, grain: Option<usize>) {
+        let params = kind.params();
+        let index = params.iter().position(|param| param.id == "grain");
+        if let (Some(index), Some(grain)) = (index, grain) {
+            self.set_param(id, index, &params[index], grain as f32);
+        }
+    }
+
     /// Départ d'un piano roll ou d'un séquenceur : s'il l'attend, le bouton
     /// qui le donne et les mesures où il est donné d'avance. Un motif les a
     /// près de son texte.
@@ -2596,12 +2632,14 @@ impl Viewer<'_> {
             true => show_cues(id, &cues, ui, scale),
             false => None,
         };
+        let new_grain = state.cued.then(|| cue_grain_menu(id, node, ui)).flatten();
         if let Some(cues) = new_cues
             && self.patch.set_cues(id, &cues).is_ok()
         {
             self.changes.push(Change::Structure);
         }
         self.set_cue_params(id, kind, set_cued, set_start);
+        self.set_cue_grain(id, kind, new_grain);
     }
 
     /// Poignée du coin inférieur droit du champ de programme : la glisser

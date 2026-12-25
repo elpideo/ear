@@ -1204,6 +1204,15 @@ pub(crate) fn param_help(kind: ModuleKind, param: &str) -> Option<&'static str> 
              reprend que si le départ est encore donné à sa fin. Les départs se posent \
              aussi d'avance, dans le champ « Départs » et dans la frise."
         }
+        (kind, "grain") if kind.takes_cues() => {
+            "« Granularité » : où un départ prend effet. D'office, au début d'une mesure ; \
+             sinon tous les quarts de temps, demi-temps, temps, deux temps ou quatre \
+             temps, comptés depuis le début de chaque mesure. Elle vaut pour le bouton \
+             « Départ », la Box et la frise, où les départs se posent alors à cette \
+             division (en la grossissant assez). Un départ lâché arrête le module à la \
+             division suivante, et un son compte pour des divisions entières avant de \
+             reprendre. Un départ déjà posé reste où il est."
+        }
         (kind, "start") if kind.takes_cues() => {
             "Le bouton ▶ / ⏸ : donne le départ à un module qui l'attend, tant qu'il est \
              enfoncé. Le module commence à la mesure suivante et reprend à chaque fin. Sa \
@@ -1619,7 +1628,9 @@ fn script_texts(kind: ModuleKind) -> Vec<(&'static str, &'static str)> {
         texts.push((
             "cues",
             "mesures où le départ est donné, comptées de 1 : cues=\"1 5-12\" lance le module \
-             à la mesure 1, puis de la mesure 5 à la mesure 12 comprise. Sans effet si le \
+             à la mesure 1, puis de la mesure 5 à la mesure 12 comprise. Plus fin : « 3.2 » \
+             est le deuxième temps de la mesure 3, « 3.2.4 » son dernier quart de temps, \
+             « 3.2-3.4 » va du deuxième temps au quatrième compris. Sans effet si le \
              réglage « cued » (attend le départ) n'est pas à 1.",
         ));
     }

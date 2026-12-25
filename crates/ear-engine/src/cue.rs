@@ -1,6 +1,7 @@
 //! Départ d'un module qui l'attend (motif, percussions, piano roll,
 //! séquenceur ; voir [`ear_patch::Cues`]) : rien ne joue avant qu'il soit
-//! donné ; il prend effet au début d'une mesure, le texte joue une fois, et
+//! donné ; il prend effet au début d'une mesure, ou d'une division plus
+//! fine selon la granularité du module ; le texte joue une fois, et
 //! ne reprend que si le départ est encore donné à sa fin. Pour un motif écrit
 //! par sections, le texte est celui de la section où le départ est donné.
 
@@ -37,6 +38,9 @@ pub(crate) struct Cue {
     texts: Vec<(f64, f64, f64, f64)>,
     /// Longueur d'une mesure, en temps.
     bar: f64,
+    /// Division où un départ prend effet, en temps : la mesure, ou plus
+    /// fin. La grille repart à chaque mesure.
+    grain: f64,
     /// Le réglage « Départ » est à « Oui » (coche, câble, macro).
     live: bool,
     /// Le départ est tenu d'ailleurs : par le groupe de la piste, ou par son
@@ -64,6 +68,7 @@ impl Default for Cue {
             zones: Vec::new(),
             texts: Vec::new(),
             bar: 4.0,
+            grain: 4.0,
             live: false,
             launch: false,
             halt: false,
@@ -76,17 +81,23 @@ impl Default for Cue {
 }
 
 impl Cue {
-    /// Règle l'attente du départ ; `zones` : les mesures où il est donné
-    /// d'avance, comptées de zéro ; `texts` : le texte lancé selon la mesure.
-    /// Alloue : à appeler hors du thread audio.
-    pub fn set(&mut self, enabled: bool, zones: &[(u64, u64)], texts: &[CueText], bar: f64) {
+    /// Règle l'attente du départ ; `zones` : les endroits où il est donné
+    /// d'avance, en temps ; `texts` : le texte lancé selon la mesure ;
+    /// `grain` : la division où un départ prend effet, en temps. Alloue : à
+    /// appeler hors du thread audio.
+    pub fn set(
+        &mut self,
+        enabled: bool,
+        zones: &[(f64, f64)],
+        texts: &[CueText],
+        bar: f64,
+        grain: f64,
+    ) {
         self.enabled = enabled;
         self.bar = bar.max(f64::EPSILON);
+        self.grain = grain.clamp(1.0 / 64.0, self.bar);
         let beats = |bars: u64| bars as f64 * self.bar;
-        self.zones = zones
-            .iter()
-            .map(|&(start, end)| (beats(start), beats(end)))
-            .collect();
+        self.zones = zones.to_vec();
         self.texts = texts
             .iter()
             .map(|text| (beats(text.start), beats(text.end), text.offset, text.length))
@@ -109,9 +120,16 @@ impl Cue {
         }
     }
 
-    /// Longueur d'une mesure, en temps.
-    pub fn bar(&self) -> f64 {
-        self.bar
+    /// Division où un départ prend effet, en temps.
+    pub fn grain(&self) -> f64 {
+        self.grain
+    }
+
+    /// Dernière division commencée à `beats` : la grille repart à chaque
+    /// mesure.
+    fn line(&self, beats: f64) -> f64 {
+        let bar = (beats / self.bar + NEAR).floor() * self.bar;
+        bar + ((beats - bar) / self.grain + NEAR).floor() * self.grain
     }
 
     /// Le réglage « Départ ».
@@ -200,7 +218,7 @@ impl Cue {
             self.seamless = false;
             return None;
         }
-        let line = (beats / self.bar + NEAR).floor() * self.bar;
+        let line = self.line(beats);
         let followed = self.previous.filter(|&p| beats >= p && beats - p < JUMP);
         match followed {
             // La lecture avance. À la fin du texte, il reprend si le départ
@@ -224,6 +242,18 @@ impl Cue {
                         self.run = Some(self.start(line, length));
                     }
                     self.pending = self.held();
+                }
+                // Un départ posé d'avance entre deux divisions (la
+                // granularité a changé depuis) prend effet là où il est.
+                if self.run.is_none() {
+                    let next = self
+                        .zones
+                        .partition_point(|&(start, _)| start < previous + NEAR);
+                    if let Some(&(start, _)) = self.zones.get(next)
+                        && start <= beats + NEAR
+                    {
+                        self.run = Some(self.start(start, length));
+                    }
                 }
             }
             // Elle commence, ou elle a sauté : ce qui joue là d'après les
@@ -276,8 +306,45 @@ mod tests {
 
     fn cued(zones: &[(u64, u64)]) -> Cue {
         let mut cue = Cue::default();
-        cue.set(true, zones, &[], 4.0);
+        let zones: Vec<(f64, f64)> = zones
+            .iter()
+            .map(|&(start, end)| (start as f64 * 4.0, end as f64 * 4.0))
+            .collect();
+        cue.set(true, &zones, &[], 4.0, 4.0);
         cue
+    }
+
+    #[test]
+    fn a_cue_takes_effect_on_the_grain_of_the_module() {
+        // Au temps : un départ donné entre deux temps part au suivant, pas
+        // à la mesure.
+        let mut cue = Cue::default();
+        cue.set(true, &[], &[], 4.0, 1.0);
+        assert_eq!(play(&mut cue, 0.0, 1.3, 0.5), None);
+        cue.set_live(true);
+        assert_eq!(play(&mut cue, 1.31, 1.99, 0.5), None);
+        let at = play(&mut cue, 2.0, 2.2, 0.5).unwrap();
+        assert!((at - 0.2).abs() < 1e-6, "{at}");
+        // Lâché, il se tait au temps suivant, sans attendre la mesure.
+        cue.set_live(false);
+        cue.halt = true;
+        assert_eq!(play(&mut cue, 2.21, 3.5, 2.0), None);
+
+        // Par deux temps dans une mesure à trois : la grille repart à
+        // chaque mesure, aux temps 0, 2, 3, 5, 6…
+        let mut cue = Cue::default();
+        cue.set(true, &[], &[], 3.0, 2.0);
+        let lines = [0.5, 2.5, 3.5, 5.5].map(|beats| cue.line(beats));
+        assert_eq!(lines, [0.0, 2.0, 3.0, 5.0]);
+
+        // Un départ posé au quart de temps, sur un module revenu à la
+        // mesure : il part où il est posé.
+        let mut cue = Cue::default();
+        cue.set(true, &[(4.5, 5.0)], &[], 4.0, 4.0);
+        assert_eq!(play(&mut cue, 0.0, 4.49, 1.0), None);
+        let at = play(&mut cue, 4.5, 4.7, 1.0).unwrap();
+        assert!((at - 0.2).abs() < 1e-6, "{at}");
+        assert_eq!(play(&mut cue, 4.71, 8.5, 1.0), None);
     }
 
     #[test]
@@ -351,7 +418,7 @@ mod tests {
         };
         let texts = [text(0, 4, 4.0, 8.0), text(4, 8, 12.0, 2.0)];
         let mut cue = Cue::default();
-        cue.set(true, &[(3, 4), (6, 7)], &texts, 4.0);
+        cue.set(true, &[(12.0, 16.0), (24.0, 28.0)], &texts, 4.0, 4.0);
         assert_eq!(play(&mut cue, 0.0, 11.9, 99.0), None);
         // Le premier déborde sur la mesure 5, sans y reprendre.
         let at = play(&mut cue, 11.91, 13.0, 99.0).unwrap();

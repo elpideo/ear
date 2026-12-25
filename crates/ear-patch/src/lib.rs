@@ -39,7 +39,7 @@ pub use instrument::{INSTRUMENT_FAMILIES, INSTRUMENTS, PHRASE_SOUNDS, instrument
 pub use midi_file::{MidiImport, MidiPart, MidiSong, patch_from_midi, read_midi};
 pub use mixer::MixerFace;
 pub use module::{
-    CLOCK_WRAP, HARMONICS, KEYBOARD_OCTAVE_CENTER, KEYBOARD_OCTAVES, KEYBOARD_VOICES,
+    CLOCK_WRAP, CUE_GRAINS, HARMONICS, KEYBOARD_OCTAVE_CENTER, KEYBOARD_OCTAVES, KEYBOARD_VOICES,
     MATH_OPERATIONS, MAX_VOICES, MIXER_SLOTS, MUTE_PORT, ModuleCategory, ModuleKind,
     PARAM_PORT_PREFIX, PIANO_ROLL_BARS, Param, Port, SCOPE_DECIMATIONS, SEQUENCER_ACCENTS,
     SEQUENCER_CHORDS, SEQUENCER_FIRST_STEP_PARAM, SEQUENCER_RATES, SEQUENCER_STEPS,
@@ -351,6 +351,20 @@ impl Node {
         self.kind.takes_cues() && self.param("cued").is_some_and(|value| value >= 0.5)
     }
 
+    /// Division où un départ du module prend effet, en temps, dans un
+    /// morceau aux mesures de `bar` temps : la mesure, ou plus fin selon son
+    /// réglage « Granularité ». Jamais plus qu'une mesure : la grille repart
+    /// à chaque mesure.
+    pub fn cue_grain(&self, bar: f64) -> f64 {
+        let choice = self
+            .param("grain")
+            .map_or(usize::MAX, |value| value.max(0.0) as usize);
+        match module::CUE_GRAIN_BEATS.get(choice).copied().flatten() {
+            Some(beats) if self.kind.takes_cues() => beats.min(bar),
+            _ => bar,
+        }
+    }
+
     /// Motif d'un module qui attend son départ, et le texte que lance un
     /// départ selon la mesure où il est donné (voir [`CueText`]).
     fn cued_pattern(&self, form: &Form) -> (Pattern, Vec<CueText>) {
@@ -396,10 +410,11 @@ impl Node {
             return self.cue_length(form);
         };
         let beats = region.total() * f64::from(tempo) / 60.0;
-        // Lancée par un départ, elle compte pour des mesures entières : un
-        // départ encore donné après elle la relance au début d'une mesure.
+        // Lancée par un départ, elle compte pour des divisions entières : un
+        // départ encore donné après elle la relance sur une division.
+        let grain = self.cue_grain(form.bar());
         match self.is_cued() && beats > 0.0 {
-            true => (beats / form.bar() - 1e-9).ceil().max(1.0) * form.bar(),
+            true => (beats / grain - 1e-9).ceil().max(1.0) * grain,
             false => beats,
         }
     }

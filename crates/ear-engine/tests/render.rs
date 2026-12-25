@@ -1526,6 +1526,52 @@ fn a_microphone_and_a_recorder_play_back_what_they_recorded() {
 }
 
 #[test]
+fn a_cued_soundtrack_starts_on_the_grain_of_its_cues() {
+    // Un dixième de seconde d'un niveau constant.
+    let path = std::env::temp_dir().join(format!("ear-grain-{}.wav", std::process::id()));
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: 48_000,
+        bits_per_sample: 32,
+        sample_format: hound::SampleFormat::Float,
+    };
+    let mut writer = hound::WavWriter::create(&path, spec).unwrap();
+    for _ in 0..4_800 {
+        writer.write_sample(0.5f32).unwrap();
+    }
+    writer.finalize().unwrap();
+
+    let mut patch = Patch::new();
+    let track = patch.add_node(ModuleKind::Soundtrack, [0.0, 0.0]);
+    let out = patch.add_node(ModuleKind::Output, [300.0, 0.0]);
+    patch.set_param(out, "volume", 1.0).unwrap();
+    patch
+        .set_sample(track, Some(path.display().to_string()))
+        .unwrap();
+    patch
+        .connect(PortRef::new(track, "out"), PortRef::new(out, "in"))
+        .unwrap();
+    patch.set_param(track, "cued", 1.0).unwrap();
+    // Au temps, avec un départ tenu sur les temps 2 et 3 de la mesure 1 : à
+    // 120, le son part à 0,5 s, reprend à 1 s, et pas après.
+    patch.set_param(track, "grain", 2.0).unwrap();
+    patch.set_cues(track, "1.2-1.3").unwrap();
+    let playing = Transport {
+        playing: true,
+        tempo: 120.0,
+        beats: 0.0,
+    };
+    let [sound, _] = ear_engine::render_stereo(&patch, 48_000, 3.0, &[], playing).unwrap();
+    let heard = |from: f64, to: f64| peak(seconds(&sound, from, to));
+    assert_eq!(heard(0.0, 0.49), 0.0);
+    assert!(heard(0.52, 0.58) > 0.4);
+    assert!(heard(0.7, 0.99) < 1e-3);
+    assert!(heard(1.02, 1.08) > 0.4);
+    assert!(heard(1.2, 3.0) < 1e-3);
+    std::fs::remove_file(&path).ok();
+}
+
+#[test]
 fn a_faster_or_slower_soundtrack_keeps_its_pitch() {
     // Deux secondes d'un la grave, 220 Hz.
     let path = std::env::temp_dir().join(format!("ear-speed-{}.wav", std::process::id()));

@@ -689,6 +689,8 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
         };
         let launch = start.is_some_and(|start| start.launch);
         let cue_texts = node.cue_texts(&form);
+        let cue_zones = cues.spans(form.bar());
+        let cue_grain = node.cue_grain(form.bar());
         nodes.push(GraphNode {
             id: flat_node.id,
             processors: (0..node_voices)
@@ -714,7 +716,13 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
                         pattern.voices(),
                         voice,
                     );
-                    processor.set_cues(node.is_cued(), cues.zones(), &cue_texts, form.bar());
+                    processor.set_cues(
+                        node.is_cued(),
+                        &cue_zones,
+                        &cue_texts,
+                        form.bar(),
+                        cue_grain,
+                    );
                     processor.set_launch(launch);
                     processor
                 })

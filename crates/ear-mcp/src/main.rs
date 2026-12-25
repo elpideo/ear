@@ -193,7 +193,7 @@ fn tools() -> Value {
                     "tracks": { "type": "array", "description": "Des pistes, pour « group ».", "items": { "type": ["integer", "array"], "items": { "type": "integer" } } },
                     "group": { "type": "integer", "description": "Numéro d'un groupe (champ « group » de la liste)." },
                     "name": { "type": "string", "description": "Nom du groupe." },
-                    "cues": { "type": "string", "description": "Mesures où le départ est donné, comptées de 1, seules ou en suites : « 1 5-12 17 ». Vide : aucun." },
+                    "cues": { "type": "string", "description": "Mesures où le départ est donné, comptées de 1, seules ou en suites : « 1 5-12 17 ». Plus fin : « 3.2 » est le temps 2 de la mesure 3, « 3.2.4 » son dernier quart, « 3.2-3.4 » une suite de temps. Vide : aucun." },
                     "on": { "type": "boolean", "description": "Pour « launch » : allumer (true) ou éteindre (false)." },
                 },
             },

@@ -1211,11 +1211,19 @@ impl Processor {
     }
 
     /// Dit à un module qui peut attendre son départ s'il l'attend, les
-    /// mesures où il est donné d'avance (voir [`ear_patch::Cues`]) et le
-    /// texte lancé selon la mesure ; sans effet ailleurs.
-    pub fn set_cues(&mut self, cued: bool, zones: &[(u64, u64)], texts: &[CueText], bar: f64) {
+    /// endroits où il est donné d'avance, en temps (voir
+    /// [`ear_patch::Cues`]), le texte lancé selon la mesure et la division
+    /// où un départ prend effet ; sans effet ailleurs.
+    pub fn set_cues(
+        &mut self,
+        cued: bool,
+        zones: &[(f64, f64)],
+        texts: &[CueText],
+        bar: f64,
+        grain: f64,
+    ) {
         if let Some(cue) = self.cue_mut() {
-            cue.set(cued, zones, texts, bar);
+            cue.set(cued, zones, texts, bar, grain);
         }
     }
 

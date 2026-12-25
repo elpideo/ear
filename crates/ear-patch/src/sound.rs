@@ -191,6 +191,31 @@ mod tests {
     }
 
     #[test]
+    fn a_cue_takes_effect_on_the_grain_chosen_for_the_module() {
+        let mut patch = Patch::new();
+        patch.set_tempo(120.0);
+        let track = patch.add_node(ModuleKind::Soundtrack, [0.0, 0.0]);
+        let filter = patch.add_node(ModuleKind::Filter, [0.0, 0.0]);
+        patch.set_param(track, "cued", 1.0).unwrap();
+        patch.set_param(track, "length", 0.6).unwrap();
+        let form = patch.form();
+        // D'office, la mesure : le son, de 1,2 temps, compte pour une mesure.
+        let node = patch.node(track).unwrap();
+        assert_eq!(node.cue_grain(4.0), 4.0);
+        assert_eq!(node.played_beats(&form, 120.0), 4.0);
+        // Au demi-temps : il compte pour trois demi-temps.
+        patch.set_param(track, "grain", 1.0).unwrap();
+        let node = patch.node(track).unwrap();
+        assert_eq!(node.cue_grain(4.0), 0.5);
+        assert_eq!(node.played_beats(&form, 120.0), 1.5);
+        // Par quatre temps dans une mesure à trois : la mesure.
+        patch.set_param(track, "grain", 4.0).unwrap();
+        assert_eq!(patch.node(track).unwrap().cue_grain(3.0), 3.0);
+        // Un module sans départ n'a pas de division.
+        assert_eq!(patch.node(filter).unwrap().cue_grain(4.0), 4.0);
+    }
+
+    #[test]
     fn an_older_recorder_keeps_the_length_of_its_render() {
         let mut patch = Patch::new();
         let recorder = patch.add_node(ModuleKind::Recorder, [0.0, 0.0]);

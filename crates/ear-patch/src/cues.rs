@@ -2,18 +2,21 @@
 //!
 //! Un « Motif » ou des « Percussions » dont le réglage « Attend le départ »
 //! est coché ne jouent rien d'eux-mêmes. Un départ les lance au début d'une
-//! mesure ; ils jouent leur texte une fois, et ne le reprennent que si le
-//! départ est encore donné à ce moment-là. Le départ vient du réglage
-//! « Départ » (une coche, un câble, une macro), ou des mesures notées ici,
-//! qui se posent dans la frise :
+//! mesure, ou d'une division plus fine (voir [`crate::Node::cue_grain`]) ;
+//! ils jouent leur texte une fois, et ne le reprennent que si le départ est
+//! encore donné à ce moment-là. Le départ vient du réglage « Départ » (une
+//! coche, un câble, une macro), ou des endroits notés ici, qui se posent
+//! dans la frise :
 //!
 //! ```text
-//! 1 5-12 17
+//! 1 5-12 17 20.3 21.2.3-21.4
 //! ```
 //!
 //! - `1` : un départ à la mesure 1 ; le texte joue une fois ;
 //! - `5-12` : le départ est donné de la mesure 5 à la mesure 12 comprise ;
-//!   le texte reprend tant que sa fin tombe dans ces mesures.
+//!   le texte reprend tant que sa fin tombe dans ces mesures ;
+//! - `20.3` : le troisième temps de la mesure 20 ;
+//! - `21.2.3` : le troisième quart du deuxième temps de la mesure 21.
 
 use crate::form::MAX_SONG_BARS;
 use crate::program::ProgramError;
@@ -39,17 +42,56 @@ pub struct CueRun {
     pub length: f64,
 }
 
-/// Mesures où le départ d'un motif est donné.
+/// Un endroit du morceau : la mesure, comptée de zéro, puis les quarts de
+/// temps depuis son début.
+type Place = (u64, u64);
+
+/// Quarts de temps dans un temps.
+const QUARTERS: u64 = 4;
+/// Marge sur une position, en temps.
+const NEAR: f64 = 1e-9;
+
+/// Endroits où le départ d'un motif est donné.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Cues {
-    /// Suites de mesures, comptées de zéro : de la première comprise à la
-    /// dernière non comprise. Triées, sans recouvrement ni contact.
-    zones: Vec<(u64, u64)>,
+    /// Suites, du début compris à la fin non comprise. Triées.
+    zones: Vec<(Place, Place)>,
+}
+
+/// L'endroit `beats`, en temps, dans un morceau aux mesures de `bar` temps.
+fn place(beats: f64, bar: f64) -> Place {
+    let bars = (beats.max(0.0) / bar + NEAR).floor();
+    let quarters = ((beats.max(0.0) - bars * bar) * QUARTERS as f64).round();
+    (bars as u64, quarters.max(0.0) as u64)
+}
+
+/// L'endroit `place`, en temps.
+fn beats((bars, quarters): Place, bar: f64) -> f64 {
+    bars as f64 * bar + quarters as f64 / QUARTERS as f64
+}
+
+/// Unité dans laquelle un endroit s'écrit.
+#[derive(Clone, Copy, PartialEq)]
+enum Unit {
+    Bar,
+    Beat,
+    Quarter,
+}
+
+/// Écrit l'unité `unit` qui commence à `place`, comptée de 1.
+fn word((bar, quarters): Place, unit: Unit) -> String {
+    let (beat, quarter) = (quarters / QUARTERS + 1, quarters % QUARTERS + 1);
+    match unit {
+        Unit::Bar => format!("{}", bar + 1),
+        Unit::Beat => format!("{}.{beat}", bar + 1),
+        Unit::Quarter => format!("{}.{beat}.{quarter}", bar + 1),
+    }
 }
 
 impl Cues {
-    /// Lit des départs : des mesures comptées de 1, seules (`3`) ou en
-    /// suites (`5-12`), séparées par des espaces ou des virgules.
+    /// Lit des départs : des mesures comptées de 1 (`3`), des temps
+    /// (`3.2`) ou des quarts de temps (`3.2.4`), seuls ou en suites
+    /// (`5-12`, `3.2-3.4`), séparés par des espaces ou des virgules.
     pub fn parse(text: &str) -> Result<Self, ProgramError> {
         let mut cues = Self::default();
         let mut offset = 0;
@@ -65,23 +107,61 @@ impl Cues {
                 span: span.clone(),
                 message: message.to_owned(),
             };
-            let bar = |text: &str| match text.parse::<u64>() {
-                Ok(bar) if (1..=MAX_SONG_BARS).contains(&bar) => Ok(bar - 1),
-                Ok(_) => Err(error(&format!(
-                    "une mesure se compte de 1 à {MAX_SONG_BARS}"
-                ))),
-                Err(_) => Err(error(
-                    "un départ est une mesure (« 3 ») ou une suite de mesures (« 5-12 »)",
-                )),
+            // Début et fin de l'unité écrite : la mesure, le temps ou le
+            // quart de temps.
+            let unit = |text: &str| -> Result<(Place, Place), ProgramError> {
+                let wrong = || {
+                    error(
+                        "un départ est une mesure (« 3 »), un temps (« 3.2 »), un quart de \
+                         temps (« 3.2.4 ») ou une suite (« 5-12 »)",
+                    )
+                };
+                let mut parts = text.split('.').map(|part| part.parse::<u64>().ok());
+                let numbers = [
+                    parts.next().flatten(),
+                    parts.next().flatten(),
+                    parts.next().flatten(),
+                ];
+                if parts.next().is_some()
+                    || text.split('.').count() != numbers.iter().flatten().count()
+                {
+                    return Err(wrong());
+                }
+                let Some(bar) = numbers[0] else {
+                    return Err(wrong());
+                };
+                if !(1..=MAX_SONG_BARS).contains(&bar) {
+                    return Err(error(&format!(
+                        "une mesure se compte de 1 à {MAX_SONG_BARS}"
+                    )));
+                }
+                let bar = bar - 1;
+                match (numbers[1], numbers[2]) {
+                    (None, _) => Ok(((bar, 0), (bar + 1, 0))),
+                    (Some(beat), _) if !(1..=64).contains(&beat) => {
+                        Err(error("un temps se compte à partir de 1"))
+                    }
+                    (Some(beat), None) => {
+                        let start = (beat - 1) * QUARTERS;
+                        Ok(((bar, start), (bar, start + QUARTERS)))
+                    }
+                    (Some(_), Some(quarter)) if !(1..=QUARTERS).contains(&quarter) => {
+                        Err(error("un quart de temps se compte de 1 à 4"))
+                    }
+                    (Some(beat), Some(quarter)) => {
+                        let start = (beat - 1) * QUARTERS + quarter - 1;
+                        Ok(((bar, start), (bar, start + 1)))
+                    }
+                }
             };
             let (first, last) = match word.split_once('-') {
-                Some((first, last)) => (bar(first)?, bar(last)?),
-                None => (bar(word)?, bar(word)?),
+                Some((first, last)) => (unit(first)?.0, unit(last)?.1),
+                None => unit(word)?,
             };
-            if last < first {
+            if last <= first {
                 return Err(error("la suite finit avant de commencer"));
             }
-            cues.add(first, last + 1);
+            cues.add(first, last);
         }
         Ok(cues)
     }
@@ -91,9 +171,35 @@ impl Cues {
         let words: Vec<String> = self
             .zones
             .iter()
-            .map(|&(start, end)| match end - start {
-                1 => format!("{}", start + 1),
-                _ => format!("{}-{end}", start + 1),
+            .map(|&(start, end)| {
+                let (bar, at) = start;
+                // Une seule unité s'écrit d'un mot.
+                if at == 0 && end == (bar + 1, 0) {
+                    return word(start, Unit::Bar);
+                }
+                if at % QUARTERS == 0 && end == (bar, at + QUARTERS) {
+                    return word(start, Unit::Beat);
+                }
+                if end == (bar, at + 1) {
+                    return word(start, Unit::Quarter);
+                }
+                // Sinon, de l'unité la plus large qui commence là à la
+                // dernière qui finit à la fin.
+                let first = match at {
+                    0 => Unit::Bar,
+                    at if at % QUARTERS == 0 => Unit::Beat,
+                    _ => Unit::Quarter,
+                };
+                let last = match end {
+                    (bar, 0) => word((bar.saturating_sub(1), 0), Unit::Bar),
+                    // Un temps entamé avant le début ne se nomme pas : son
+                    // dernier quart, lui, est tout entier dans la suite.
+                    (bar, to) if to % QUARTERS == 0 && (bar, to - QUARTERS) >= start => {
+                        word((bar, to - QUARTERS), Unit::Beat)
+                    }
+                    (bar, to) => word((bar, to - 1), Unit::Quarter),
+                };
+                format!("{}-{last}", word(start, first))
             })
             .collect();
         words.join(" ")
@@ -103,24 +209,40 @@ impl Cues {
         self.zones.is_empty()
     }
 
-    /// Suites de mesures où le départ est donné, comptées de zéro : de la
-    /// première comprise à la dernière non comprise.
-    pub fn zones(&self) -> &[(u64, u64)] {
-        &self.zones
+    /// Suites où le départ est donné, en temps, dans un morceau aux mesures
+    /// de `bar` temps : du début compris à la fin non comprise, triées,
+    /// celles qui se touchent réunies.
+    pub fn spans(&self, bar: f64) -> Vec<(f64, f64)> {
+        let limit = MAX_SONG_BARS as f64 * bar;
+        let mut spans: Vec<(f64, f64)> = self
+            .zones
+            .iter()
+            .map(|&(start, end)| (beats(start, bar), beats(end, bar).min(limit)))
+            .filter(|(start, end)| end > start)
+            .collect();
+        spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut merged: Vec<(f64, f64)> = Vec::with_capacity(spans.len());
+        for (start, end) in spans {
+            match merged.last_mut() {
+                Some(last) if start <= last.1 + NEAR => last.1 = last.1.max(end),
+                _ => merged.push((start, end)),
+            }
+        }
+        merged
     }
 
-    /// Suite qui contient la mesure `bar`, comptée de zéro.
-    pub fn zone_at(&self, bar: u64) -> Option<(u64, u64)> {
-        let zones = self.zones.iter().copied();
-        zones
+    /// Suite qui contient l'instant `at`, en temps.
+    pub fn span_at(&self, at: f64, bar: f64) -> Option<(f64, f64)> {
+        let spans = self.spans(bar);
+        spans
             .into_iter()
-            .find(|&(start, end)| (start..end).contains(&bar))
+            .find(|&(start, end)| start <= at + NEAR && at + NEAR < end)
     }
 
-    /// Donne le départ de la mesure `start` à la mesure `end` non comprise :
-    /// les suites qu'elle touche se fondent avec elle.
-    fn add(&mut self, start: u64, end: u64) {
-        let (mut start, mut end) = (start, end.min(MAX_SONG_BARS));
+    /// Donne le départ de `start` à `end` non compris : les suites qu'il
+    /// touche se fondent avec lui.
+    fn add(&mut self, start: Place, end: Place) {
+        let (mut start, mut end) = (start, end.min((MAX_SONG_BARS, 0)));
         if end <= start {
             return;
         }
@@ -145,19 +267,35 @@ impl Cues {
         all
     }
 
-    /// Un clic sur la mesure `bar` : il y pose un départ, ou retire la suite
-    /// qui s'y trouve.
-    pub fn toggle(&mut self, bar: u64) {
-        match self.zone_at(bar) {
-            Some(zone) => self.zones.retain(|other| *other != zone),
-            None => self.add(bar, bar + 1),
-        }
+    /// Ces départs, récrits pour des mesures de `bar` temps : les suites
+    /// qui se touchent réunies.
+    fn tidy(&mut self, bar: f64) {
+        let spans = self.spans(bar);
+        self.zones = spans
+            .into_iter()
+            .map(|(start, end)| (place(start, bar), place(end, bar)))
+            .collect();
     }
 
-    /// Un glisser de la mesure `from` à la mesure `to`, dans un sens ou dans
-    /// l'autre : le départ est donné sur toutes ces mesures.
-    pub fn stretch(&mut self, from: u64, to: u64) {
-        self.add(from.min(to), from.max(to) + 1);
+    /// Un clic sur la case qui va de `from` à `to`, en temps : il y pose un
+    /// départ, ou retire la suite qui s'y trouve.
+    pub fn toggle(&mut self, from: f64, to: f64, bar: f64) {
+        self.tidy(bar);
+        match self.span_at(from, bar) {
+            Some((start, _)) => {
+                let start = place(start, bar);
+                self.zones.retain(|zone| zone.0 != start);
+            }
+            None => self.add(place(from, bar), place(to, bar)),
+        }
+        self.tidy(bar);
+    }
+
+    /// Un glisser de `from` à `to`, en temps : le départ est donné sur
+    /// tout ce qui les sépare.
+    pub fn stretch(&mut self, from: f64, to: f64, bar: f64) {
+        self.add(place(from.min(to), bar), place(from.max(to), bar));
+        self.tidy(bar);
     }
 
     /// Textes lancés par ces seuls départs, jusqu'à la mesure `until` non
@@ -169,9 +307,9 @@ impl Cues {
     pub fn runs(&self, texts: &[CueText], length: f64, bar: f64, until: u64) -> Vec<CueRun> {
         let mut runs = Vec::new();
         let mut free = 0.0f64;
-        for &(start, end) in &self.zones {
-            let mut at = (start as f64 * bar).max(free);
-            let end = end.min(until) as f64 * bar;
+        for (start, end) in self.spans(bar) {
+            let mut at = start.max(free);
+            let end = end.min(until as f64 * bar);
             while at < end - 1e-9 {
                 let (offset, length) = text_at(texts, at, bar).unwrap_or((0.0, length));
                 let length = length.max(1e-3);
@@ -204,7 +342,7 @@ mod tests {
     #[test]
     fn cues_are_read_and_written_as_bars_counted_from_one() {
         let cues = Cues::parse("17, 1  5-12").unwrap();
-        assert_eq!(cues.zones(), [(0, 1), (4, 12), (16, 17)]);
+        assert_eq!(cues.spans(4.0), [(0.0, 4.0), (16.0, 48.0), (64.0, 68.0)]);
         assert_eq!(cues.write(), "1 5-12 17");
         assert_eq!(Cues::parse(&cues.write()).unwrap(), cues);
         assert!(Cues::parse("").unwrap().is_empty());
@@ -218,14 +356,56 @@ mod tests {
     #[test]
     fn a_click_sets_or_removes_a_cue_and_a_drag_stretches_it() {
         let mut cues = Cues::default();
-        cues.toggle(4);
-        cues.stretch(11, 8);
+        cues.toggle(16.0, 20.0, 4.0);
+        cues.stretch(48.0, 32.0, 4.0);
         assert_eq!(cues.write(), "5 9-12");
         // Un clic dans une suite la retire entière.
-        cues.toggle(9);
+        cues.toggle(36.0, 40.0, 4.0);
         assert_eq!(cues.write(), "5");
-        cues.stretch(4, 6);
+        cues.stretch(16.0, 28.0, 4.0);
         assert_eq!(cues.write(), "5-7");
+    }
+
+    #[test]
+    fn cues_are_set_down_to_a_quarter_of_a_beat() {
+        // Le troisième temps de la mesure 2, puis du dernier quart du
+        // premier temps de la mesure 3 à la fin de son deuxième temps.
+        let cues = Cues::parse("2.3 3.1.4-3.2").unwrap();
+        assert_eq!(cues.spans(4.0), [(6.0, 7.0), (8.75, 10.0)]);
+        assert_eq!(cues.write(), "2.3 3.1.4-3.2");
+        for text in [
+            "1",
+            "2.1",
+            "2.1.1",
+            "2.4.4",
+            "1-2.2",
+            "2.3-4",
+            "1.2.2-1.2.3",
+            "3.2-3.4",
+        ] {
+            assert_eq!(Cues::parse(text).unwrap().write(), text);
+        }
+        // En trois temps, les mesures sont plus courtes.
+        assert_eq!(
+            Cues::parse("2 3.2").unwrap().spans(3.0),
+            [(3.0, 6.0), (7.0, 8.0)]
+        );
+        // Un clic à la division : un demi-temps, puis son voisin, qui s'y
+        // joint ; un clic dessus retire le tout.
+        let mut cues = Cues::default();
+        cues.toggle(4.5, 5.0, 4.0);
+        assert_eq!(cues.write(), "2.1.3-2.1.4");
+        cues.toggle(5.0, 5.5, 4.0);
+        assert_eq!(cues.write(), "2.1.3-2.2.2");
+        cues.toggle(5.25, 5.5, 4.0);
+        assert!(cues.is_empty());
+        // La fin d'une mesure rejoint la suivante.
+        let mut cues = Cues::parse("1.4 2").unwrap();
+        cues.stretch(3.0, 3.5, 4.0);
+        assert_eq!(cues.write(), "1.4-2");
+        for text in ["1.0", "1.2.5", "1.2.3.4", "1.", ".2", "2.1-1"] {
+            assert!(Cues::parse(text).is_err(), "{text}");
+        }
     }
 
     #[test]

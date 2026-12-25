@@ -129,6 +129,8 @@ struct Track {
     runs: Vec<CueRun>,
     /// Bande son : la piste montre son volume plutôt que des notes.
     sound: Option<SoundCurve>,
+    /// Division où un départ de la piste prend effet, en temps.
+    grain: f64,
     /// La ligne est l'en-tête d'un groupe de pistes : son numéro.
     head: Option<u32>,
     /// La piste est dans ce groupe, dont elle reçoit ces départs.
@@ -441,6 +443,7 @@ fn tracks(
             texts,
             runs,
             sound,
+            grain: node.cue_grain(form.1.bar()),
             head: None,
             member: None,
         });
@@ -492,6 +495,7 @@ fn arrange(patch: &Patch, shown: Vec<Track>, form: &Form) -> Vec<Track> {
             texts: Vec::new(),
             runs: Vec::new(),
             sound: None,
+            grain: form.bar(),
             head: Some(group.id),
             member: None,
         });
@@ -561,8 +565,9 @@ enum Spot {
     Section(usize),
     /// Une mesure, comptée à partir de 0.
     Bar(u64),
-    /// Une mesure d'une piste qui attend son départ : la piste, la mesure.
-    Cue(usize, u64),
+    /// Une case d'une piste qui attend son départ : la piste, puis le début
+    /// et la fin de la case, en temps.
+    Cue(usize, f64, f64),
     Mute(usize),
     Solo(usize),
     /// Le nom d'une piste.
@@ -572,9 +577,9 @@ enum Spot {
 /// Glisser en cours dans la frise.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Gesture {
-    /// Dans une piste qui attend son départ : la piste, et la mesure où le
-    /// glisser a commencé.
-    Cue(usize, u64),
+    /// Dans une piste qui attend son départ : la piste, et la case où le
+    /// glisser a commencé, en temps.
+    Cue(usize, f64, f64),
     /// Sur le nom d'une piste, pour la déplacer.
     Track(usize),
 }
@@ -582,8 +587,8 @@ pub(crate) enum Gesture {
 /// Ce qu'un glisser en cours ferait s'il s'arrêtait là.
 #[derive(Clone, Copy)]
 enum Pending {
-    /// Le départ de la piste, tenu d'une mesure à une autre.
-    Cue(usize, u64, u64),
+    /// Le départ de la piste, tenu d'un instant à un autre, en temps.
+    Cue(usize, f64, f64),
     /// La ligne, glissée devant celle de ce rang (ou après la dernière), le
     /// pointeur sur cette ligne-ci.
     Track(usize, usize, Option<usize>),
@@ -602,9 +607,15 @@ struct Layout {
     bar: f64,
     tracks: usize,
     sections: bool,
-    /// Pistes qui attendent leur départ : on le pose dans leurs mesures.
-    cued: Vec<bool>,
+    /// Pistes qui attendent leur départ : la case où on le pose, en temps.
+    /// C'est la division de la piste, ou la mesure quand la frise est trop
+    /// petite pour la viser.
+    cells: Vec<Option<f64>>,
 }
+
+/// Plus petite case où poser un départ, en points : en dessous, la frise
+/// le pose à la mesure.
+const CUE_CELL: f32 = 5.0;
 
 impl Layout {
     /// Bord gauche des mesures.
@@ -644,6 +655,17 @@ impl Layout {
         (slot as usize).min(self.tracks)
     }
 
+    /// Case de la piste `row` sous l'abscisse `x` : son début et sa fin, en
+    /// temps, ramenés dans le morceau. La grille repart à chaque mesure.
+    fn cell_at(&self, row: usize, x: f32) -> Option<(f64, f64)> {
+        let cell = (*self.cells.get(row)?)?;
+        let bar = self.bar_at(x) as f64 * self.bar;
+        let beats = f64::from((x - self.lanes_left()) / self.bar_width) * self.bar;
+        let inside = (beats - bar).clamp(0.0, self.bar - 1e-6);
+        let from = bar + (inside / cell + 1e-9).floor() * cell;
+        Some((from, (from + cell).min(bar + self.bar)))
+    }
+
     /// Mesure sous l'abscisse `x`, ramenée dans le morceau.
     fn bar_at(&self, x: f32) -> u64 {
         let bar = ((x - self.lanes_left()) / self.bar_width).floor().max(0.0);
@@ -674,8 +696,8 @@ impl Layout {
         if self.sections && at.y < self.pinned.y + HEADER {
             return form.part_at(bar).map(|(rank, _)| Spot::Section(rank));
         }
-        if let Some(row) = row.filter(|row| self.cued[*row]) {
-            return Some(Spot::Cue(row, bar));
+        if let Some((row, (from, to))) = row.and_then(|row| Some((row, self.cell_at(row, at.x)?))) {
+            return Some(Spot::Cue(row, from, to));
         }
         Some(Spot::Bar(bar))
     }
@@ -779,7 +801,17 @@ impl PatchEditor {
                 bar: form.bar(),
                 tracks: shown.len(),
                 sections: !form.is_empty(),
-                cued: shown.iter().map(|track| track.cues.is_some()).collect(),
+                cells: shown
+                    .iter()
+                    .map(|track| {
+                        let fits =
+                            track.grain / form.bar() * f64::from(bar_width) >= f64::from(CUE_CELL);
+                        track.cues.as_ref().map(|_| match fits {
+                            true => track.grain,
+                            false => form.bar(),
+                        })
+                    })
+                    .collect(),
             };
             let hovered = response.hover_pos().and_then(|at| layout.spot(at, &form));
             // Un glisser dans une piste qui attend son départ : le départ est
@@ -789,7 +821,7 @@ impl PatchEditor {
                 let origin = ui.input(|i| i.pointer.press_origin());
                 let spot = origin.and_then(|at| layout.spot(at, &form));
                 self.timeline_drag = match spot {
-                    Some(Spot::Cue(row, bar)) => Some(Gesture::Cue(row, bar)),
+                    Some(Spot::Cue(row, from, to)) => Some(Gesture::Cue(row, from, to)),
                     Some(Spot::Name(row)) => Some(Gesture::Track(row)),
                     _ => None,
                 };
@@ -797,8 +829,9 @@ impl PatchEditor {
             let pointer = response.interact_pointer_pos();
             let pending =
                 match (self.timeline_drag, pointer) {
-                    (Some(Gesture::Cue(row, from)), Some(at)) if row < shown.len() => {
-                        Some(Pending::Cue(row, from, layout.bar_at(at.x)))
+                    (Some(Gesture::Cue(row, from, to)), Some(at)) if row < shown.len() => {
+                        let (start, end) = layout.cell_at(row, at.x).unwrap_or((from, to));
+                        Some(Pending::Cue(row, from.min(start), to.max(end)))
                     }
                     (Some(Gesture::Track(row)), Some(at)) if row < shown.len() => Some(
                         Pending::Track(row, layout.slot_at(at.y), layout.row_at(at.y)),
@@ -829,16 +862,23 @@ impl PatchEditor {
                     Spot::Bar(bar) => {
                         format!("Cliquer : placer la lecture à la mesure {}.", bar + 1)
                     }
-                    Spot::Cue(row, bar) => {
+                    Spot::Cue(row, from, to) => {
                         let cues = shown[*row].cues.as_ref();
-                        let action = match cues.and_then(|cues| cues.zone_at(*bar)) {
+                        let bar = form.bar();
+                        let action = match cues.and_then(|cues| cues.span_at(*from, bar)) {
                             Some(_) => "retirer ce départ".to_owned(),
-                            None => format!("donner le départ à la mesure {}", bar + 1),
+                            None => {
+                                let mut here = Cues::default();
+                                here.stretch(*from, *to, bar);
+                                format!("donner le départ en {}", here.write())
+                            }
                         };
                         format!(
                             "{} attend son départ. Cliquer : {action}. Glisser : tenir le \
-                             départ sur plusieurs mesures, le texte y reprend. Pour placer la \
-                             lecture, cliquer dans la règle des mesures.",
+                             départ plus longtemps, le texte y reprend. La « Granularité » \
+                             du module dit où un départ peut tomber ; grossir la frise pour \
+                             viser les plus fines. Pour placer la lecture, cliquer dans la \
+                             règle des mesures.",
                             shown[*row].title
                         )
                     }
@@ -884,7 +924,7 @@ impl PatchEditor {
             // Clic droit sur une ligne : grouper, sortir du groupe, renommer.
             if response.secondary_clicked() {
                 let row = match spot {
-                    Some(Spot::Name(row) | Spot::Cue(row, _)) => Some(row),
+                    Some(Spot::Name(row) | Spot::Cue(row, ..)) => Some(row),
                     Some(Spot::Mute(row) | Spot::Solo(row)) => Some(row),
                     _ => response
                         .interact_pointer_pos()
@@ -1002,7 +1042,7 @@ impl PatchEditor {
         match dropped {
             Some(Pending::Cue(row, from, to)) => {
                 if let Some(mut cues) = shown[row].cues.clone() {
-                    cues.stretch(from, to);
+                    cues.stretch(from, to, form.bar());
                     if set_cues(patch, &shown[row], &cues) {
                         changes.push(Change::Structure);
                     }
@@ -1030,9 +1070,9 @@ impl PatchEditor {
             }
         }
         match clicked {
-            Some(Spot::Cue(row, bar)) => {
+            Some(Spot::Cue(row, from, to)) => {
                 if let Some(mut cues) = shown[row].cues.clone() {
-                    cues.toggle(bar);
+                    cues.toggle(from, to, form.bar());
                     if set_cues(patch, &shown[row], &cues) {
                         changes.push(Change::Structure);
                     }
@@ -1478,9 +1518,10 @@ impl PatchEditor {
                 continue;
             };
             let top = layout.row_top(row);
-            let band = |from: u64, to: u64, strength: f32| {
-                let left = layout.x_of(from as f64 * beats_per_bar);
-                let right = layout.x_of(to as f64 * beats_per_bar);
+            let song = layout.bars as f64 * beats_per_bar;
+            let band = |from: f64, to: f64, strength: f32| {
+                let left = layout.x_of(from);
+                let right = layout.x_of(to.min(song)).max(left + 4.0);
                 let zone = Rect::from_min_max(
                     pos2(left + 1.0, top + 1.5),
                     pos2(right - 1.0, top + ROW - 1.5),
@@ -1491,17 +1532,22 @@ impl PatchEditor {
             };
             // Les départs de son groupe, en retrait derrière les siens.
             if let Some((_, group)) = &track.member {
-                for &(start, end) in group.zones() {
-                    band(start, end.min(layout.bars), 0.45);
+                for (start, end) in group.spans(beats_per_bar) {
+                    band(start, end, 0.45);
                 }
             }
-            for &(start, end) in cues.zones() {
-                band(start, end.min(layout.bars), 1.0);
+            for (start, end) in cues.spans(beats_per_bar) {
+                band(start, end, 1.0);
             }
             if let Some(Pending::Cue(dragged, from, to)) = pending
                 && dragged == row
             {
-                band(from.min(to), from.max(to) + 1, 0.6);
+                band(from, to, 0.6);
+            } else if let Some(Spot::Cue(over, from, to)) = hovered
+                && *over == row
+            {
+                // La case visée, avant le clic.
+                band(*from, *to, 0.25);
             }
         }
         // Boucle de lecture : ses mesures éclairées.
@@ -1971,6 +2017,31 @@ mod tests {
         assert_eq!(cues(&patch, bass), "5");
         editor.undo(&mut patch);
         assert_eq!(cues(&patch, bass), "5 7-9");
+
+        // Au temps : la frise pose le départ sur le temps visé, et un
+        // glisser le tient jusqu'au temps où il s'arrête.
+        patch.set_cues(bass, "").unwrap();
+        patch.set_param(bass, "grain", 2.0).unwrap();
+        editor.rebuild(&patch);
+        let width = bar("6") - bar("5");
+        assert!(width / 4.0 >= CUE_CELL, "{width}");
+        let beat = |number: &str, beat: f32| bar(number) + (beat - 0.5) * width / 4.0;
+        click(&ctx, &mut editor, &mut patch, pos2(beat("5", 3.0), waiting));
+        assert_eq!(cues(&patch, bass), "5.3");
+        let (from, to) = (pos2(beat("7", 4.0), waiting), pos2(beat("8", 2.0), waiting));
+        draw(
+            &ctx,
+            &mut editor,
+            &mut patch,
+            vec![Event::PointerMoved(from)],
+        );
+        draw(&ctx, &mut editor, &mut patch, vec![button(from, true)]);
+        draw(&ctx, &mut editor, &mut patch, vec![Event::PointerMoved(to)]);
+        draw(&ctx, &mut editor, &mut patch, vec![Event::PointerMoved(to)]);
+        draw(&ctx, &mut editor, &mut patch, vec![button(to, false)]);
+        assert_eq!(cues(&patch, bass), "5.3 7.4-8.2");
+        click(&ctx, &mut editor, &mut patch, pos2(beat("8", 1.0), waiting));
+        assert_eq!(cues(&patch, bass), "5.3");
     }
 
     #[test]

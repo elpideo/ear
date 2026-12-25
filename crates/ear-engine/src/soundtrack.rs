@@ -350,11 +350,10 @@ impl Module for Soundtrack {
                 false => transport.beats + beats_per_sample * i as f64,
             };
             if self.cued {
-                // Le départ lance le son au début d'une mesure. Le son
-                // compte pour des mesures entières : un départ encore donné
-                // après lui le relance au début d'une mesure, jamais au
-                // milieu.
-                let bar = self.cue.bar();
+                // Le départ lance le son sur une division. Le son compte
+                // pour des divisions entières : un départ encore donné
+                // après lui le relance sur une division, jamais entre deux.
+                let bar = self.cue.grain();
                 let bars = (total * beats_per_second / bar - 1e-9).ceil().max(1.0);
                 let at = self.cue.position(beats, playing, bars * bar);
                 let restarted = match (at, self.run) {

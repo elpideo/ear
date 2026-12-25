@@ -717,6 +717,7 @@ const SEQUENCER_PARAMS: &[Param] = &[
     Param::choice("accent", "Accent", SEQUENCER_ACCENTS, 0),
     CUED,
     START,
+    CUE_GRAIN,
 ];
 /// Pas accentués du séquenceur, dans l'ordre des valeurs du paramètre
 /// `accent` : ils jouent à pleine force, les autres à la vélocité réglée.
@@ -743,6 +744,7 @@ const PIANO_ROLL_PARAMS: &[Param] = &[
     Param::choice("voices", "Voix", &["1", "2", "4", "6", "8"], 2).structural(),
     CUED,
     START,
+    CUE_GRAIN,
 ];
 
 /// Ports des modules « Entrées » et « Sorties » des anciens groupes, avant
@@ -834,11 +836,26 @@ const PATTERN_PARAMS: &[Param] = &[
     Param::continuous("human", "Humain", 0.0, 1.0, 0.0, "", Linear).structural(),
     CUED,
     START,
+    CUE_GRAIN,
 ];
 /// Le module ne joue que sur un départ (voir [`crate::Cues`]) ; et ce
 /// départ, donné tant que le réglage est à « Oui ».
 const CUED: Param = Param::choice("cued", "Attend le départ", NO_YES, 0).structural();
 const START: Param = Param::choice("start", "Départ", NO_YES, 0);
+/// Divisions où un départ prend effet, dans l'ordre des valeurs du réglage
+/// `grain` : en temps, sauf la dernière, la mesure.
+pub const CUE_GRAINS: &[&str] = &[
+    "1/4 temps",
+    "1/2 temps",
+    "Temps",
+    "2 temps",
+    "4 temps",
+    "Mesure",
+];
+/// Longueur de ces divisions, en temps ; `None` : la mesure.
+pub const CUE_GRAIN_BEATS: [Option<f64>; 6] =
+    [Some(0.25), Some(0.5), Some(1.0), Some(2.0), Some(4.0), None];
+const CUE_GRAIN: Param = Param::choice("grain", "Granularité", CUE_GRAINS, 5).structural();
 
 /// Plus longue partie d'un fichier que joue une « Bande son », en secondes.
 pub const SOUNDTRACK_SECONDS: f32 = 1800.0;
@@ -858,6 +875,7 @@ const SOUNDTRACK_PARAMS: &[Param] = &[
     CUED,
     START,
     SOUND_SPEED,
+    CUE_GRAIN,
 ];
 const SOUND_OFFSET: Param = Param::continuous(
     "offset",
@@ -921,6 +939,7 @@ const PERCUSSION_PARAMS: &[Param] = &[
     Param::continuous("human", "Humain", 0.0, 1.0, 0.0, "", Linear).structural(),
     CUED,
     START,
+    CUE_GRAIN,
 ];
 
 /// Réglages de l'instrument. En changer demande de charger ses sons : le
@@ -958,6 +977,7 @@ const MICROPHONE_PARAMS: &[Param] = &[
     CUED,
     START,
     SOUND_SPEED,
+    CUE_GRAIN,
 ];
 /// Réglages du transcripteur : le niveau sous lequel il n'entend rien, et le
 /// temps qu'une hauteur doit tenir pour devenir une note.
@@ -982,6 +1002,7 @@ const RECORDER_PARAMS: &[Param] = &[
     CUED,
     START,
     SOUND_SPEED,
+    CUE_GRAIN,
     Param::continuous(
         "render",
         "Durée du rendu",
