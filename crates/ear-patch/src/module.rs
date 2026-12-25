@@ -857,6 +857,7 @@ const SOUNDTRACK_PARAMS: &[Param] = &[
     SOUND_LOOP,
     CUED,
     START,
+    SOUND_SPEED,
 ];
 const SOUND_OFFSET: Param = Param::continuous(
     "offset",
@@ -875,6 +876,10 @@ const SOUND_FADE_IN: Param =
 const SOUND_FADE_OUT: Param =
     Param::continuous("fade_out", "Fondu de sortie", 0.0, 60.0, 0.0, "s", Linear).structural();
 const SOUND_LOOP: Param = Param::choice("loop", "Boucle", NO_YES, 0).structural();
+/// Vitesse de lecture : le son dure moins ou plus longtemps, à la même
+/// hauteur.
+const SOUND_SPEED: Param =
+    Param::continuous("speed", "Vitesse", 0.25, 4.0, 1.0, "×", Logarithmic).structural();
 
 /// Nombre de sinusoïdes du module « Harmoniques », fondamentale comprise.
 /// Leurs niveaux sont ses premiers réglages.
@@ -952,6 +957,7 @@ const MICROPHONE_PARAMS: &[Param] = &[
     SOUND_LOOP,
     CUED,
     START,
+    SOUND_SPEED,
 ];
 /// Réglages du transcripteur : le niveau sous lequel il n'entend rien, et le
 /// temps qu'une hauteur doit tenir pour devenir une note.
@@ -975,6 +981,7 @@ const RECORDER_PARAMS: &[Param] = &[
     SOUND_LOOP,
     CUED,
     START,
+    SOUND_SPEED,
     Param::continuous(
         "render",
         "Durée du rendu",

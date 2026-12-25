@@ -4,24 +4,46 @@
 use crate::Node;
 
 /// Partie jouée d'un fichier son, en secondes.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SoundRegion {
     /// Silence laissé avant le son.
     pub lead: f64,
     /// Début du son dans le fichier.
     pub skip: f64,
-    /// Durée jouée du fichier.
+    /// Durée jouée du fichier, et ses fondus : comptés dans le fichier, ils
+    /// passent plus ou moins vite selon la vitesse.
     pub length: f64,
     pub fade_in: f64,
     pub fade_out: f64,
     /// Arrivé à la fin, le tout reprend.
     pub looped: bool,
+    /// Vitesse de lecture : à 2, le son dure deux fois moins longtemps.
+    pub speed: f64,
+}
+
+impl Default for SoundRegion {
+    fn default() -> Self {
+        Self {
+            lead: 0.0,
+            skip: 0.0,
+            length: 0.0,
+            fade_in: 0.0,
+            fade_out: 0.0,
+            looped: false,
+            speed: 1.0,
+        }
+    }
 }
 
 impl SoundRegion {
+    /// Temps que met le son à passer, à sa vitesse.
+    pub fn played(&self) -> f64 {
+        self.length / self.speed
+    }
+
     /// Durée du tout : le silence, puis le son.
     pub fn total(&self) -> f64 {
-        self.lead + self.length
+        self.lead + self.played()
     }
 
     /// Fin de la partie jouée, dans le fichier.
@@ -32,7 +54,7 @@ impl SoundRegion {
     /// Volume à l'instant `at`, compté depuis le début du silence : zéro
     /// avant le son et après lui, et les fondus entre les deux.
     pub fn gain(&self, at: f64) -> f32 {
-        let inside = at - self.lead;
+        let inside = (at - self.lead) * self.speed;
         if inside < 0.0 || inside >= self.length {
             return 0.0;
         }
@@ -50,7 +72,7 @@ impl SoundRegion {
     /// Instant du fichier joué à l'instant `at`, compté depuis le début du
     /// silence.
     pub fn file_time(&self, at: f64) -> f64 {
-        self.skip + at - self.lead
+        self.skip + (at - self.lead) * self.speed
     }
 }
 
@@ -97,7 +119,17 @@ impl Node {
             fade_in: param("fade_in").clamp(0.0, length),
             fade_out: param("fade_out").clamp(0.0, length),
             looped: param("loop") >= 0.5,
+            speed: Self::sound_speed(self.param("speed")),
         })
+    }
+
+    /// Vitesse de lecture d'après le réglage « Vitesse » : sans lui, ou
+    /// hors de sa plage, celle du fichier.
+    pub fn sound_speed(param: Option<f32>) -> f64 {
+        match param {
+            Some(speed) if speed.is_finite() && speed > 0.0 => f64::from(speed).clamp(0.25, 4.0),
+            _ => 1.0,
+        }
     }
 }
 
@@ -129,6 +161,33 @@ mod tests {
             .unwrap();
         assert!(patch.plays_sound(mic) && patch.plays_sound(recorder));
         assert!(!patch.plays_sound(out));
+    }
+
+    #[test]
+    fn a_faster_soundtrack_lasts_less_and_plays_the_same_part() {
+        let mut patch = Patch::new();
+        let track = patch.add_node(ModuleKind::Soundtrack, [0.0, 0.0]);
+        for (param, value) in [
+            ("offset", -1.0),
+            ("length", 4.0),
+            ("fade_out", 2.0),
+            ("speed", 2.0),
+        ] {
+            patch.set_param(track, param, value).unwrap();
+        }
+        let node = patch.node(track).unwrap();
+        let region = node.sound_region(Some(10.0)).unwrap();
+        // Une seconde de silence, puis quatre secondes du fichier en deux.
+        assert_eq!((region.played(), region.total()), (2.0, 3.0));
+        assert_eq!(region.file_time(2.0), 2.0);
+        // Le fondu, compté dans le fichier, passe deux fois plus vite.
+        assert_eq!(region.gain(2.0), 1.0);
+        assert_eq!(region.gain(2.5), 0.5);
+        assert_eq!(region.gain(3.0), 0.0);
+        // À 120, trois secondes : six temps sur la frise.
+        assert_eq!(node.played_beats(&patch.form(), 120.0), 6.0);
+        // Sans le réglage, la vitesse du fichier.
+        assert_eq!(crate::Node::sound_speed(None), 1.0);
     }
 
     #[test]

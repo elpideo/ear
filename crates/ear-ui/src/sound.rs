@@ -129,6 +129,11 @@ pub(crate) fn sound_audition(
     let source = patch.subpatch(path)?.node(node)?;
     let region = source.sound_region(Some(file))?;
     let level = source.param("level").unwrap_or(1.0);
+    // Le résultat s'écoute à sa vitesse ; le fichier, à la sienne.
+    let speed = match play {
+        SoundPlay::Result => region.speed,
+        SoundPlay::From(_) | SoundPlay::Grain(_) => 1.0,
+    };
     let (offset, length, fade_in, fade_out) = match play {
         SoundPlay::Result => (region.skip, region.length, region.fade_in, region.fade_out),
         SoundPlay::From(at) => (at.max(0.0), (file - at.max(0.0)).max(0.0), 0.0, 0.0),
@@ -145,6 +150,7 @@ pub(crate) fn sound_audition(
         ("length", length),
         ("fade_in", fade_in),
         ("fade_out", fade_out),
+        ("speed", speed),
     ];
     for (param, value) in settings {
         out.set_param(track, param, value as f32).ok()?;
@@ -155,7 +161,7 @@ pub(crate) fn sound_audition(
             .ok()?;
     }
     Some(Audition {
-        length: length * f64::from(patch.tempo()) / 60.0,
+        length: length / speed * f64::from(patch.tempo()) / 60.0,
         patch: out,
         sound: AuditionSound::File,
         looping: false,
@@ -323,7 +329,7 @@ impl PatchEditor {
         let heard = self.audition_playhead.map(|beats| beats * 60.0 / tempo);
         match (played, heard) {
             (Some(SoundPlay::From(start)), Some(at)) => window.center = start + at,
-            (Some(SoundPlay::Result), Some(at)) => window.center = region.skip + at,
+            (Some(SoundPlay::Result), Some(at)) => window.center = region.skip + at * region.speed,
             _ => {}
         }
         window.center = window.center.clamp(-lead, seconds.max(0.0));

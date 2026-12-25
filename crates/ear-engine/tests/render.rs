@@ -1526,6 +1526,61 @@ fn a_microphone_and_a_recorder_play_back_what_they_recorded() {
 }
 
 #[test]
+fn a_faster_or_slower_soundtrack_keeps_its_pitch() {
+    // Deux secondes d'un la grave, 220 Hz.
+    let path = std::env::temp_dir().join(format!("ear-speed-{}.wav", std::process::id()));
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: 48_000,
+        bits_per_sample: 32,
+        sample_format: hound::SampleFormat::Float,
+    };
+    let mut writer = hound::WavWriter::create(&path, spec).unwrap();
+    for frame in 0..96_000 {
+        let phase = std::f32::consts::TAU * 220.0 * frame as f32 / 48_000.0;
+        writer.write_sample(0.5 * phase.sin()).unwrap();
+    }
+    writer.finalize().unwrap();
+
+    let mut patch = Patch::new();
+    let track = patch.add_node(ModuleKind::Soundtrack, [0.0, 0.0]);
+    let out = patch.add_node(ModuleKind::Output, [300.0, 0.0]);
+    patch.set_param(out, "volume", 1.0).unwrap();
+    patch
+        .set_sample(track, Some(path.display().to_string()))
+        .unwrap();
+    patch
+        .connect(PortRef::new(track, "out"), PortRef::new(out, "in"))
+        .unwrap();
+    let playing = Transport {
+        playing: true,
+        tempo: 120.0,
+        beats: 0.0,
+    };
+    // Passages par zéro en montant, par seconde : la hauteur.
+    let pitch = |sound: &[f32]| {
+        let rising = sound.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0);
+        rising.count() as f32 * 48_000.0 / sound.len() as f32
+    };
+    for (speed, lasts) in [(2.0, 1.0), (0.5, 4.0), (1.5, 2.0 / 1.5)] {
+        patch.set_param(track, "speed", speed).unwrap();
+        let [sound, _] = ear_engine::render_stereo(&patch, 48_000, 5.0, &[], playing).unwrap();
+        // Le son dure moins ou plus longtemps…
+        let end = (lasts * 48_000.0) as usize;
+        assert_eq!(peak(&sound[end + 480..]), 0.0, "vitesse {speed}");
+        let heard = &sound[4_800..end - 4_800];
+        // … à la même hauteur, et sans trou ni bosse d'un grain à l'autre.
+        let pitch = pitch(heard);
+        assert!((pitch - 220.0).abs() < 3.0, "vitesse {speed} : {pitch} Hz");
+        for window in heard.chunks(480) {
+            let level = peak(window);
+            assert!((0.4..0.6).contains(&level), "vitesse {speed} : {level}");
+        }
+    }
+    std::fs::remove_file(&path).ok();
+}
+
+#[test]
 fn a_soundtrack_plays_its_file_in_time_with_the_song() {
     // Deux secondes : une rampe à gauche, la même à l'envers à droite.
     let path = std::env::temp_dir().join(format!("ear-track-{}.wav", std::process::id()));

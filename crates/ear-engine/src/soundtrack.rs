@@ -17,6 +17,90 @@ use crate::effects::Module;
 /// en temps.
 const JUMP: f64 = 0.5;
 
+/// Durée d'un grain de l'étirement, en secondes : deux grains se
+/// recouvrent toujours, l'un s'efface pendant que l'autre monte.
+const GRAIN: f64 = 0.02;
+/// Plus grand écart cherché de part et d'autre de l'endroit où un grain
+/// devrait commencer, en secondes : assez pour une période des voix graves.
+const REACH: f64 = 0.01;
+/// Pas de la première recherche, et un échantillon sur combien est comparé.
+const COARSE: i64 = 4;
+
+/// Lecture à une autre vitesse sans changer la hauteur : le son est coupé
+/// en grains joués tels quels, pris plus ou moins loin les uns des autres
+/// dans le fichier, et chacun commence là où il prolonge le mieux le
+/// précédent.
+#[derive(Clone, Copy, Debug)]
+struct Stretch {
+    /// Instant du fichier où commencent le grain qui s'efface et celui qui
+    /// monte.
+    fading: f64,
+    rising: f64,
+    /// Temps écoulé depuis le début du grain qui monte.
+    phase: f64,
+    /// Rien n'est en cours : le prochain grain part de l'instant demandé.
+    fresh: bool,
+}
+
+impl Stretch {
+    const fn new() -> Self {
+        Self {
+            fading: 0.0,
+            rising: 0.0,
+            phase: 0.0,
+            fresh: true,
+        }
+    }
+}
+
+/// Début de grain, près de `wanted`, qui prolonge le mieux ce que le
+/// fichier joue à partir de `follows` ; les deux en secondes.
+fn aligned(sound: &ear_sound::Sound, follows: f64, wanted: f64) -> f64 {
+    let rate = f64::from(sound.rate);
+    let grain = (GRAIN * rate) as i64;
+    let reach = (REACH * rate) as i64;
+    let (target, nominal) = (
+        (follows * rate).round() as i64,
+        (wanted * rate).round() as i64,
+    );
+    let frames = sound.left.len() as i64;
+    let mono = |index: i64| match index >= 0 && index < frames {
+        true => sound.left[index as usize] + sound.right[index as usize],
+        false => 0.0,
+    };
+    // Ressemblance du grain qui commencerait en `start`, un échantillon
+    // sur `every` : la corrélation, rapportée à sa propre force.
+    let likeness = |start: i64, every: i64| {
+        let (mut dot, mut energy) = (0.0f32, 1e-9f32);
+        let mut i = 0;
+        while i < grain {
+            let (a, b) = (mono(target + i), mono(start + i));
+            dot += a * b;
+            energy += b * b;
+            i += every;
+        }
+        dot / energy.sqrt()
+    };
+    let mut best = (likeness(nominal, COARSE), nominal);
+    let mut shift = -reach;
+    while shift <= reach {
+        let score = likeness(nominal + shift, COARSE);
+        if score > best.0 {
+            best = (score, nominal + shift);
+        }
+        shift += COARSE;
+    }
+    let coarse = best.1;
+    best.0 = likeness(coarse, 2);
+    for shift in 1 - COARSE..COARSE {
+        let score = likeness(coarse + shift, 2);
+        if score > best.0 {
+            best = (score, coarse + shift);
+        }
+    }
+    best.1 as f64 / rate
+}
+
 /// Ce que fait le module en plus de jouer son fichier.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Role {
@@ -59,6 +143,8 @@ pub(crate) struct Soundtrack {
     fade_out: f64,
     looped: bool,
     cued: bool,
+    speed: f64,
+    stretch: Stretch,
     /// Ce qui est joué du fichier, d'après ces réglages et sa durée.
     region: SoundRegion,
     pub cue: Cue,
@@ -86,6 +172,8 @@ impl Soundtrack {
             fade_out: 0.0,
             looped: false,
             cued: false,
+            speed: 1.0,
+            stretch: Stretch::new(),
             region: SoundRegion::default(),
             cue: Cue::default(),
             clock: ClockReader::default(),
@@ -116,7 +204,39 @@ impl Soundtrack {
             fade_in: self.fade_in.clamp(0.0, length),
             fade_out: self.fade_out.clamp(0.0, length),
             looped: self.looped,
+            speed: self.speed,
         };
+    }
+
+    /// Les deux canaux à l'instant joué `self.cursor`, à une autre vitesse
+    /// que celle du fichier ; `step` : le temps d'un échantillon.
+    fn stretched(&mut self, step: f64) -> (f32, f32) {
+        let wanted = self.region.file_time(self.cursor);
+        let mut stretch = self.stretch;
+        if stretch.fresh {
+            // Le premier grain prolonge le fichier lui-même : le son
+            // commence net.
+            stretch = Stretch {
+                fading: wanted - GRAIN,
+                rising: wanted,
+                phase: 0.0,
+                fresh: false,
+            };
+        } else if stretch.phase >= GRAIN {
+            let follows = stretch.rising + GRAIN;
+            stretch.fading = stretch.rising;
+            stretch.phase -= GRAIN;
+            stretch.rising = match self.sound.as_deref() {
+                Some(loaded) => aligned(&loaded.sound, follows, wanted),
+                None => wanted,
+            };
+        }
+        let rise = (0.5 - 0.5 * (std::f64::consts::PI * stretch.phase / GRAIN).cos()) as f32;
+        let (fl, fr) = self.frame(stretch.fading + GRAIN + stretch.phase);
+        let (rl, rr) = self.frame(stretch.rising + stretch.phase);
+        stretch.phase += step;
+        self.stretch = stretch;
+        (fl + (rl - fl) * rise, fr + (rr - fr) * rise)
     }
 
     /// Les deux canaux du fichier à l'instant `at`, en secondes.
@@ -150,6 +270,7 @@ impl Module for Soundtrack {
             5 => self.looped = value >= 0.5,
             6 => self.cued = value >= 0.5,
             7 => self.cue.set_live(value >= 0.5),
+            8 => self.speed = ear_patch::Node::sound_speed(Some(value)),
             _ => {}
         }
         self.update();
@@ -169,6 +290,7 @@ impl Module for Soundtrack {
         self.sounding = old.sounding;
         self.previous = old.previous;
         self.run = old.run;
+        self.stretch = old.stretch;
     }
 
     fn reset(&mut self) {
@@ -177,6 +299,7 @@ impl Module for Soundtrack {
         self.sounding = false;
         self.previous = None;
         self.run = None;
+        self.stretch = Stretch::new();
     }
 
     fn process(
@@ -241,6 +364,7 @@ impl Module for Soundtrack {
                 };
                 if let (Some(at), true) = (at, restarted) {
                     self.cursor = at / beats_per_second;
+                    self.stretch.fresh = true;
                 }
                 if restarted {
                     self.sounding = true;
@@ -260,12 +384,16 @@ impl Module for Soundtrack {
                 if !followed {
                     self.cursor = beats / beats_per_second;
                     self.sounding = true;
+                    self.stretch.fresh = true;
                 }
                 self.previous = Some(beats);
             }
             if self.sounding && self.cursor >= total {
                 match self.looped && !self.cued && total > 0.0 {
-                    true => self.cursor %= total,
+                    true => {
+                        self.cursor %= total;
+                        self.stretch.fresh = true;
+                    }
                     false => self.sounding = false,
                 }
             }
@@ -273,8 +401,12 @@ impl Module for Soundtrack {
             let level = self.level.next();
             let gain = self.region.gain(self.cursor) * level * self.active.next();
             let (l, r) = match gain > 0.0 {
-                true => self.frame(self.region.file_time(self.cursor)),
-                false => (0.0, 0.0),
+                true if self.speed == 1.0 => self.frame(self.region.file_time(self.cursor)),
+                true => self.stretched(step),
+                false => {
+                    self.stretch.fresh = true;
+                    (0.0, 0.0)
+                }
             };
             *left = l * gain;
             *right = r * gain;

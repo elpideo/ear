@@ -305,7 +305,8 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
              suit la lecture quand on la déplace. « Début » dit où il commence dans le \
              fichier ; négatif, c'est un silence laissé avant lui, d'une mesure au plus. \
              « Durée » dit ce qui en est joué : d'office, jusqu'à la fin du fichier. Les \
-             deux fondus adoucissent son entrée et sa sortie. « ▶ » l'écoute seul, sans le \
+             deux fondus adoucissent son entrée et sa sortie. « Vitesse » le fait passer \
+             plus ou moins vite, à la même hauteur. « ▶ » l'écoute seul, sans le \
              reste du patch. « ✏ Éditer… » ouvre la bande : elle défile sous une tête de \
              lecture fixe, on la glisse en l'écoutant, on la grossit à la molette, et \
              « Placer le début » et « Placer la fin » retiennent l'endroit ; « Écouter le \
@@ -1306,6 +1307,12 @@ pub(crate) fn param_help(kind: ModuleKind, param: &str) -> Option<&'static str> 
             | ModuleKind::Distortion,
             "level",
         ) => "Volume en sortie.",
+        (kind, "speed") if kind.plays_sound() => {
+            "Vitesse de lecture, sans changer la hauteur : à 2, le son passe deux fois \
+             plus vite et dure deux fois moins longtemps ; à 0,5, deux fois plus. « Début », \
+             « Durée » et les fondus se comptent toujours dans le fichier. Loin de 1, le \
+             son perd en netteté."
+        }
         (kind, "offset") if kind.plays_sound() => {
             "Où le son commence dans le fichier, en secondes. Négatif : le silence laissé \
              avant le son, d'une mesure au plus."
