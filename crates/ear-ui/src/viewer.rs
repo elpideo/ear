@@ -2319,7 +2319,7 @@ impl Viewer<'_> {
         };
         let small = |text: &str| egui::RichText::new(text).small();
         let mut rhythm = None;
-        let mut open_notes = false;
+        let (mut open_notes, mut close_notes) = (false, false);
         let (mut set_cued, mut set_start) = (None, None);
         let ribbon = self.ribbon(id);
         ui.add_space(4.0 * scale);
@@ -2334,12 +2334,19 @@ impl Viewer<'_> {
             if let Some((tempo, _)) = reading {
                 ui.label(small(&format!("▶ {tempo:.0} bpm")));
             }
-            if notes && rolled.is_none() {
-                let button = ui.small_button("Notes").on_hover_text(
-                    "Éditer les notes à la souris : hauteur et durée (Tab depuis le texte).\n\
-                     L'éditeur montre la section où se trouve le curseur.",
-                );
-                open_notes = button.clicked();
+            if notes {
+                let button = ui
+                    .selectable_label(rolled.is_some(), small("Notes"))
+                    .on_hover_text(
+                        "Ouvrir les notes dans une fenêtre, pour régler leur hauteur et leur \
+                         durée à la souris (Tab depuis le texte).\n\
+                         La fenêtre montre la section où se trouve le curseur.",
+                    );
+                match (button.clicked(), rolled.is_some()) {
+                    (true, true) => close_notes = true,
+                    (true, false) => open_notes = true,
+                    (false, _) => {}
+                }
             }
             if node.kind == ModuleKind::Percussion {
                 // Un rythme tout prêt remplace le texte (Annuler le rend).
@@ -2398,34 +2405,6 @@ impl Viewer<'_> {
         // Le champ ajoute 2 points de marge en haut et en bas de son texte.
         let most = stretched.map_or(PROGRAM_ROWS, |_| lines) as f32 * row_height + 4.0;
         ui.set_min_width(width);
-        if let Some(rank) = rolled {
-            let size = egui::vec2(width, most.max(crate::motif::HEIGHT * scale));
-            let sections = !sections.is_empty();
-            let accent = self.ribbon(id);
-            let form = self.form.1;
-            let action = crate::motif::motif_editor(
-                ui, motif, &applied, rank, sections, seed, form, size, scale, accent,
-            );
-            match action {
-                Some(crate::motif::MotifAction::Apply(text)) => {
-                    if self.patch.set_program(id, text).is_ok() {
-                        self.changes.push(Change::Structure);
-                    }
-                }
-                Some(crate::motif::MotifAction::Close) => {
-                    // Le texte reprend le clavier dès qu'il est redessiné.
-                    ui.data_mut(|d| {
-                        d.remove::<usize>(motif);
-                        d.insert_temp(motif.with("closed"), true);
-                    });
-                }
-                None => {}
-            }
-            self.set_cues(id, new_cues);
-            self.set_cue_params(id, module, set_cued, set_start);
-            self.set_cue_grain(id, module, new_grain);
-            return;
-        }
         // Le cadre entoure la partie visible : il ne défile pas avec le texte.
         let frame = ui.painter().add(egui::Shape::Noop);
         // L'ascenseur s'arrête au-dessus de la poignée.
@@ -2499,10 +2478,6 @@ impl Viewer<'_> {
         ui.spacing_mut().scroll = style;
         ui.visuals_mut().clip_rect_margin = margin;
         let (response, playing, cursor) = shown.inner;
-        let closed = ui.data_mut(|d| d.remove_temp::<bool>(motif.with("closed")));
-        if closed.is_some() {
-            response.request_focus();
-        }
         // Le texte suit la lecture : quand la note jouée change de ligne, le
         // champ défile jusqu'à elle. Entre-temps, la molette reste libre ; et
         // pendant la saisie, rien ne bouge.
@@ -2619,13 +2594,54 @@ impl Viewer<'_> {
         // était, même une fois le champ quitté.
         let place = memory.with("cursor");
         let cursor = cursor.or_else(|| ui.data(|d| d.get_temp::<usize>(place)));
-        // L'éditeur des notes s'ouvre sur un texte appliqué.
+        // La fenêtre des notes s'ouvre sur un texte appliqué ; ouverte, Tab
+        // lui donne le clavier, et elle suit le curseur de section en section.
         let opened = open_notes && applied_now;
-        if opened {
+        let mut rolled = rolled;
+        if opened || (rolled.is_some() && response.has_focus()) {
             let rank = ear_patch::motif_section_at(&draft, cursor.unwrap_or(0));
-            ui.data_mut(|d| d.insert_temp(motif, rank));
-            crate::motif::open(ui, motif);
+            match (rolled.replace(rank), opened) {
+                (None, _) => crate::motif::open(ui, motif),
+                (Some(_), true) => crate::motif::focus(ui, motif),
+                (Some(_), false) => {}
+            }
         }
+        if let Some(rank) = rolled.filter(|_| !close_notes) {
+            let program = self.patch.node(id).map(|node| node.program().to_owned());
+            let program = program.unwrap_or_default();
+            let sections = !sections.is_empty();
+            let (accent, form) = (self.ribbon(id), self.form.1);
+            let mut open = true;
+            let action = crate::motif::window(ui.ctx(), motif, &mut open, |ui| {
+                crate::motif::motif_editor(ui, motif, &program, rank, sections, seed, form, accent)
+            });
+            match action.flatten() {
+                Some(crate::motif::MotifAction::Apply(text)) => {
+                    if self.patch.set_program(id, text.clone()).is_ok() {
+                        // Le champ montre ce qui vient d'être écrit.
+                        draft = text;
+                        self.changes.push(Change::Structure);
+                    }
+                }
+                Some(crate::motif::MotifAction::Sound(note)) => {
+                    self.changes.push(Change::Sound { node: id, note });
+                }
+                Some(crate::motif::MotifAction::Text) => response.request_focus(),
+                Some(crate::motif::MotifAction::Close) => {
+                    open = false;
+                    response.request_focus();
+                }
+                None => {}
+            }
+            rolled = rolled.filter(|_| open);
+        } else {
+            rolled = None;
+        }
+        let applied_now = self.patch.node(id).is_some_and(|n| n.program() == draft);
+        ui.data_mut(|d| match rolled {
+            Some(rank) => d.insert_temp(motif, rank),
+            None => d.remove::<usize>(motif),
+        });
         // Pas d'appel au contexte dans `data_mut` : il est verrouillé.
         let focused = response.has_focus() && !opened;
         ui.data_mut(|d| {

@@ -67,6 +67,9 @@ pub enum Change {
     /// L'écoute d'une phrase seule commence, change ou s'arrête : voir
     /// [`PatchEditor::audition`].
     Audition,
+    /// Le « Motif » `node` fait entendre cette note seule : celle qu'on
+    /// déplace dans son éditeur.
+    Sound { node: NodeId, note: u8 },
 }
 
 /// Phrase qu'on écoute seule, depuis son module « Phrases ».

@@ -1,6 +1,6 @@
-//! Éditeur des notes d'un motif, ouvert depuis son texte : le texte où se
-//! trouvait le curseur (une section, ou ce qui précède la première), déroulé
-//! sur sa boucle comme il serait joué. Glisser une note de haut en bas change
+//! Éditeur des notes d'un motif, ouvert depuis son texte dans une fenêtre à
+//! part : le texte où se trouve le curseur (une section, ou ce qui précède la
+//! première), déroulé sur sa boucle comme il serait joué. Glisser une note de haut en bas change
 //! sa hauteur, de gauche à droite sa durée `:d` ; le rythme, lui, ne s'écrit
 //! que dans le texte. Chaque geste réécrit un seul mot du texte, qui reste la
 //! seule source : un mot joué plusieurs fois (`c3*4`) change partout.
@@ -10,15 +10,15 @@ use std::ops::Range;
 use ear_patch::{Form, MotifNote, MotifSection, note_name, set_motif_duration, set_motif_pitch};
 use egui::{
     Align, Align2, Color32, CursorIcon, EventFilter, FontId, Id, Key, Layout, Modifiers, Pos2,
-    Rect, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
+    Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
 };
 
 /// Hauteur d'une rangée (un demi-ton), avant mise à l'échelle.
 const CELL_HEIGHT: f32 = 7.0;
 /// Rangées de la grille : toutes les notes MIDI.
 const ROWS: usize = 128;
-/// Hauteur visible de la grille, au moins.
-pub(crate) const HEIGHT: f32 = 140.0;
+/// Échelle de la grille dans sa fenêtre.
+const SCALE: f32 = 1.4;
 /// Largeur d'un temps, au moins : au-delà de la largeur offerte, la grille
 /// défile.
 const BEAT_WIDTH: f32 = 24.0;
@@ -35,7 +35,11 @@ const LONGEST: f64 = 16.0;
 pub(crate) enum MotifAction {
     /// Le texte du motif, une note réécrite.
     Apply(String),
-    /// Revenir au texte.
+    /// Faire entendre cette note : celle qu'on déplace.
+    Sound(u8),
+    /// Rendre le clavier au texte, la fenêtre restant ouverte.
+    Text,
+    /// Fermer la fenêtre.
     Close,
 }
 
@@ -65,6 +69,8 @@ struct Gesture {
     candidate: Option<String>,
     /// Ce qu'il règle, en clair, près du pointeur.
     readout: String,
+    /// La dernière hauteur qu'il a fait entendre.
+    sounded: Option<u8>,
 }
 
 /// Mémoire d'egui où est noté l'éditeur qui a le clavier.
@@ -85,6 +91,33 @@ pub(crate) fn open(ui: &Ui, memory: Id) {
         d.insert_temp(memory.with("fresh"), true);
         d.remove::<Gesture>(memory.with("gesture"));
     });
+    focus(ui, memory);
+}
+
+/// Demande à l'éditeur de mémoire `memory`, déjà ouvert, de prendre le
+/// clavier.
+pub(crate) fn focus(ui: &Ui, memory: Id) {
+    ui.data_mut(|d| d.insert_temp(memory.with("focus"), true));
+}
+
+/// Fenêtre de l'éditeur, de mémoire `memory` : à son ouverture, la moitié
+/// basse de l'écran. Elle se déplace et s'étire ; `open` passe à `false`
+/// quand elle est fermée.
+pub(crate) fn window<R>(
+    ctx: &egui::Context,
+    memory: Id,
+    open: &mut bool,
+    contents: impl FnOnce(&mut Ui) -> R,
+) -> Option<R> {
+    let screen = ctx.screen_rect();
+    let half = Rect::from_min_max(pos2(screen.left(), screen.center().y), screen.max);
+    egui::Window::new("Notes du motif")
+        .id(memory.with("window"))
+        .open(open)
+        .collapsible(false)
+        .default_rect(half.shrink(8.0))
+        .show(ctx, contents)
+        .and_then(|shown| shown.inner)
 }
 
 /// Hauteur à laquelle mène un glissé de `dy` points vers le bas depuis
@@ -137,9 +170,10 @@ fn is_black(note: u8) -> bool {
 }
 
 /// Affiche l'éditeur du texte de rang `rank` (voir
-/// [`ear_patch::motif_section_at`]) du motif `text`, dans un cadre de taille
-/// `size`. `sections` : le motif est écrit par sections. Renvoie le geste
-/// fait : une note réécrite, ou le retour au texte (Tab, Échap ou le bouton).
+/// [`ear_patch::motif_section_at`]) du motif `text`, dans toute la place
+/// offerte. `sections` : le motif est écrit par sections. Renvoie le geste
+/// fait : une note réécrite, une note à faire entendre, le clavier rendu au
+/// texte (Tab) ou la fermeture (Échap).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn motif_editor(
     ui: &mut Ui,
@@ -149,10 +183,9 @@ pub(crate) fn motif_editor(
     sections: bool,
     seed: u64,
     form: &Form,
-    size: Vec2,
-    scale: f32,
     accent: Color32,
 ) -> Option<MotifAction> {
+    let scale = SCALE;
     let gesture_id = memory.with("gesture");
     // Un geste commencé sur un autre texte (une annulation) est oublié.
     let mut gesture = ui
@@ -163,20 +196,14 @@ pub(crate) fn motif_editor(
     let small = |text: &str| egui::RichText::new(text).small();
     let mut action = None;
     ui.allocate_ui_with_layout(
-        vec2(size.x, ui.spacing().interact_size.y),
+        vec2(ui.available_width(), ui.spacing().interact_size.y),
         Layout::left_to_right(Align::Center),
         |ui| {
             if let Ok(section) = &section {
-                ui.label(small(&title(section, sections)).weak());
+                ui.label(small(&title(section, sections)).strong());
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let back = ui.small_button("Texte");
-                if back
-                    .on_hover_text("Revenir au texte (Tab ou Échap)")
-                    .clicked()
-                {
-                    action = Some(MotifAction::Close);
-                }
+                ui.label(small("Tab : le texte · Échap : fermer").weak());
             });
         },
     );
@@ -188,12 +215,14 @@ pub(crate) fn motif_editor(
         }
     };
 
+    let size = ui.available_size().max(vec2(80.0, 40.0));
     let cell = CELL_HEIGHT * scale;
     let beats = section.cycles as f64 * section.bar;
     let beat = (size.x / beats as f32).max(BEAT_WIDTH * scale);
     let grid = vec2(beat * beats as f32, cell * ROWS as f32);
     let top_of = |note: u8| (ROWS - 1 - usize::from(note)) as f32 * cell;
     let fresh = ui.data_mut(|d| d.remove_temp::<bool>(memory.with("fresh")));
+    let focus = ui.data_mut(|d| d.remove_temp::<bool>(memory.with("focus")));
     let style = std::mem::replace(
         &mut ui.spacing_mut().scroll,
         egui::style::ScrollStyle {
@@ -242,7 +271,7 @@ pub(crate) fn motif_editor(
         let pointer = ui.input(|i| i.pointer.interact_pos());
 
         // Le clavier : pris à l'ouverture et au clic, rendu par Tab ou Échap.
-        if fresh.is_some() || response.clicked() || response.drag_started() {
+        if focus.is_some() || response.clicked() || response.drag_started() {
             response.request_focus();
         }
         if response.has_focus() {
@@ -254,11 +283,22 @@ pub(crate) fn motif_editor(
             ui.memory_mut(|m| m.set_focus_lock_filter(response.id, filter));
             ui.data_mut(|d| d.insert_temp(keyboard(), response.id));
             let pressed = |key| ui.input_mut(|i| i.consume_key(Modifiers::NONE, key));
-            if pressed(Key::Tab) || pressed(Key::Escape) {
+            if pressed(Key::Tab) {
+                action = Some(MotifAction::Text);
+            } else if pressed(Key::Escape) {
                 action = Some(MotifAction::Close);
             }
         }
 
+        // Un clic sur une note la fait entendre.
+        if response.clicked()
+            && let Some(pos) = pointer
+        {
+            let (beat, pitch) = place(pos);
+            if note_at(&section.notes, beat, pitch).is_some() {
+                action = Some(MotifAction::Sound(pitch));
+            }
+        }
         // Le geste : commencé sur une note qui s'écrit ici.
         if response.drag_started() {
             let origin = ui.input(|i| i.pointer.press_origin()).or(pointer);
@@ -279,6 +319,7 @@ pub(crate) fn motif_editor(
                     kind: on_edge(note, origin).then_some(Kind::Length),
                     candidate: None,
                     readout: String::new(),
+                    sounded: None,
                 });
         }
         if let (Some(gesture), Some(pos), true) = (&mut gesture, pointer, response.dragged()) {
@@ -294,6 +335,10 @@ pub(crate) fn motif_editor(
                     let moved = (note != gesture.note)
                         .then(|| set_motif_pitch(&gesture.text, span, note))
                         .flatten();
+                    // Chaque hauteur traversée s'entend.
+                    if gesture.sounded.replace(note) != Some(note) {
+                        action = Some(MotifAction::Sound(note));
+                    }
                     (moved, note_name(note))
                 }
                 Some(Kind::Length) => {
@@ -460,7 +505,7 @@ pub(crate) fn motif_editor(
                      durée (:d), sans déplacer les autres.\n\
                      Un mot joué plusieurs fois change partout. En gris : les notes d'une phrase \
                      appelée.\n\
-                     Tab ou Échap : revenir au texte."
+                     Tab : revenir au texte ; Échap : fermer."
                 .to_owned(),
         };
         if gesture.is_none() {

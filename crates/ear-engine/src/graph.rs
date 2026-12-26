@@ -1047,6 +1047,16 @@ impl CompiledGraph {
         }
     }
 
+    /// Fait entendre `note` seule par le « Motif » `node`, sur sa première
+    /// voix, pendant `samples` échantillons.
+    pub(crate) fn sound(&mut self, node: NodeId, note: u8, samples: u32) {
+        let index = self.index_of(node.0);
+        let voice = index.and_then(|index| self.nodes[index].processors.first_mut());
+        if let Some(voice) = voice {
+            voice.sound(note, samples);
+        }
+    }
+
     /// Règle le paramètre piloté par la macro `index` ; `normalized` est la
     /// position de la macro, de 0 à 1.
     pub(crate) fn set_macro(&mut self, index: usize, normalized: f32) {

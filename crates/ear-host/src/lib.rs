@@ -30,6 +30,7 @@ pub fn forward_changes(
             Change::NoteOff(note) => handle.note_off(note),
             Change::AllNotesOff => handle.all_notes_off(),
             Change::Seek(beats) => handle.seek(beats),
+            Change::Sound { node, note } => handle.sound_note(node, note),
             _ => Ok(()),
         };
     }

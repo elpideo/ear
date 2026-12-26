@@ -67,7 +67,12 @@ enum Message {
     /// Métronome : la longueur d'un temps et celle d'une mesure, en temps du
     /// tempo. `None` : il se tait.
     Metronome(Option<(f64, f64)>),
+    /// Une note à faire entendre seule par un « Motif ».
+    Sound(NodeId, u8),
 }
+
+/// Durée de la note qu'un « Motif » fait entendre seule, en secondes.
+const SOUNDED: f32 = 0.3;
 
 /// Durée du clic du métronome, en secondes, et le temps qu'il met à
 /// s'éteindre.
@@ -247,6 +252,15 @@ impl EngineHandle {
     pub fn midi(&mut self, message: MidiMessage) -> Result<(), EngineError> {
         self.messages
             .push(Message::Midi(message))
+            .map_err(|_| EngineError::QueueFull)
+    }
+
+    /// Fait entendre `note` seule par le « Motif » `node`, un court instant,
+    /// à travers ce qui est câblé après lui : ce que joue son éditeur quand
+    /// une note y est déplacée.
+    pub fn sound_note(&mut self, node: NodeId, note: u8) -> Result<(), EngineError> {
+        self.messages
+            .push(Message::Sound(node, note))
             .map_err(|_| EngineError::QueueFull)
     }
 
@@ -699,6 +713,12 @@ impl Engine {
                 }
                 Ok(Message::End(end)) => {
                     self.song_end = end.filter(|end| end.is_finite() && *end > 0.0);
+                }
+                Ok(Message::Sound(node, note)) => {
+                    let samples = (SOUNDED * self.sample_rate) as u32;
+                    if let Some(graph) = &mut self.current {
+                        graph.sound(node, note, samples);
+                    }
                 }
                 Ok(Message::Metronome(grid)) => {
                     self.metronome.grid = grid.filter(|(step, bar)| *step > 0.0 && *bar >= *step);

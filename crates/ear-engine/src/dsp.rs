@@ -547,9 +547,19 @@ pub(crate) struct PianoRoll {
     slot: Option<usize>,
     /// Départ qu'attend le « Motif », s'il en attend un.
     cue: Cue,
+    /// Note qu'on fait entendre seule, depuis l'éditeur du motif : sa
+    /// hauteur, les échantillons qui lui restent, et si elle vient d'être
+    /// demandée.
+    heard: Option<(u8, u32, bool)>,
 }
 
 impl PianoRoll {
+    /// Fait entendre `note` seule pendant `samples` échantillons, par-dessus
+    /// ce que le module joue.
+    pub fn sound(&mut self, note: u8, samples: u32) {
+        self.heard = Some((note, samples, true)).filter(|_| samples > 0);
+    }
+
     /// Piano roll de la voix `voice`, parmi `voices` ; `notes` est trié par
     /// début.
     pub fn new(notes: &[ClipNote], voice: usize, voices: usize) -> Self {
@@ -576,6 +586,7 @@ impl PianoRoll {
             transpose: 0.0,
             slot: None,
             cue: Cue::default(),
+            heard: None,
         }
     }
 
@@ -663,6 +674,18 @@ impl PianoRoll {
             };
             *pitch = self.pitch;
             self.playing = current;
+            // La note qu'on fait entendre passe devant : son gate retombe
+            // d'abord un échantillon, pour déclencher les enveloppes.
+            if let Some((note, left, fresh)) = self.heard {
+                self.pitch = (f32::from(note) + self.transpose - REFERENCE_NOTE) / 12.0;
+                self.velocity = 1.0;
+                *pitch = self.pitch;
+                *gate = if fresh { 0.0 } else { 1.0 };
+                if let Some(first) = extras.first_mut() {
+                    first[i] = self.velocity;
+                }
+                self.heard = (left > 1).then_some((note, left - 1, false));
+            }
         }
         if let (Some(slot), Some(meters)) = (self.slot, ctx.meters) {
             meters.set_pattern_position(slot, position.filter(|_| transport.playing));
@@ -1246,6 +1269,14 @@ impl Processor {
         }
     }
 
+    /// Fait entendre `note` seule par un « Motif » (voir
+    /// [`PianoRoll::sound`]) ; les autres modules l'ignorent.
+    pub fn sound(&mut self, note: u8, samples: u32) {
+        if let Processor::Pattern(roll) = self {
+            roll.sound(note, samples);
+        }
+    }
+
     pub fn set_param(&mut self, index: usize, value: f32) {
         with_module!(self, module => return module.set_param(index, value), _ => {});
         if let Processor::Sequencer(sequencer) = self {
@@ -1412,6 +1443,7 @@ impl Processor {
                 new.pitch = old.pitch;
                 new.velocity = old.velocity;
                 new.controls = old.controls;
+                new.heard = old.heard;
                 new.clock = old.clock.clone();
                 new.cue.adopt(&old.cue);
             }

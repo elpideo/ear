@@ -317,3 +317,30 @@ fn a_sectioned_pattern_follows_the_form_of_the_song() {
     let sound = play(&patch, 4.0);
     assert!(peak(&sound[2 * SR as usize + 4_800..]) > 0.05);
 }
+
+#[test]
+fn a_motif_sounds_a_note_alone_when_its_editor_asks() {
+    let patch = pattern_patch("c3", true);
+    let pattern = patch.nodes()[0].id;
+    let (mut handle, mut engine) = engine(SR as f32);
+    handle.set_patch(&patch).unwrap();
+    let hear = |engine: &mut ear_engine::Engine| {
+        let mut out = vec![0.0; SR as usize];
+        engine.process(&mut out);
+        out
+    };
+    // À l'arrêt, le motif se tait.
+    assert!(peak(&hear(&mut engine)) < 1e-4);
+    // Une note demandée : elle s'entend aussitôt, sans lancer la lecture,
+    // puis s'éteint.
+    handle.sound_note(pattern, 60).unwrap();
+    let sound = hear(&mut engine);
+    let struck = rms(&sound[..SR as usize / 4]);
+    assert!(struck > 0.001, "{struck}");
+    let after = hear(&mut engine);
+    assert!(rms(&after[SR as usize / 2..]) < struck / 10.0);
+    // Un autre module ne l'entend pas.
+    let other = patch.nodes()[1].id;
+    handle.sound_note(other, 60).unwrap();
+    assert!(rms(&hear(&mut engine)[SR as usize / 2..]) < struck / 10.0);
+}

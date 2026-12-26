@@ -3816,7 +3816,7 @@ fn the_notes_of_a_motif_are_dragged_in_an_editor_opened_from_its_text() {
     let mut step = |patch: &mut Patch, event| {
         frame_seen(&ctx, &mut editor, patch, none, vec![event]);
     };
-    // Un clic dans le texte, puis Tab : les notes, à la place du texte.
+    // Un clic dans le texte, puis Tab : les notes, dans leur fenêtre.
     let inside = field.left_top() + egui::vec2(12.0, 8.0);
     step(&mut patch, egui::Event::PointerMoved(inside));
     step(&mut patch, button(inside, true));
@@ -3860,11 +3860,22 @@ fn the_notes_of_a_motif_are_dragged_in_an_editor_opened_from_its_text() {
     // Ailleurs que sur une note, rien ne s'écrit.
     drag(&mut patch, at(1.0, 55), egui::vec2(0.0, -3.0 * cell));
     assert_eq!(patch.node(pattern).unwrap().program(), "d3 e3:d0.5");
-    // Tab rend le texte, et le clavier.
+    // Tab rend le clavier au texte, resté visible ; la fenêtre reste là.
     step(&mut patch, key(Key::Tab));
     step(&mut patch, egui::Event::PointerMoved(inside));
     step(&mut patch, egui::Event::PointerMoved(inside));
     assert!(!crate::motif::has_keyboard(&ctx));
     assert!(typing(&ctx), "le texte a repris le clavier");
     assert_eq!(patch.node(pattern).unwrap().program(), "d3 e3:d0.5");
+    // Tab de nouveau : le clavier retourne aux notes ; Échap les ferme.
+    step(&mut patch, key(Key::Tab));
+    step(&mut patch, egui::Event::PointerMoved(inside));
+    step(&mut patch, egui::Event::PointerMoved(inside));
+    assert!(crate::motif::has_keyboard(&ctx));
+    step(&mut patch, key(Key::Escape));
+    step(&mut patch, egui::Event::PointerMoved(inside));
+    step(&mut patch, egui::Event::PointerMoved(inside));
+    assert!(typing(&ctx), "fermée, la fenêtre rend le clavier au texte");
+    step(&mut patch, egui::Event::PointerMoved(inside));
+    assert!(!crate::motif::has_keyboard(&ctx));
 }
