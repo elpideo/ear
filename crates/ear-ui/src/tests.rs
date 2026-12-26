@@ -3778,3 +3778,93 @@ fn deleting_from_the_menu_takes_the_whole_selection() {
     let left: Vec<NodeId> = patch.nodes().iter().map(|n| n.id).collect();
     assert_eq!(left, nodes[..3]);
 }
+
+#[test]
+fn the_notes_of_a_motif_are_dragged_in_an_editor_opened_from_its_text() {
+    let mut patch = Patch::new();
+    let pattern = patch.add_node(ModuleKind::Pattern, [0.0, 0.0]);
+    patch.set_program(pattern, "c3 e3".to_owned()).unwrap();
+    let mut editor = editor(&patch);
+    let ctx = egui::Context::default();
+    let none = Modifiers::NONE;
+    for _ in 0..5 {
+        frame_seen(&ctx, &mut editor, &mut patch, none, Vec::new());
+    }
+    let seen = frame_seen(&ctx, &mut editor, &mut patch, none, Vec::new());
+    let frame = seen.frames[&pattern];
+    let dark = ctx.style().visuals.extreme_bg_color;
+    let field = seen
+        .rects
+        .iter()
+        .filter(|(rect, fill)| *fill == dark && frame.contains(rect.min))
+        .map(|(rect, _)| *rect)
+        .max_by(|a, b| a.area().total_cmp(&b.area()))
+        .expect("le champ est dessiné");
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: none,
+    };
+    let key = |key| egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: none,
+    };
+    let mut step = |patch: &mut Patch, event| {
+        frame_seen(&ctx, &mut editor, patch, none, vec![event]);
+    };
+    // Un clic dans le texte, puis Tab : les notes, à la place du texte.
+    let inside = field.left_top() + egui::vec2(12.0, 8.0);
+    step(&mut patch, egui::Event::PointerMoved(inside));
+    step(&mut patch, button(inside, true));
+    step(&mut patch, button(inside, false));
+    assert!(typing(&ctx), "le texte a le clavier");
+    step(&mut patch, key(Key::Tab));
+    step(&mut patch, egui::Event::PointerMoved(inside));
+    step(&mut patch, egui::Event::PointerMoved(inside));
+    assert!(crate::motif::has_keyboard(&ctx), "l'éditeur a le clavier");
+    assert!(!typing(&ctx));
+    let grid = ctx
+        .memory(|memory| memory.focused())
+        .and_then(|id| ctx.read_response(id))
+        .expect("la grille est dessinée")
+        .rect;
+    // Quatre temps en largeur, toutes les notes MIDI en hauteur.
+    let (beat, cell) = (grid.width() / 4.0, grid.height() / 128.0);
+    let at = |beat_at: f32, note: u8| {
+        let y = grid.top() + (127.5 - f32::from(note)) * cell;
+        egui::pos2(grid.left() + beat_at * beat, y)
+    };
+    let mut drag = |patch: &mut Patch, from: egui::Pos2, by: egui::Vec2| {
+        step(patch, egui::Event::PointerMoved(from));
+        step(patch, button(from, true));
+        for part in 1..=4 {
+            step(
+                patch,
+                egui::Event::PointerMoved(from + by * (part as f32 / 4.0)),
+            );
+        }
+        step(patch, button(from + by, false));
+        step(patch, egui::Event::PointerMoved(from + by));
+    };
+    // Vers le haut : la hauteur, deux demi-tons plus haut.
+    drag(&mut patch, at(0.5, 48), egui::vec2(0.0, -2.0 * cell));
+    assert_eq!(patch.node(pattern).unwrap().program(), "d3 e3");
+    // Vers la gauche : la durée, la moitié de son pas ; rien d'autre ne
+    // bouge.
+    drag(&mut patch, at(3.0, 52), egui::vec2(-beat, 0.0));
+    assert_eq!(patch.node(pattern).unwrap().program(), "d3 e3:d0.5");
+    // Ailleurs que sur une note, rien ne s'écrit.
+    drag(&mut patch, at(1.0, 55), egui::vec2(0.0, -3.0 * cell));
+    assert_eq!(patch.node(pattern).unwrap().program(), "d3 e3:d0.5");
+    // Tab rend le texte, et le clavier.
+    step(&mut patch, key(Key::Tab));
+    step(&mut patch, egui::Event::PointerMoved(inside));
+    step(&mut patch, egui::Event::PointerMoved(inside));
+    assert!(!crate::motif::has_keyboard(&ctx));
+    assert!(typing(&ctx), "le texte a repris le clavier");
+    assert_eq!(patch.node(pattern).unwrap().program(), "d3 e3:d0.5");
+}

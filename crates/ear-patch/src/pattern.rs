@@ -555,15 +555,15 @@ pub(crate) fn unfold_phrase(
     parse(text, 0, drums, bar, Some(phrases))
 }
 
-/// Lit et déroule un motif. Avec `phrases`, les appels `$nom` jouent leur
-/// phrase, et un nom inconnu est une erreur ; sans, ils restent muets.
-fn parse(
+/// Lit un motif et trouve ses notes, en cycles, sur le nombre de cycles au
+/// bout duquel il se répète. `None` : des phrases restées muettes empêchent
+/// de le dérouler, il se tait.
+fn unfold(
     text: &str,
     seed: u64,
     drums: bool,
-    bar: f64,
     phrases: Option<&Phrases>,
-) -> Result<Pattern, ProgramError> {
+) -> Result<Option<(Vec<Event>, u64)>, ProgramError> {
     let mut parser = Parser {
         text,
         position: 0,
@@ -579,11 +579,6 @@ fn parse(
     // Des phrases restées muettes, dont la longueur n'est pas connue : le
     // texte se lit, mais ses couches ne tombent plus forcément ensemble.
     let unknown = parser.unknown;
-    let silent = Pattern {
-        notes: Vec::new(),
-        cycles: 1,
-        bar,
-    };
     let whole = || {
         let start = text.len() - text.trim_start().len();
         start..text.trim_end().len().max(start)
@@ -593,7 +588,7 @@ fn parse(
         cycles = lcm(cycles, RANDOM_CYCLES);
     }
     if cycles > MAX_CYCLES && unknown {
-        return Ok(silent);
+        return Ok(None);
     }
     if cycles > MAX_CYCLES {
         return Err(ProgramError {
@@ -610,18 +605,37 @@ fn parse(
     };
     if !term.query(0.0, cycles as f64, &mut query) {
         if unknown {
-            return Ok(silent);
+            return Ok(None);
         }
         return Err(ProgramError {
             span: whole(),
             message: format!("motif trop dense : plus de {MAX_NOTES} notes par boucle"),
         });
     }
+    Ok(Some((query.out, cycles)))
+}
+
+/// Lit et déroule un motif. Avec `phrases`, les appels `$nom` jouent leur
+/// phrase, et un nom inconnu est une erreur ; sans, ils restent muets.
+fn parse(
+    text: &str,
+    seed: u64,
+    drums: bool,
+    bar: f64,
+    phrases: Option<&Phrases>,
+) -> Result<Pattern, ProgramError> {
+    let silent = Pattern {
+        notes: Vec::new(),
+        cycles: 1,
+        bar,
+    };
+    let Some((events, cycles)) = unfold(text, seed, drums, phrases)? else {
+        return Ok(silent);
+    };
     let beats = bar;
     // Une note longue (`:d` au-delà de 1) s'arrête à la fin de la boucle.
     let loop_end = cycles as f64;
-    let mut notes: Vec<PatternNote> = query
-        .out
+    let mut notes: Vec<PatternNote> = events
         .into_iter()
         .map(|e| {
             let duration = e.shape.duration.unwrap_or(1.0);
@@ -1579,6 +1593,202 @@ impl<'a> Parser<'a> {
             .collect();
         Ok(Term::Sequence(steps))
     }
+}
+
+/// Note d'un texte de motif déroulé pour son éditeur, en temps depuis le
+/// début du texte.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MotifNote {
+    pub start: f64,
+    /// Ce que la note sonne : son pas, à sa durée `:d`.
+    pub length: f64,
+    /// Longueur de son pas.
+    pub step: f64,
+    /// Sa durée `:d`, en part du pas (1 quand rien n'est écrit).
+    pub duration: f64,
+    /// Note MIDI.
+    pub note: u8,
+    /// Vélocité, de 0 à 1.
+    pub velocity: f32,
+    /// Place dans le texte du mot qui la donne.
+    pub span: Range<usize>,
+    /// La note vient d'une phrase appelée : elle ne s'écrit pas ici.
+    pub called: bool,
+}
+
+/// Texte d'un motif déroulé pour son éditeur : ce qui précède la première
+/// section, ou une section.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MotifSection {
+    /// Notes triées par début.
+    pub notes: Vec<MotifNote>,
+    /// Longueur de la boucle du texte, en cycles (mesures).
+    pub cycles: u64,
+    /// Longueur d'un cycle, en temps.
+    pub bar: f64,
+    /// Noms des sections qui jouent ce texte ; aucun pour ce qui précède la
+    /// première.
+    pub names: Vec<String>,
+}
+
+/// Rang du texte de `text` où se trouve `cursor` (en octets) : 0 pour ce qui
+/// précède la première section, puis 1 pour la première, et ainsi de suite.
+pub fn motif_section_at(text: &str, cursor: usize) -> usize {
+    let sections = pattern_sections(text);
+    let before = |block: &&SectionBlock| block.header.start <= cursor;
+    sections.blocks.iter().take_while(before).count()
+}
+
+/// Place et noms du texte de rang `rank` (voir [`motif_section_at`]) ; un
+/// rang qui n'existe plus donne ce qui précède la première section.
+fn motif_body(text: &str, rank: usize) -> (Range<usize>, Vec<String>) {
+    let mut sections = pattern_sections(text);
+    match rank.checked_sub(1).filter(|&at| at < sections.blocks.len()) {
+        Some(at) => {
+            let block = sections.blocks.swap_remove(at);
+            (block.body, block.names)
+        }
+        None => (sections.common, Vec::new()),
+    }
+}
+
+/// Déroule le texte de rang `rank` d'un motif, joué seul sur sa boucle : ce
+/// que montre son éditeur. Une phrase appelée que le morceau n'a pas reste
+/// muette.
+pub fn motif_section(
+    text: &str,
+    rank: usize,
+    seed: u64,
+    form: &Form,
+) -> Result<MotifSection, ProgramError> {
+    let (body, names) = motif_body(text, rank);
+    let bar = form.bar();
+    let read = |phrases| unfold(&text[body.clone()], seed, false, phrases);
+    let found = read(Some(&form.phrases)).or_else(|_| read(None));
+    let (events, cycles) = found
+        .map_err(|error| ProgramError {
+            span: error.span.start + body.start..error.span.end + body.start,
+            message: error.message,
+        })?
+        .unwrap_or((Vec::new(), 1));
+    let loop_end = cycles as f64;
+    let mut notes: Vec<MotifNote> = events
+        .into_iter()
+        .map(|e| {
+            let duration = e.shape.duration.unwrap_or(1.0);
+            let end = e.start + (e.end - e.start) * duration;
+            let span = e.span.start + body.start..e.span.end + body.start;
+            MotifNote {
+                start: e.start * bar,
+                length: (end.min(loop_end) - e.start) * bar,
+                step: (e.end - e.start) * bar,
+                duration,
+                note: e.note,
+                velocity: e.shape.velocity.unwrap_or(1.0) as f32,
+                called: text[span.clone()].starts_with('$'),
+                span,
+            }
+        })
+        .filter(|n| n.length > EPSILON)
+        .collect();
+    notes.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.note.cmp(&b.note)));
+    Ok(MotifSection {
+        notes,
+        cycles,
+        bar,
+        names,
+    })
+}
+
+/// Le mot `span` de `text` est une note écrite ici, qui peut être réécrite :
+/// ni l'appel d'une phrase, ni autre chose qu'une note.
+fn written_note(text: &str, span: &Range<usize>) -> bool {
+    let word = text.get(span.clone()).unwrap_or("");
+    word.starts_with(|c: char| c.is_ascii_alphanumeric())
+}
+
+/// `text`, où la note écrite à `span` devient `note` : seul ce mot change.
+/// Une note écrite par son numéro le reste, et une note écrite avec un bémol
+/// garde les bémols. `None` si `span` n'est pas une note écrite ici.
+pub fn set_motif_pitch(text: &str, span: Range<usize>, note: u8) -> Option<String> {
+    const FLATS: [&str; 12] = [
+        "c", "db", "d", "eb", "e", "f", "gb", "g", "ab", "a", "bb", "b",
+    ];
+    if !written_note(text, &span) || note > 127 {
+        return None;
+    }
+    let word = &text[span.clone()];
+    let numbered = word.bytes().all(|c| c.is_ascii_digit());
+    let flat = word[1..].starts_with('b');
+    let name = match (numbered || note < 12, flat) {
+        (true, _) => note.to_string(),
+        (false, true) => format!("{}{}", FLATS[usize::from(note % 12)], note / 12 - 1),
+        (false, false) => note_name(note),
+    };
+    Some(format!(
+        "{}{name}{}",
+        &text[..span.start],
+        &text[span.end..]
+    ))
+}
+
+/// Place du `:d` de la note qui finit à `end`, nombre compris : le dernier
+/// de la suite de « : » écrite juste après elle, celui qui vaut pour elle.
+fn written_duration(text: &str, end: usize) -> Option<Range<usize>> {
+    let mut found = None;
+    let mut at = end;
+    while text[at..].starts_with(':') {
+        let name = text[at + 1..].chars().next()?;
+        if !name.is_ascii_alphabetic() {
+            break;
+        }
+        let number = &text[at + 2..];
+        let length = number
+            .find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-'))
+            .unwrap_or(number.len());
+        let stop = at + 2 + length;
+        if name == 'd' {
+            found = Some(at..stop);
+        }
+        at = stop;
+    }
+    found
+}
+
+/// `text`, où la note écrite à `span`, dans le texte de rang `rank` (voir
+/// [`motif_section_at`]), dure `duration` parts de son pas : son `:d` est
+/// écrit, changé ou, à 1, retiré quand rien d'autre ne lui donne une durée.
+/// Le rythme ne change pas : ni son début, ni les autres notes. `None` si
+/// `span` n'est pas une note écrite ici.
+pub fn set_motif_duration(
+    text: &str,
+    rank: usize,
+    span: Range<usize>,
+    duration: f64,
+) -> Option<String> {
+    if !written_note(text, &span) {
+        return None;
+    }
+    let duration = duration.clamp(0.001, MAX_DURATION);
+    let own = written_duration(text, span.end);
+    let cut = own.clone().unwrap_or(span.end..span.end);
+    let with = |word: &str| format!("{}{word}{}", &text[..cut.start], &text[cut.end..]);
+    if (duration - 1.0).abs() < EPSILON {
+        // Sans son `:d`, la note dure son pas, sauf si son groupe en donne
+        // un : alors le sien dit 1.
+        let bare = with("");
+        let (body, _) = motif_body(&bare, rank);
+        let events = unfold(&bare[body.clone()], 0, false, None).ok().flatten();
+        let whole = events.is_some_and(|(events, _)| {
+            let here = |e: &&Event| e.span.start + body.start == span.start;
+            let mut here = events.iter().filter(here).peekable();
+            here.peek().is_some() && here.all(|e| e.shape.duration.is_none())
+        });
+        if whole {
+            return Some(bare);
+        }
+    }
+    Some(with(&format!(":d{}", decimal(duration))))
 }
 
 /// Élément écrit par [`write_pattern`] : début et fin (en pas de la
@@ -2563,5 +2773,105 @@ mod long_rest_tests {
         assert_eq!(pattern.cycles, 201);
         assert_eq!(pattern.notes.len(), 101);
         assert!((pattern.notes[1].start - 404.0).abs() < 1e-6);
+    }
+    #[test]
+    fn the_editor_of_a_motif_unfolds_the_section_under_the_cursor() {
+        let text = "c3 e3\nA: g3*2 [a3 b3]:d0.5\nB: $theme c4";
+        assert_eq!(motif_section_at(text, 0), 0);
+        assert_eq!(motif_section_at(text, 5), 0);
+        assert_eq!(motif_section_at(text, 6), 1);
+        assert_eq!(motif_section_at(text, 20), 1);
+        assert_eq!(motif_section_at(text, text.len()), 2);
+        let form = Form {
+            phrases: Phrases::from_texts(["theme: d3 f3"]),
+            ..Form::default()
+        };
+        let a = motif_section(text, 1, 0, &form).unwrap();
+        assert_eq!(a.names, ["A"]);
+        assert_eq!(a.cycles, 1);
+        let seen: Vec<(f64, f64, f64, f64, u8, &str)> = a
+            .notes
+            .iter()
+            .map(|n| {
+                (
+                    n.start,
+                    n.length,
+                    n.step,
+                    n.duration,
+                    n.note,
+                    &text[n.span.clone()],
+                )
+            })
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                (0.0, 1.0, 1.0, 1.0, 55, "g3"),
+                (1.0, 1.0, 1.0, 1.0, 55, "g3"),
+                (2.0, 0.5, 1.0, 0.5, 57, "a3"),
+                (3.0, 0.5, 1.0, 0.5, 59, "b3"),
+            ]
+        );
+        assert!(a.notes.iter().all(|n| !n.called));
+        // Les notes d'une phrase appelée ne s'écrivent pas ici.
+        let b = motif_section(text, 2, 0, &form).unwrap();
+        let called: Vec<(u8, bool)> = b.notes.iter().map(|n| (n.note, n.called)).collect();
+        assert_eq!(called, [(50, true), (53, true), (60, false)]);
+        // Une phrase que le morceau n'a pas reste muette.
+        let alone = motif_section(text, 2, 0, &Form::default()).unwrap();
+        assert_eq!(alone.notes.len(), 1);
+        // Un rang qui n'existe plus : ce qui précède la première section.
+        assert_eq!(motif_section(text, 9, 0, &form).unwrap().notes.len(), 2);
+    }
+
+    #[test]
+    fn a_note_of_a_motif_is_rewritten_alone_in_its_text() {
+        let text = "c3 eb3*2 60 $theme";
+        let pitch = |span, note| set_motif_pitch(text, span, note);
+        assert_eq!(pitch(0..2, 50).as_deref(), Some("d3 eb3*2 60 $theme"));
+        assert_eq!(pitch(0..2, 49).as_deref(), Some("c#3 eb3*2 60 $theme"));
+        // Un bémol reste un bémol, un numéro un numéro.
+        assert_eq!(pitch(3..6, 49).as_deref(), Some("c3 db3*2 60 $theme"));
+        assert_eq!(pitch(3..6, 52).as_deref(), Some("c3 e3*2 60 $theme"));
+        assert_eq!(pitch(9..11, 61).as_deref(), Some("c3 eb3*2 61 $theme"));
+        // Une phrase appelée ne se réécrit pas ici.
+        assert_eq!(pitch(12..18, 61), None);
+    }
+
+    #[test]
+    fn the_duration_of_a_note_is_written_without_changing_the_rhythm() {
+        let length = |text: &str, span, duration| set_motif_duration(text, 0, span, duration);
+        assert_eq!(length("c3 e3", 0..2, 0.5).as_deref(), Some("c3:d0.5 e3"));
+        assert_eq!(
+            length("c3*2 e3", 0..2, 1.5).as_deref(),
+            Some("c3:d1.5*2 e3")
+        );
+        // Le sien est changé, les autres réglages restent.
+        assert_eq!(
+            length("c3:v0.5:d0.3@2 e3", 0..2, 0.75).as_deref(),
+            Some("c3:v0.5:d0.75@2 e3")
+        );
+        // À 1, rien n'est écrit…
+        assert_eq!(length("c3:d0.5 e3", 0..2, 1.0).as_deref(), Some("c3 e3"));
+        assert_eq!(length("c3 e3", 0..2, 1.0).as_deref(), Some("c3 e3"));
+        // … sauf si le groupe donne une autre durée.
+        assert_eq!(
+            length("[c3 e3]:d0.5", 1..3, 1.0).as_deref(),
+            Some("[c3:d1 e3]:d0.5")
+        );
+        // Dans une section, comme ailleurs.
+        let text = "c3\nA: [c3:d2 e3]:d0.5";
+        assert_eq!(
+            set_motif_duration(text, 1, 7..9, 1.0).as_deref(),
+            Some("c3\nA: [c3:d1 e3]:d0.5")
+        );
+        // Les débuts ne bougent pas.
+        let starts = |text: &str| -> Vec<f64> {
+            let pattern = parse_pattern(text, 0).unwrap();
+            pattern.notes.iter().map(|n| n.start).collect()
+        };
+        let longer = length("c3 e3@2 g3", 3..5, 3.0).unwrap();
+        assert_eq!(starts(&longer), starts("c3 e3@2 g3"));
+        assert_eq!(length("$theme e3", 0..6, 0.5), None);
     }
 }

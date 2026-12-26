@@ -11,6 +11,7 @@ mod keys;
 mod knob;
 mod launch;
 mod meter;
+mod motif;
 mod phrase;
 mod presets;
 mod ribbon;
@@ -2069,7 +2070,10 @@ impl PatchEditor {
             .collect();
         if !typing && ui.input_mut(|i| i.consume_shortcut(&GROUP)) && !selected.is_empty() {
             changes.extend(self.group(&selected, patch));
-        } else if !typing && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab)) {
+        } else if !typing
+            && !motif::has_keyboard(ui.ctx())
+            && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab))
+        {
             // Tab donne aussi le clavier au premier bouton venu : il le
             // rend, sinon Espace et Tab seraient pour lui.
             ui.memory_mut(|memory| {

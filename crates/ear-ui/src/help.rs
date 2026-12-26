@@ -130,7 +130,13 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
              s'applique par Ctrl+Entrée (⌘+Entrée) ou en quittant le champ. Pendant la \
              lecture, les notes jouées s'allument dans le texte. Le motif boucle dès \
              qu'il se répète, et il a autant de voix que de notes jouées ensemble. Les \
-             règles d'écriture sont listées plus bas. Avec « Attend », il ne joue plus de lui-même : un départ le lance au \
+             règles d'écriture sont listées plus bas. Tab, dans le texte (ou le bouton \
+             « Notes »), montre à sa place les notes de la section où se trouve le \
+             curseur, comme elles seront jouées : glisser une note de haut en bas change \
+             sa hauteur, de gauche à droite sa durée (« :d »), sans déplacer les autres. \
+             Seul son mot change dans le texte : une note écrite une fois et jouée \
+             plusieurs fois change partout. Les notes d'une phrase appelée, en gris, \
+             s'écrivent dans leur module « Phrases ». Tab ou Échap rend le texte. Avec « Attend », il ne joue plus de lui-même : un départ le lance au \
              début de la mesure suivante, il joue son texte une fois, et ne reprend que si \
              le départ est encore donné à sa fin. Le bouton ▶ donne le départ et ⏸ le \
              retire, comme sa prise, dessous (un câble, une macro, la commande à \

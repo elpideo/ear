@@ -48,9 +48,10 @@ pub use module::{
 };
 pub use node_preset::NodePreset;
 pub use pattern::{
-    MAX_CYCLES, MAX_SONG_NOTES, Pattern, PatternNote, RANDOM_CYCLES, SectionBlock, Sections,
-    WRITE_STEPS_PER_BEAT, WriteOptions, note_name, parse_pattern, parse_pattern_in,
-    parse_percussion, parse_percussion_in, pattern_sections, write_pattern, write_pattern_with,
+    MAX_CYCLES, MAX_SONG_NOTES, MotifNote, MotifSection, Pattern, PatternNote, RANDOM_CYCLES,
+    SectionBlock, Sections, WRITE_STEPS_PER_BEAT, WriteOptions, motif_section, motif_section_at,
+    note_name, parse_pattern, parse_pattern_in, parse_percussion, parse_percussion_in,
+    pattern_sections, set_motif_duration, set_motif_pitch, write_pattern, write_pattern_with,
 };
 use pattern::{parse_pattern_without_phrases, parse_percussion_without_phrases};
 pub use percussion::{

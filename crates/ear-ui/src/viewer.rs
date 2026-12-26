@@ -2239,6 +2239,12 @@ impl Viewer<'_> {
         let reading = self.program_reading.filter(|_| master);
         let memory = ui.id().with(("ear-program", id.0));
         let edit_id = memory.with("edit");
+        // L'éditeur des notes d'un motif, ouvert à la place de son texte :
+        // le rang du texte qu'il montre.
+        let motif = memory.with("motif");
+        let notes = node.kind == ModuleKind::Pattern;
+        let rolled = ui.data(|d| d.get_temp::<usize>(motif)).filter(|_| notes);
+        let seed = node.param("seed").unwrap_or(0.0).max(0.0) as u64;
         let mut draft = ui
             .data(|d| d.get_temp::<String>(memory))
             .unwrap_or_else(|| applied.clone());
@@ -2313,6 +2319,7 @@ impl Viewer<'_> {
         };
         let small = |text: &str| egui::RichText::new(text).small();
         let mut rhythm = None;
+        let mut open_notes = false;
         let (mut set_cued, mut set_start) = (None, None);
         let ribbon = self.ribbon(id);
         ui.add_space(4.0 * scale);
@@ -2326,6 +2333,13 @@ impl Viewer<'_> {
             ui.label(small(title).strong()).on_hover_text(syntax);
             if let Some((tempo, _)) = reading {
                 ui.label(small(&format!("▶ {tempo:.0} bpm")));
+            }
+            if notes && rolled.is_none() {
+                let button = ui.small_button("Notes").on_hover_text(
+                    "Éditer les notes à la souris : hauteur et durée (Tab depuis le texte).\n\
+                     L'éditeur montre la section où se trouve le curseur.",
+                );
+                open_notes = button.clicked();
             }
             if node.kind == ModuleKind::Percussion {
                 // Un rythme tout prêt remplace le texte (Annuler le rend).
@@ -2356,8 +2370,13 @@ impl Viewer<'_> {
             false => None,
         };
         let new_grain = cued.then(|| cue_grain_menu(id, node, ui)).flatten();
-        let commit_key = ui.memory(|m| m.has_focus(edit_id))
-            && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter));
+        let typing = ui.memory(|m| m.has_focus(edit_id));
+        let commit_key =
+            typing && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter));
+        // Tab, dans le texte d'un motif : ses notes, à la souris.
+        open_notes |= notes
+            && typing
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab));
         let error_span = error.as_ref().or(missing.as_ref()).map(|e| e.span.clone());
         let mut layouter = |ui: &Ui, text: &str, wrap_width: f32| {
             let mut job = program_job(ui, text, &lit, &headers, error_span.clone(), scale);
@@ -2379,6 +2398,34 @@ impl Viewer<'_> {
         // Le champ ajoute 2 points de marge en haut et en bas de son texte.
         let most = stretched.map_or(PROGRAM_ROWS, |_| lines) as f32 * row_height + 4.0;
         ui.set_min_width(width);
+        if let Some(rank) = rolled {
+            let size = egui::vec2(width, most.max(crate::motif::HEIGHT * scale));
+            let sections = !sections.is_empty();
+            let accent = self.ribbon(id);
+            let form = self.form.1;
+            let action = crate::motif::motif_editor(
+                ui, motif, &applied, rank, sections, seed, form, size, scale, accent,
+            );
+            match action {
+                Some(crate::motif::MotifAction::Apply(text)) => {
+                    if self.patch.set_program(id, text).is_ok() {
+                        self.changes.push(Change::Structure);
+                    }
+                }
+                Some(crate::motif::MotifAction::Close) => {
+                    // Le texte reprend le clavier dès qu'il est redessiné.
+                    ui.data_mut(|d| {
+                        d.remove::<usize>(motif);
+                        d.insert_temp(motif.with("closed"), true);
+                    });
+                }
+                None => {}
+            }
+            self.set_cues(id, new_cues);
+            self.set_cue_params(id, module, set_cued, set_start);
+            self.set_cue_grain(id, module, new_grain);
+            return;
+        }
         // Le cadre entoure la partie visible : il ne défile pas avec le texte.
         let frame = ui.painter().add(egui::Shape::Noop);
         // L'ascenseur s'arrête au-dessus de la poignée.
@@ -2452,6 +2499,10 @@ impl Viewer<'_> {
         ui.spacing_mut().scroll = style;
         ui.visuals_mut().clip_rect_margin = margin;
         let (response, playing, cursor) = shown.inner;
+        let closed = ui.data_mut(|d| d.remove_temp::<bool>(motif.with("closed")));
+        if closed.is_some() {
+            response.request_focus();
+        }
         // Le texte suit la lecture : quand la note jouée change de ligne, le
         // champ défile jusqu'à elle. Entre-temps, la molette reste libre ; et
         // pendant la saisie, rien ne bouge.
@@ -2546,18 +2597,14 @@ impl Viewer<'_> {
                 None => {}
             }
         }
-        if (commit_key || response.lost_focus())
+        if (commit_key || open_notes || response.lost_focus())
             && draft != applied
             && error.is_none()
             && self.patch.set_program(id, draft.clone()).is_ok()
         {
             self.changes.push(Change::Structure);
         }
-        if let Some(cues) = new_cues
-            && self.patch.set_cues(id, &cues).is_ok()
-        {
-            self.changes.push(Change::Structure);
-        }
+        self.set_cues(id, new_cues);
         self.set_cue_params(id, module, set_cued, set_start);
         self.set_cue_grain(id, module, new_grain);
         if let Some(text) = rhythm
@@ -2568,15 +2615,38 @@ impl Viewer<'_> {
             self.changes.push(Change::Structure);
         }
         let applied_now = self.patch.node(id).is_some_and(|n| n.program() == draft);
+        // Le curseur est retenu : le bouton « Notes » ouvre la section où il
+        // était, même une fois le champ quitté.
+        let place = memory.with("cursor");
+        let cursor = cursor.or_else(|| ui.data(|d| d.get_temp::<usize>(place)));
+        // L'éditeur des notes s'ouvre sur un texte appliqué.
+        let opened = open_notes && applied_now;
+        if opened {
+            let rank = ear_patch::motif_section_at(&draft, cursor.unwrap_or(0));
+            ui.data_mut(|d| d.insert_temp(motif, rank));
+            crate::motif::open(ui, motif);
+        }
         // Pas d'appel au contexte dans `data_mut` : il est verrouillé.
-        let focused = response.has_focus();
+        let focused = response.has_focus() && !opened;
         ui.data_mut(|d| {
+            if let Some(cursor) = cursor {
+                d.insert_temp(place, cursor);
+            }
             if applied_now && !focused {
                 d.remove::<String>(memory);
             } else {
                 d.insert_temp(memory, draft);
             }
         });
+    }
+
+    /// Applique les départs écrits dans [`show_cues`].
+    fn set_cues(&mut self, id: NodeId, cues: Option<String>) {
+        if let Some(cues) = cues
+            && self.patch.set_cues(id, &cues).is_ok()
+        {
+            self.changes.push(Change::Structure);
+        }
     }
 
     /// Applique ce que [`cue_buttons`] a changé : l'attente du départ, et le
