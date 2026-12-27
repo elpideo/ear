@@ -2239,10 +2239,10 @@ impl Viewer<'_> {
         let reading = self.program_reading.filter(|_| master);
         let memory = ui.id().with(("ear-program", id.0));
         let edit_id = memory.with("edit");
-        // L'éditeur des notes d'un motif, ouvert à la place de son texte :
-        // le rang du texte qu'il montre.
+        // La fenêtre des notes d'un motif ou d'une phrase : le rang du texte
+        // qu'elle montre.
         let motif = memory.with("motif");
-        let notes = node.kind == ModuleKind::Pattern;
+        let notes = matches!(node.kind, ModuleKind::Pattern | ModuleKind::Phrases);
         let rolled = ui.data(|d| d.get_temp::<usize>(motif)).filter(|_| notes);
         let seed = node.param("seed").unwrap_or(0.0).max(0.0) as u64;
         let mut draft = ui
@@ -2380,7 +2380,8 @@ impl Viewer<'_> {
         let typing = ui.memory(|m| m.has_focus(edit_id));
         let commit_key =
             typing && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter));
-        // Tab, dans le texte d'un motif : ses notes, à la souris.
+        // Tab, dans le texte d'un motif ou d'une phrase : ses notes, à la
+        // souris.
         open_notes |= notes
             && typing
             && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab));
@@ -2610,21 +2611,47 @@ impl Viewer<'_> {
             let program = self.patch.node(id).map(|node| node.program().to_owned());
             let program = program.unwrap_or_default();
             let sections = !sections.is_empty();
-            let (accent, form) = (self.ribbon(id), self.form.1);
+            let accent = self.ribbon(id);
+            let host = MotifHost {
+                patch: self.patch,
+                id,
+                text: &program,
+                rank,
+                seed: if phrases { 0 } else { seed },
+                form: self.form.1,
+            };
+            let title = match phrases {
+                true => "Notes de la phrase",
+                false => "Notes du motif",
+            };
             let mut open = true;
-            let action = crate::motif::window(ui.ctx(), motif, &mut open, |ui| {
-                crate::motif::motif_editor(ui, motif, &program, rank, sections, seed, form, accent)
+            let action = crate::motif::window(ui.ctx(), motif, title, &mut open, |ui| {
+                crate::motif::motif_editor(ui, motif, &host, sections, accent)
             });
             match action.flatten() {
-                Some(crate::motif::MotifAction::Apply(text)) => {
-                    if self.patch.set_program(id, text.clone()).is_ok() {
-                        // Le champ montre ce qui vient d'être écrit.
-                        draft = text;
+                Some(crate::motif::MotifAction::Apply(target, text)) => {
+                    let written = match target {
+                        crate::motif::Target::Own => id,
+                        crate::motif::Target::Phrases(module) => module,
+                    };
+                    if self.patch.set_program(written, text.clone()).is_ok() {
+                        if written == id {
+                            // Le champ montre ce qui vient d'être écrit.
+                            draft = text;
+                        }
                         self.changes.push(Change::Structure);
                     }
                 }
                 Some(crate::motif::MotifAction::Sound(note)) => {
-                    self.changes.push(Change::Sound { node: id, note });
+                    // Un motif joue la note lui-même ; celle d'une phrase,
+                    // un motif câblé qui l'appelle.
+                    let player = match phrases {
+                        true => phrase_player(self.patch, &program, rank, note),
+                        false => Some((id, note)),
+                    };
+                    if let Some((node, note)) = player {
+                        self.changes.push(Change::Sound { node, note });
+                    }
                 }
                 Some(crate::motif::MotifAction::Text) => response.request_focus(),
                 Some(crate::motif::MotifAction::Close) => {
@@ -2655,7 +2682,127 @@ impl Viewer<'_> {
             }
         });
     }
+}
 
+/// Ce que l'éditeur des notes ([`crate::motif`]) demande au module `id`, un
+/// motif ou un module « Phrases », dont il montre le texte de rang `rank`.
+struct MotifHost<'a> {
+    patch: &'a Patch,
+    id: NodeId,
+    text: &'a str,
+    rank: usize,
+    seed: u64,
+    form: &'a ear_patch::Form,
+}
+
+impl MotifHost<'_> {
+    /// Module « Phrases » du niveau affiché où la phrase `name` est écrite.
+    fn source(&self, name: &str) -> Option<&ear_patch::Node> {
+        let named = |node: &&ear_patch::Node| {
+            node.kind == ModuleKind::Phrases
+                && !node.muted
+                && ear_patch::phrase_names(node.program())
+                    .iter()
+                    .any(|other| other == name)
+        };
+        self.patch.nodes().iter().find(named)
+    }
+}
+
+impl crate::motif::Host for MotifHost<'_> {
+    fn unfold(
+        &self,
+        edited: Option<(&crate::motif::Place, &str)>,
+    ) -> Result<ear_patch::MotifSection, ear_patch::ProgramError> {
+        let unfold = |text, form| ear_patch::motif_section(text, self.rank, self.seed, form);
+        let Some((place, text)) = edited else {
+            return unfold(self.text, self.form);
+        };
+        let own = match place.target {
+            crate::motif::Target::Own => text,
+            crate::motif::Target::Phrases(_) => self.text,
+        };
+        // Une phrase réécrite vaut partout où elle est appelée.
+        let body = place.phrase.as_deref().and_then(|name| {
+            let (_, body) = ear_patch::phrase_place(text, name)?;
+            Some((name, &text[body]))
+        });
+        match body {
+            Some((name, body)) => {
+                let form = ear_patch::Form {
+                    phrases: self.form.phrases.replaced(name, body),
+                    ..self.form.clone()
+                };
+                unfold(own, &form)
+            }
+            None => unfold(own, self.form),
+        }
+    }
+
+    fn writable(&self, note: &ear_patch::MotifNote) -> bool {
+        match &note.origin {
+            Some(origin) => self.source(&origin.phrase).is_some(),
+            None => true,
+        }
+    }
+
+    fn place(&self, note: &ear_patch::MotifNote) -> Option<crate::motif::Place> {
+        let Some(origin) = &note.origin else {
+            return Some(crate::motif::Place {
+                target: crate::motif::Target::Own,
+                text: self.text.to_owned(),
+                span: note.span.clone(),
+                rank: self.rank,
+                phrase: None,
+                shift: 0,
+            });
+        };
+        let module = self.source(&origin.phrase)?;
+        // Une phrase du module montré s'écrit dans son propre texte.
+        let (target, text) = match module.id == self.id {
+            true => (crate::motif::Target::Own, self.text),
+            false => (crate::motif::Target::Phrases(module.id), module.program()),
+        };
+        let (rank, body) = ear_patch::phrase_place(text, &origin.phrase)?;
+        Some(crate::motif::Place {
+            target,
+            text: text.to_owned(),
+            span: origin.span.start + body.start..origin.span.end + body.start,
+            rank,
+            phrase: Some(origin.phrase.clone()),
+            shift: origin.shift,
+        })
+    }
+}
+
+/// Motif qui fait entendre la note `note` de la phrase de rang `rank` du
+/// texte `text` d'un module « Phrases » : le premier du niveau `patch` qui
+/// l'appelle et dont une sortie est câblée. La note sonne comme il la
+/// jouerait, transposée par son appel.
+fn phrase_player(patch: &Patch, text: &str, rank: usize, note: u8) -> Option<(NodeId, u8)> {
+    let sections = ear_patch::pattern_sections(text);
+    let names = &sections.blocks.get(rank.checked_sub(1)?)?.names;
+    let wired = |node: &ear_patch::Node| {
+        patch
+            .cables()
+            .iter()
+            .any(|cable| cable.from.node == node.id)
+    };
+    patch
+        .nodes()
+        .iter()
+        .filter(|node| node.kind == ModuleKind::Pattern && !node.muted && wired(node))
+        .find_map(|node| {
+            let call = |name: &String| ear_patch::phrase_call(node.program(), name);
+            let shift = names.iter().find_map(call)?;
+            let note = u8::try_from(i32::from(note) + shift)
+                .ok()
+                .filter(|n| *n <= 127)?;
+            Some((node.id, note))
+        })
+}
+
+impl Viewer<'_> {
     /// Applique les départs écrits dans [`show_cues`].
     fn set_cues(&mut self, id: NodeId, cues: Option<String>) {
         if let Some(cues) = cues

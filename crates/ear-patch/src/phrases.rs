@@ -57,6 +57,14 @@ impl Phrases {
         self.texts.is_empty()
     }
 
+    /// Les mêmes phrases, la phrase `name` ayant le texte `text` : ce que
+    /// donnerait une modification, avant qu'elle soit écrite.
+    pub fn replaced(&self, name: &str, text: &str) -> Self {
+        let mut texts = self.texts.clone();
+        texts.insert(name.to_owned(), text.trim().to_owned());
+        Self { texts }
+    }
+
     /// Déroule `text`, le texte d'une phrase, comme si elle jouait seule :
     /// ses notes sur sa longueur, les mesures faisant `bar` temps, et si ce
     /// sont des percussions. Les phrases qu'elle appelle sont celles du
@@ -89,6 +97,43 @@ fn phrase_blocks(text: &str) -> Vec<(String, Range<usize>)> {
                 .map(move |name| (name, body.clone()))
         })
         .collect()
+}
+
+/// Où la phrase `name` est écrite dans le texte `text` d'un module
+/// « Phrases » : son rang parmi les textes du module (1 pour la première,
+/// comme [`crate::motif_section_at`]) et la place de son texte, sans les
+/// blancs qui l'entourent. C'est de là que se comptent les places de ses
+/// notes ([`crate::PhraseOrigin`]).
+pub fn phrase_place(text: &str, name: &str) -> Option<(usize, Range<usize>)> {
+    let sections = pattern_sections(text);
+    let named = |block: &crate::SectionBlock| block.names.iter().any(|other| other == name);
+    let rank = sections.blocks.iter().position(named)?;
+    let body = sections.blocks[rank].body.clone();
+    let written = &text[body.clone()];
+    let start = body.start + written.len() - written.trim_start().len();
+    Some((rank + 1, start..start + written.trim().len()))
+}
+
+/// Transposition du premier appel `$name` de la phrase `name` dans le texte
+/// `text` d'un motif (`$theme+12` : 12) ; `None` s'il ne l'appelle pas.
+pub fn phrase_call(text: &str, name: &str) -> Option<i32> {
+    let call = format!("${name}");
+    text.match_indices(&call).find_map(|(at, _)| {
+        let after = &text[at + call.len()..];
+        if after.starts_with(crate::form::is_name_char) {
+            return None;
+        }
+        let digits = after.get(1..).unwrap_or("");
+        let length = digits
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(digits.len());
+        let amount = digits[..length].parse::<i32>().ok();
+        Some(match (after.chars().next(), amount) {
+            (Some('+'), Some(amount)) => amount,
+            (Some('-'), Some(amount)) => -amount,
+            _ => 0,
+        })
+    })
 }
 
 /// Noms des phrases écrites dans le texte d'un module « Phrases », dans
@@ -216,5 +261,25 @@ mod tests {
         let text = "a: c4\nb: c4 h4";
         let error = read_phrases(text).unwrap_err();
         assert_eq!(&text[error.span.clone()], "h4");
+    }
+
+    #[test]
+    fn a_phrase_is_found_in_its_module_and_in_the_motifs_that_call_it() {
+        let text = "// deux phrases\ntheme:\n  c4 e4 \nbasse, fond: c2";
+        assert_eq!(phrase_place(text, "theme"), Some((1, 25..30)));
+        assert_eq!(&text[25..30], "c4 e4");
+        assert_eq!(phrase_place(text, "fond"), Some((2, 45..47)));
+        assert_eq!(phrase_place(text, "absente"), None);
+        // L'appel d'un motif, et sa transposition.
+        assert_eq!(phrase_call("c3 $theme+12 $theme", "theme"), Some(12));
+        assert_eq!(phrase_call("[$basse-5 c3]", "basse"), Some(-5));
+        assert_eq!(phrase_call("$theme*2", "theme"), Some(0));
+        assert_eq!(phrase_call("$themes", "theme"), None);
+        assert_eq!(phrase_call("$themes $theme", "theme"), Some(0));
+        // Une phrase réécrite, avant d'être appliquée.
+        let phrases = Phrases::from_texts([text]);
+        let changed = phrases.replaced("theme", " d4 e4\n");
+        assert_eq!(changed.get("theme"), Some("d4 e4"));
+        assert_eq!(changed.get("basse"), Some("c2"));
     }
 }

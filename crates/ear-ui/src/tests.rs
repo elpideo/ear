@@ -1538,6 +1538,8 @@ struct Seen {
     texts: Vec<(String, egui::Pos2, egui::Rect)>,
     /// Rectangles dessinés, et leur couleur.
     rects: Vec<(egui::Rect, egui::Color32)>,
+    /// Ce que l'éditeur a changé.
+    changes: Vec<Change>,
 }
 
 /// Dessine une image de l'éditeur avec ces événements, ces touches de
@@ -1554,6 +1556,7 @@ fn frame_seen(
         frames: HashMap::new(),
         texts: Vec::new(),
         rects: Vec::new(),
+        changes: Vec::new(),
     };
     let input = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
@@ -1566,7 +1569,7 @@ fn frame_seen(
     };
     let output = ctx.run(input, |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
-            editor.show(ui, patch);
+            seen.changes = editor.show(ui, patch);
             let view = ui.make_persistent_id(editor.view_id());
             seen.selected = Snarl::<NodeId>::get_selected_nodes(editor.view_id(), ui)
                 .into_iter()
@@ -1769,6 +1772,7 @@ fn grouping_modules_leaves_no_selection_on_the_others() {
         frames: HashMap::new(),
         texts: Vec::new(),
         rects: Vec::new(),
+        changes: Vec::new(),
     };
     for _ in 0..3 {
         seen = frame_seen(&ctx, &mut editor, &mut patch, none, Vec::new());
@@ -3878,4 +3882,127 @@ fn the_notes_of_a_motif_are_dragged_in_an_editor_opened_from_its_text() {
     assert!(typing(&ctx), "fermée, la fenêtre rend le clavier au texte");
     step(&mut patch, egui::Event::PointerMoved(inside));
     assert!(!crate::motif::has_keyboard(&ctx));
+}
+
+#[test]
+fn the_notes_of_a_phrase_are_dragged_from_a_motif_and_from_their_module() {
+    let mut patch = Patch::new();
+    let pattern = patch.add_node(ModuleKind::Pattern, [0.0, 0.0]);
+    let phrases = patch.add_node(ModuleKind::Phrases, [500.0, 0.0]);
+    let osc = patch.add_node(ModuleKind::Oscillator, [1000.0, 0.0]);
+    patch
+        .set_program(pattern, "c3 $theme+12".to_owned())
+        .unwrap();
+    patch
+        .set_program(phrases, "theme: c4 e4".to_owned())
+        .unwrap();
+    patch
+        .connect(PortRef::new(pattern, "pitch"), PortRef::new(osc, "pitch"))
+        .unwrap();
+    let mut editor = editor(&patch);
+    let ctx = egui::Context::default();
+    let none = Modifiers::NONE;
+    for _ in 0..5 {
+        frame_seen(&ctx, &mut editor, &mut patch, none, Vec::new());
+    }
+    let seen = frame_seen(&ctx, &mut editor, &mut patch, none, Vec::new());
+    let dark = ctx.style().visuals.extreme_bg_color;
+    // Un point dans le champ de texte de chaque module : le plus haut de
+    // ses fonds sombres, l'aperçu d'une phrase étant dessous.
+    let inside = |node: NodeId| {
+        let frame = seen.frames[&node];
+        let field = seen
+            .rects
+            .iter()
+            .filter(|(rect, fill)| *fill == dark && frame.contains(rect.min))
+            .filter(|(rect, _)| rect.width() > 100.0)
+            .map(|(rect, _)| *rect)
+            .min_by(|a, b| a.top().total_cmp(&b.top()))
+            .expect("le champ est dessiné");
+        field.left_top() + egui::vec2(12.0, 8.0)
+    };
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: none,
+    };
+    let key = |key| egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: none,
+    };
+    let mut step =
+        |patch: &mut Patch, event| frame_seen(&ctx, &mut editor, patch, none, vec![event]).changes;
+    // Ouvre la fenêtre des notes du module dont le champ est à `at`, et
+    // rend sa grille.
+    let open = |step: &mut dyn FnMut(&mut Patch, egui::Event) -> Vec<Change>,
+                patch: &mut Patch,
+                at: egui::Pos2| {
+        step(patch, egui::Event::PointerMoved(at));
+        step(patch, button(at, true));
+        step(patch, button(at, false));
+        step(patch, key(Key::Tab));
+        step(patch, egui::Event::PointerMoved(at));
+        step(patch, egui::Event::PointerMoved(at));
+        assert!(crate::motif::has_keyboard(&ctx), "la fenêtre a le clavier");
+        let focused = ctx.memory(|memory| memory.focused());
+        focused.and_then(|id| ctx.read_response(id)).unwrap().rect
+    };
+    // Glisse de `from`, de `by`, et rend tout ce que l'éditeur a changé.
+    let drag = |step: &mut dyn FnMut(&mut Patch, egui::Event) -> Vec<Change>,
+                patch: &mut Patch,
+                from: egui::Pos2,
+                by: egui::Vec2| {
+        let mut changes = step(patch, egui::Event::PointerMoved(from));
+        changes.extend(step(patch, button(from, true)));
+        for part in 1..=4 {
+            let at = from + by * (part as f32 / 4.0);
+            changes.extend(step(patch, egui::Event::PointerMoved(at)));
+        }
+        changes.extend(step(patch, button(from + by, false)));
+        changes.extend(step(patch, egui::Event::PointerMoved(from + by)));
+        changes
+    };
+    let at = |grid: egui::Rect, beat: f32, note: u8| {
+        let cell = grid.height() / 128.0;
+        let y = grid.top() + (127.5 - f32::from(note)) * cell;
+        egui::pos2(grid.left() + beat * grid.width() / 4.0, y)
+    };
+    let program = |patch: &Patch, node| patch.node(node).unwrap().program().to_owned();
+
+    // Dans le motif, la phrase joue une octave plus haut. Glisser sa
+    // première note de deux demi-tons la réécrit dans le module « Phrases »,
+    // sans la transposition, et le motif la fait entendre.
+    let grid = open(&mut step, &mut patch, inside(pattern));
+    let cell = grid.height() / 128.0;
+    let up = egui::vec2(0.0, -2.0 * cell);
+    let changes = drag(&mut step, &mut patch, at(grid, 2.5, 72), up);
+    assert_eq!(program(&patch, phrases), "theme: d4 e4");
+    assert_eq!(program(&patch, pattern), "c3 $theme+12");
+    let heard = Change::Sound {
+        node: pattern,
+        note: 74,
+    };
+    assert!(changes.contains(&heard), "{changes:?}");
+    // Sa durée s'y écrit aussi : la moitié de son pas, d'un temps.
+    let beat = grid.width() / 4.0;
+    let shorter = egui::vec2(-beat / 2.0, 0.0);
+    drag(&mut step, &mut patch, at(grid, 3.5, 76), shorter);
+    assert_eq!(program(&patch, phrases), "theme: d4 e4:d0.5");
+    step(&mut patch, key(Key::Escape));
+
+    // Depuis le module « Phrases », la phrase se montre seule. Une note
+    // déplacée s'entend par le motif câblé qui l'appelle, comme il la joue.
+    let grid = open(&mut step, &mut patch, inside(phrases));
+    let down = egui::vec2(0.0, cell);
+    let changes = drag(&mut step, &mut patch, at(grid, 1.0, 62), down);
+    assert_eq!(program(&patch, phrases), "theme: c#4 e4:d0.5");
+    let heard = Change::Sound {
+        node: pattern,
+        note: 73,
+    };
+    assert!(changes.contains(&heard), "{changes:?}");
 }

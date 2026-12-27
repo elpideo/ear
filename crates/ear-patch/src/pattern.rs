@@ -64,6 +64,7 @@
 //! cycles, puis le même tirage recommence ; la graine en donne un autre.
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use crate::ClipNote;
 use crate::cues::CueText;
@@ -708,6 +709,18 @@ struct Event {
     note: u8,
     shape: Shape,
     span: Range<usize>,
+    origin: Option<Arc<PhraseOrigin>>,
+}
+
+/// D'où vient une note jouée par l'appel d'une phrase.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PhraseOrigin {
+    /// La phrase où la note est écrite.
+    pub phrase: String,
+    /// Place de son mot dans le texte de cette phrase, en octets.
+    pub span: Range<usize>,
+    /// Demi-tons dont les appels l'ont transposée.
+    pub shift: i32,
 }
 
 /// État du déroulement : les notes trouvées, le travail fait, la graine du
@@ -730,7 +743,9 @@ impl Query {
 /// cycles ; son parent le place et le comprime.
 #[derive(Clone, Debug)]
 enum Term {
-    Note(u8, Range<usize>),
+    /// Une note, la place de son mot et, venue d'une phrase appelée, où
+    /// elle y est écrite.
+    Note(u8, Range<usize>, Option<Arc<PhraseOrigin>>),
     Rest,
     /// Pas joués l'un après l'autre dans le cycle, avec leur poids.
     Sequence(Vec<(Term, f64)>),
@@ -818,22 +833,37 @@ impl Term {
     }
 
     /// Donne à toutes les notes la place `span` dans le texte, et les
-    /// transpose de `shift` demi-tons. `false` si l'une sort des notes MIDI.
-    fn relocate(&mut self, span: &Range<usize>, shift: i32) -> bool {
+    /// transpose de `shift` demi-tons : ce sont celles de la phrase `name`,
+    /// appelée là, et chacune retient où elle y est écrite. `false` si l'une
+    /// sort des notes MIDI.
+    fn relocate(&mut self, span: &Range<usize>, shift: i32, name: &str) -> bool {
         match self {
             Term::Rest => true,
-            Term::Note(note, at) => {
+            Term::Note(note, at, origin) => {
+                // Une note d'une phrase appelée par celle-ci garde sa
+                // première origine.
+                *origin = Some(Arc::new(match origin.take() {
+                    Some(inner) => PhraseOrigin {
+                        shift: inner.shift + shift,
+                        ..(*inner).clone()
+                    },
+                    None => PhraseOrigin {
+                        phrase: name.to_owned(),
+                        span: at.clone(),
+                        shift,
+                    },
+                }));
                 *at = span.clone();
                 let moved = i32::from(*note) + shift;
                 *note = moved.clamp(0, 127) as u8;
                 (0..=127).contains(&moved)
             }
-            Term::Sequence(steps) => steps.iter_mut().all(|(t, _)| t.relocate(span, shift)),
+            Term::Sequence(steps) => steps.iter_mut().all(|(t, _)| t.relocate(span, shift, name)),
             Term::Stack(terms) | Term::Choice(terms, _) => {
-                terms.iter_mut().all(|t| t.relocate(span, shift))
+                terms.iter_mut().all(|t| t.relocate(span, shift, name))
             }
             Term::Speed(term, ..) | Term::Degrade(term, ..) | Term::Shape(term, ..) => {
-                term.relocate(span, shift)
+                term.relocate(span, shift, name)
             }
         }
     }
@@ -844,7 +874,7 @@ impl Term {
         let cycles = (begin.floor() as i64)..(end.ceil() as i64);
         match self {
             Term::Rest => true,
-            Term::Note(note, span) => {
+            Term::Note(note, span, origin) => {
                 for cycle in cycles {
                     let at = cycle as f64;
                     if at >= begin - EPSILON && at < end - EPSILON {
@@ -857,6 +887,7 @@ impl Term {
                             note: *note,
                             shape: Shape::default(),
                             span: span.clone(),
+                            origin: origin.clone(),
                         });
                     }
                 }
@@ -1320,7 +1351,7 @@ impl<'a> Parser<'a> {
             Some(c) if self.drums && c.is_ascii_alphanumeric() => self.drum(),
             Some(c) if c.is_ascii_digit() => {
                 let note = self.integer(0, 127)?;
-                Ok(Term::Note(note as u8, at..self.position))
+                Ok(Term::Note(note as u8, at..self.position, None))
             }
             Some(c) if c.is_ascii_alphabetic() => self.note(),
             _ => Err(self.error(
@@ -1398,7 +1429,7 @@ impl<'a> Parser<'a> {
         })?;
         self.draws = inner.draws;
         self.calls = inner.calls;
-        if !term.relocate(&span, shift) {
+        if !term.relocate(&span, shift, name) {
             let message = format!("« {} » sort des notes MIDI (0 à 127)", &text[span.clone()]);
             return Err(self.error(span, message));
         }
@@ -1436,7 +1467,7 @@ impl<'a> Parser<'a> {
             return Err(self.error(span, message));
         };
         self.position = span.end;
-        Ok(Term::Note(drum.note, span))
+        Ok(Term::Note(drum.note, span, None))
     }
 
     /// Nom de note : lettre, altérations, octave.
@@ -1488,7 +1519,7 @@ impl<'a> Parser<'a> {
             return Err(self.error(span, format!("« {name} » sort des notes MIDI (0 à 127)")));
         }
         self.position = span.end;
-        Ok(Term::Note(midi as u8, span))
+        Ok(Term::Note(midi as u8, span, None))
     }
 
     /// Entier entre `min` et `max`.
@@ -1612,8 +1643,8 @@ pub struct MotifNote {
     pub velocity: f32,
     /// Place dans le texte du mot qui la donne.
     pub span: Range<usize>,
-    /// La note vient d'une phrase appelée : elle ne s'écrit pas ici.
-    pub called: bool,
+    /// La note vient d'une phrase appelée : où elle y est écrite.
+    pub origin: Option<PhraseOrigin>,
 }
 
 /// Texte d'un motif déroulé pour son éditeur : ce qui précède la première
@@ -1666,9 +1697,18 @@ pub fn motif_section(
     let read = |phrases| unfold(&text[body.clone()], seed, false, phrases);
     let found = read(Some(&form.phrases)).or_else(|_| read(None));
     let (events, cycles) = found
-        .map_err(|error| ProgramError {
-            span: error.span.start + body.start..error.span.end + body.start,
-            message: error.message,
+        .map_err(|error| {
+            // Une phrase de percussions se lit, mais pas comme des notes.
+            if unfold(&text[body.clone()], seed, true, None).is_ok() {
+                return ProgramError {
+                    span: body.clone(),
+                    message: "des percussions : ni hauteur ni durée à régler ici".to_owned(),
+                };
+            }
+            ProgramError {
+                span: error.span.start + body.start..error.span.end + body.start,
+                message: error.message,
+            }
         })?
         .unwrap_or((Vec::new(), 1));
     let loop_end = cycles as f64;
@@ -1685,7 +1725,7 @@ pub fn motif_section(
                 duration,
                 note: e.note,
                 velocity: e.shape.velocity.unwrap_or(1.0) as f32,
-                called: text[span.clone()].starts_with('$'),
+                origin: e.origin.map(|origin| (*origin).clone()),
                 span,
             }
         })
@@ -2812,11 +2852,45 @@ mod long_rest_tests {
                 (3.0, 0.5, 1.0, 0.5, 59, "b3"),
             ]
         );
-        assert!(a.notes.iter().all(|n| !n.called));
+        assert!(a.notes.iter().all(|n| n.origin.is_none()));
         // Les notes d'une phrase appelée ne s'écrivent pas ici.
         let b = motif_section(text, 2, 0, &form).unwrap();
-        let called: Vec<(u8, bool)> = b.notes.iter().map(|n| (n.note, n.called)).collect();
+        let called: Vec<(u8, bool)> = b
+            .notes
+            .iter()
+            .map(|n| (n.note, n.origin.is_some()))
+            .collect();
         assert_eq!(called, [(50, true), (53, true), (60, false)]);
+        // Une note d'une phrase retient où elle y est écrite, et de combien
+        // ses appels l'ont transposée, d'une phrase à l'autre.
+        let form = Form {
+            phrases: Phrases::from_texts(["theme: d3 f3\nrefrain: $theme+12 a3"]),
+            ..Form::default()
+        };
+        let far = motif_section("$refrain-2", 0, 0, &form).unwrap();
+        let origins: Vec<(u8, &str, Range<usize>, i32)> = far
+            .notes
+            .iter()
+            .map(|n| {
+                let origin = n.origin.as_ref().unwrap();
+                (
+                    n.note,
+                    origin.phrase.as_str(),
+                    origin.span.clone(),
+                    origin.shift,
+                )
+            })
+            .collect();
+        assert_eq!(
+            origins,
+            [
+                (60, "theme", 0..2, 10),
+                (63, "theme", 3..5, 10),
+                (55, "refrain", 10..12, -2),
+            ]
+        );
+        // Des percussions n'ont rien à régler ici.
+        assert!(motif_section("x: bd sd", 1, 0, &form).is_err());
         // Une phrase que le morceau n'a pas reste muette.
         let alone = motif_section(text, 2, 0, &Form::default()).unwrap();
         assert_eq!(alone.notes.len(), 1);

@@ -136,8 +136,10 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
              bas change sa hauteur, et la fait entendre ; de gauche à droite, sa durée \
              (« :d »), sans déplacer les autres. Seul son mot change dans le texte, resté \
              visible : une note écrite une fois et jouée plusieurs fois change partout. \
-             Les notes d'une phrase appelée, en gris, s'écrivent dans leur module \
-             « Phrases ». Tab passe du texte aux notes et retour ; Échap ferme la fenêtre. Avec « Attend », il ne joue plus de lui-même : un départ le lance au \
+             Les notes d'une phrase appelée, plus ternes, se règlent de la même façon : \
+             elles sont réécrites dans leur module « Phrases », et changent partout où \
+             la phrase est jouée. Restent grises celles d'une phrase écrite dans un \
+             autre niveau du patch. Tab passe du texte aux notes et retour ; Échap ferme la fenêtre. Avec « Attend », il ne joue plus de lui-même : un départ le lance au \
              début de la mesure suivante, il joue son texte une fois, et ne reprend que si \
              le départ est encore donné à sa fin. Le bouton ▶ donne le départ et ⏸ le \
              retire, comme sa prise, dessous (un câble, une macro, la commande à \
@@ -161,7 +163,12 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
              elle est appelée. Le texte s'applique par Ctrl+Entrée (⌘+Entrée) ou en \
              quittant le champ. Sous le texte, un aperçu dessine la phrase où se trouve \
              le curseur, ou celle dont on clique le nom : ses notes sur une grille, sa \
-             longueur et l'étendue de ses notes ; il ne se modifie pas. Dans \
+             longueur et l'étendue de ses notes ; il ne se modifie pas. Tab, dans le \
+             texte (ou le bouton « Notes »), ouvre une fenêtre où les notes de cette \
+             phrase se règlent à la souris, comme celles d'un motif : de haut en bas leur \
+             hauteur, de gauche à droite leur durée. Une note déplacée s'entend si un \
+             motif câblé appelle la phrase : c'est lui qui la joue. Une phrase de \
+             percussions n'a rien à y régler. Dans \
              l'application, « ▶ » joue cette phrase seule, sans lancer la lecture ni \
              toucher au reste du patch ; « ■ » l'arrête. « Boucle », cochée d'office, la \
              fait reprendre sans fin ; décochée, elle joue une fois. Le menu d'à côté \
