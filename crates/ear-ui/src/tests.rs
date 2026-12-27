@@ -1089,6 +1089,7 @@ fn the_jacks_of_what_plays_a_sound_stand_apart() {
         ModuleKind::Microphone,
         ModuleKind::Recorder,
         ModuleKind::Soundtrack,
+        ModuleKind::Sound,
     ] {
         let mut patch = Patch::new();
         let node = patch.add_node(kind, [0.0, 0.0]);
@@ -1107,6 +1108,33 @@ fn the_jacks_of_what_plays_a_sound_stand_apart() {
             "{kind:?} : {spots:?}"
         );
     }
+}
+
+/// Le module « Son » attend son départ tant qu'il est calé sur le morceau ;
+/// joué par des notes, il n'a plus ni départs ni prise « Départ ».
+#[test]
+fn a_sound_played_by_notes_shows_no_cues() {
+    let mut patch = Patch::new();
+    let sound = patch.add_node(ModuleKind::Sound, [0.0, 0.0]);
+    let keys = patch.add_node(ModuleKind::Keyboard, [0.0, 500.0]);
+    let start = ModuleKind::Sound.param_index("start").unwrap();
+    let fine = ModuleKind::Sound.param_index("fine").unwrap();
+    let mut editor = editor(&patch);
+    let ctx = egui::Context::default();
+    for _ in 0..3 {
+        frame(&ctx, &mut editor, &mut patch);
+    }
+    assert!(editor.jacks.spot(sound, start).is_some());
+    assert!(editor.jacks.spot(sound, fine).is_some());
+
+    patch
+        .connect(PortRef::new(keys, "gate"), PortRef::new(sound, "gate"))
+        .unwrap();
+    for _ in 0..3 {
+        frame(&ctx, &mut editor, &mut patch);
+    }
+    assert!(editor.jacks.spot(sound, start).is_none());
+    assert!(editor.jacks.spot(sound, fine).is_some());
 }
 
 #[test]

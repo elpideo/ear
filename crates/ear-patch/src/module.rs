@@ -365,6 +365,10 @@ pub enum ModuleKind {
     SurroundRecorder,
     /// Son du micro (l'entrée audio de l'application autonome).
     Microphone,
+    /// Un son, enregistré au micro ou ouvert dans un fichier : calé sur le
+    /// morceau comme une « Bande son », ou joué en notes, à leur hauteur,
+    /// dès qu'un câble arrive sur ses prises de notes.
+    Sound,
     /// Notes, vélocité et molettes d'un clavier MIDI.
     MidiInput,
     /// Envoie des notes à un appareil MIDI, qui les joue avec ses sons.
@@ -979,6 +983,41 @@ const MICROPHONE_PARAMS: &[Param] = &[
     SOUND_SPEED,
     CUE_GRAIN,
 ];
+/// Prises du module « Son » : son horloge, puis les notes qui le jouent.
+/// Sans câble sur ces trois dernières, il est calé sur le morceau.
+const SOUND_INPUTS: &[Port] = &[
+    port("clock", "Horloge", Control),
+    port("pitch", "Hauteur", Control),
+    gate(),
+    port("velocity", "Vélocité", Control),
+];
+/// Prises de notes du module « Son » (voir [`crate::Patch::sound_follows_notes`]).
+pub const SOUND_NOTE_PORTS: [&str; 3] = ["pitch", "gate", "velocity"];
+/// Note que donne le son tel qu'il est dans son fichier, d'office : le do
+/// central.
+pub const SOUND_ROOT: f32 = 60.0;
+/// Réglages du module « Son » : ceux d'une « Bande son », dans le même
+/// ordre ; puis la note que donne le son tel quel et son accord fin, qui
+/// calent sa hauteur quand des notes le jouent ; puis l'écoute du micro, et
+/// si une note plus aiguë ou plus grave lui garde sa durée.
+const SOUND_PARAMS: &[Param] = &[
+    Param::continuous("level", "Gain", 0.0, 4.0, 1.0, "", Linear),
+    SOUND_OFFSET,
+    SOUND_LENGTH,
+    SOUND_FADE_IN,
+    SOUND_FADE_OUT,
+    SOUND_LOOP,
+    CUED,
+    START,
+    SOUND_SPEED,
+    CUE_GRAIN,
+    Param::continuous("root", "Note du son", 0.0, 127.0, SOUND_ROOT, "", Linear)
+        .stepped()
+        .structural(),
+    Param::continuous("fine", "Accord fin", -1.0, 1.0, 0.0, "dt", Linear),
+    Param::choice("listen", "Micro", NO_YES, 0).structural(),
+    Param::choice("keep", "Garde la durée", NO_YES, 0).structural(),
+];
 /// Réglages du transcripteur : le niveau sous lequel il n'entend rien, et le
 /// temps qu'une hauteur doit tenir pour devenir une note.
 const TRANSCRIBER_PARAMS: &[Param] = &[
@@ -1043,7 +1082,7 @@ impl ModuleKind {
     }
 
     /// Tous les modules, dans l'ordre du menu d'ajout.
-    pub const ALL: [ModuleKind; 41] = [
+    pub const ALL: [ModuleKind; 42] = [
         ModuleKind::Tempo,
         ModuleKind::Keyboard,
         ModuleKind::MidiInput,
@@ -1063,6 +1102,7 @@ impl ModuleKind {
         ModuleKind::Sampler,
         ModuleKind::Soundtrack,
         ModuleKind::Microphone,
+        ModuleKind::Sound,
         ModuleKind::Filter,
         ModuleKind::Envelope,
         ModuleKind::Lfo,
@@ -1088,7 +1128,7 @@ impl ModuleKind {
     ];
 
     /// Tous les types de module, y compris ceux des sous-patchs.
-    pub const EVERY: [ModuleKind; 44] = [
+    pub const EVERY: [ModuleKind; 45] = [
         ModuleKind::Tempo,
         ModuleKind::Keyboard,
         ModuleKind::MidiInput,
@@ -1108,6 +1148,7 @@ impl ModuleKind {
         ModuleKind::Sampler,
         ModuleKind::Soundtrack,
         ModuleKind::Microphone,
+        ModuleKind::Sound,
         ModuleKind::Filter,
         ModuleKind::Envelope,
         ModuleKind::Lfo,
@@ -1177,6 +1218,7 @@ impl ModuleKind {
             ModuleKind::Recorder => "recorder",
             ModuleKind::SurroundRecorder => "surround_recorder",
             ModuleKind::Microphone => "microphone",
+            ModuleKind::Sound => "sound",
             ModuleKind::MidiInput => "midi_input",
             ModuleKind::MidiOutput => "midi_output",
             ModuleKind::Transcriber => "transcriber",
@@ -1207,6 +1249,7 @@ impl ModuleKind {
             | ModuleKind::DrumKit
             | ModuleKind::Instrument
             | ModuleKind::Sampler
+            | ModuleKind::Sound
             | ModuleKind::Soundtrack => ModuleCategory::Sound,
             ModuleKind::Envelope | ModuleKind::Lfo | ModuleKind::Curve => {
                 ModuleCategory::Modulation
@@ -1280,6 +1323,7 @@ impl ModuleKind {
             ModuleKind::Recorder => "Enregistreur",
             ModuleKind::SurroundRecorder => "Enregistreur 5.1",
             ModuleKind::Microphone => "Micro",
+            ModuleKind::Sound => "Son",
             ModuleKind::MidiInput => "Entrée MIDI",
             ModuleKind::MidiOutput => "Sortie MIDI",
             ModuleKind::Transcriber => "Transcripteur",
@@ -1308,6 +1352,7 @@ impl ModuleKind {
             | ModuleKind::Percussion
             | ModuleKind::Microphone
             | ModuleKind::Soundtrack => CLOCK_INPUTS,
+            ModuleKind::Sound => SOUND_INPUTS,
             ModuleKind::Curve => CURVE_INPUTS,
             ModuleKind::Scope => SCOPE_INPUTS,
             ModuleKind::Instrument | ModuleKind::DrumKit | ModuleKind::MidiOutput => {
@@ -1367,6 +1412,7 @@ impl ModuleKind {
             | ModuleKind::Pan
             | ModuleKind::Chorus
             | ModuleKind::Soundtrack
+            | ModuleKind::Sound
             | ModuleKind::Recorder => STEREO_OUTPUTS,
             ModuleKind::SurroundPan => SURROUND_OUTPUTS,
             ModuleKind::Envelope | ModuleKind::Lfo | ModuleKind::Curve => CONTROL_OUTPUT,
@@ -1425,6 +1471,7 @@ impl ModuleKind {
             ModuleKind::Recorder => RECORDER_PARAMS,
             ModuleKind::SurroundRecorder => SURROUND_RECORDER_PARAMS,
             ModuleKind::Microphone => MICROPHONE_PARAMS,
+            ModuleKind::Sound => SOUND_PARAMS,
             ModuleKind::Transcriber => TRANSCRIBER_PARAMS,
             ModuleKind::Tempo => TEMPO_PARAMS,
             ModuleKind::Curve => CURVE_PARAMS,
@@ -1446,7 +1493,7 @@ impl ModuleKind {
     pub fn recorded_channels(self) -> Option<usize> {
         match self {
             // Le micro s'enregistre lui-même, des deux côtés.
-            ModuleKind::Recorder | ModuleKind::Microphone => Some(2),
+            ModuleKind::Recorder | ModuleKind::Microphone | ModuleKind::Sound => Some(2),
             ModuleKind::SurroundRecorder => Some(self.inputs().len()),
             _ => None,
         }
@@ -1458,13 +1505,26 @@ impl ModuleKind {
     pub fn plays_sound(self) -> bool {
         matches!(
             self,
-            ModuleKind::Soundtrack | ModuleKind::Microphone | ModuleKind::Recorder
+            ModuleKind::Soundtrack
+                | ModuleKind::Microphone
+                | ModuleKind::Recorder
+                | ModuleKind::Sound
         )
     }
 
     /// Le module enregistre lui-même le fichier qu'il rejoue.
     pub fn records_its_sound(self) -> bool {
-        matches!(self, ModuleKind::Microphone | ModuleKind::Recorder)
+        matches!(
+            self,
+            ModuleKind::Microphone | ModuleKind::Recorder | ModuleKind::Sound
+        )
+    }
+
+    /// Le module reçoit le son de l'entrée audio : le micro, toujours, et
+    /// le module « Son » quand son réglage « Micro » est mis (voir
+    /// [`crate::Node::listens`]).
+    pub fn hears_input(self) -> bool {
+        matches!(self, ModuleKind::Microphone | ModuleKind::Sound)
     }
 
     /// Modules « Entrées » et « Sorties » des anciens groupes, remplacés par

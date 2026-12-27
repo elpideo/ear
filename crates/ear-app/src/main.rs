@@ -225,13 +225,14 @@ fn wants_surround(patch: &Patch) -> bool {
         .any(|node| node.kind == ModuleKind::SurroundOutput)
 }
 
-/// Entrée audio demandée par le patch : celle du premier module « Micro »
-/// (`Some(None)` : celle du système), ou `None` sans micro : l'entrée reste
+/// Entrée audio demandée par le patch : celle du premier module « Micro »,
+/// ou « Son » au micro ouvert (`Some(None)` : celle du système), ou `None`
+/// sans micro : l'entrée reste
 /// alors fermée, et le système ne demande pas l'accès au micro.
 fn wanted_input(patch: &Patch) -> Option<Option<String>> {
     all_nodes(patch)
         .into_iter()
-        .find(|node| node.kind == ModuleKind::Microphone)
+        .find(|node| node.listens())
         .map(|node| node.device.clone())
 }
 

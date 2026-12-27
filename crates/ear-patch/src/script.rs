@@ -420,7 +420,10 @@ impl Parser {
                 "device",
             )
             | (
-                ModuleKind::Recorder | ModuleKind::SurroundRecorder | ModuleKind::Microphone,
+                ModuleKind::Recorder
+                | ModuleKind::SurroundRecorder
+                | ModuleKind::Microphone
+                | ModuleKind::Sound,
                 "folder" | "file",
             ) => {
                 let Some(Token::Text(text)) = self.next() else {

@@ -215,9 +215,9 @@ struct GraphNode {
     exit: bool,
     /// Pour une source de notes : rang de sa sortie « Gate ».
     gate: Option<usize>,
-    /// Micro : son entrée [`crate::soundtrack::LIVE_INPUT`] reçoit le son
-    /// de l'entrée audio.
-    listens: bool,
+    /// Micro, ou module « Son » au micro ouvert : celle de ses entrées qui
+    /// reçoit le son de l'entrée audio.
+    listens: Option<usize>,
 }
 
 /// Graphe prêt à être exécuté par le thread audio : nœuds en ordre
@@ -370,7 +370,7 @@ fn roles(flat: &Flat<'_>, tempo: Option<FlatId>) -> (Vec<Role>, Vec<bool>) {
     }
     // Un micro dont rien ne part s'enregistre tout de même.
     let alone =
-        |i: usize| matches!(kind(i), ModuleKind::Transcriber | ModuleKind::Microphone) && !wired[i];
+        |i: usize| (kind(i) == ModuleKind::Transcriber || flat[i].node.listens()) && !wired[i];
     let ends = |i: usize| sink(kind(i)) || alone(i);
     let mut used = vec![false; mutes.len()];
     for i in (0..count).rev() {
@@ -655,7 +655,7 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
         scope_total += usize::from(node.kind == ModuleKind::Scope);
         // L'enregistreur prend sa case comme l'oscilloscope la sienne.
         let scope = match node.kind {
-            kind if kind.recorded_channels().is_some() => {
+            _ if node.recorded_channels().is_some() => {
                 record_total += 1;
                 (record_total <= RECORD_SLOTS).then_some(record_total - 1)
             }
@@ -761,7 +761,11 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
             gate: note_source(node.kind)
                 .then(|| node.kind.output_index("gate"))
                 .flatten(),
-            listens: node.kind == ModuleKind::Microphone,
+            listens: match node.kind {
+                ModuleKind::Microphone => Some(crate::soundtrack::LIVE_INPUT),
+                ModuleKind::Sound if node.listens() => Some(crate::soundtrack::SOUND_LIVE_INPUT),
+                _ => None,
+            },
         });
         buffer_total += buffer_count * node_voices;
         meter_total += node.kind.outputs().len();
@@ -1192,7 +1196,10 @@ impl CompiledGraph {
             }
             for voice in 0..node.processors.len() {
                 let first = voice * node.buffer_count;
-                if node.chain && self.asleep[voice] && !gate_open[voice] {
+                // La voix qui écoute le micro ne dort pas : elle le donne à
+                // enregistrer.
+                let hears = node.listens.is_some() && voice == 0;
+                if node.chain && self.asleep[voice] && !gate_open[voice] && !hears {
                     // Voix endormie : rien à calculer, rien à entendre.
                     for buffer in &mut rest[first..first + node.buffer_count] {
                         buffer[..len].fill(0.0);
@@ -1240,8 +1247,7 @@ impl CompiledGraph {
                         }
                     }
                 }
-                if node.listens {
-                    let live = crate::soundtrack::LIVE_INPUT;
+                if let Some(live) = node.listens.filter(|_| voice == 0) {
                     inputs[live][..len].copy_from_slice(&input[..len]);
                     connected[live] = true;
                 }

@@ -1765,3 +1765,103 @@ fn a_soundtrack_plays_its_file_in_time_with_the_song() {
     assert_eq!(peak(&left[96_000 + 48_500..]), 0.0, "joué une fois");
     std::fs::remove_file(&path).unwrap();
 }
+
+/// Un fichier d'une seconde dont le niveau monte de 0 à 1 : il dit où en
+/// est la lecture.
+fn ramp_file(name: &str) -> std::path::PathBuf {
+    let path = std::env::temp_dir().join(format!("ear-{name}-{}.wav", std::process::id()));
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: 48_000,
+        bits_per_sample: 32,
+        sample_format: hound::SampleFormat::Float,
+    };
+    let mut writer = hound::WavWriter::create(&path, spec).unwrap();
+    for frame in 0..48_000 {
+        writer.write_sample(frame as f32 / 48_000.0).unwrap();
+    }
+    writer.finalize().unwrap();
+    path
+}
+
+#[test]
+fn a_sound_follows_the_song_until_notes_play_it_at_their_pitch() {
+    let path = ramp_file("sound");
+    let mut patch = Patch::new();
+    let sound = patch.add_node(ModuleKind::Sound, [0.0, 0.0]);
+    let out = patch.add_node(ModuleKind::Output, [300.0, 0.0]);
+    patch.set_param(out, "volume", 1.0).unwrap();
+    patch
+        .set_sample(sound, Some(path.display().to_string()))
+        .unwrap();
+    for (from, to) in [("out", "in"), ("right", "right")] {
+        patch
+            .connect(PortRef::new(sound, from), PortRef::new(out, to))
+            .unwrap();
+    }
+    let playing = Transport {
+        playing: true,
+        tempo: 120.0,
+        beats: 0.0,
+    };
+    let render = |patch: &Patch| {
+        let [left, _] = ear_engine::render_stereo(patch, 48_000, 2.0, &[], playing).unwrap();
+        left
+    };
+    let near = |sound: &[f32], at: f64, wanted: f32| {
+        let heard = sound[(at * 48_000.0) as usize];
+        assert!((heard - wanted).abs() < 0.02, "à {at} s : {heard}");
+    };
+
+    // Sans notes, c'est une bande son : elle commence avec le morceau, et
+    // sa place est dans la frise.
+    assert!(patch.plays_sound(sound));
+    let heard = render(&patch);
+    near(&heard, 0.5, 0.5);
+    assert_eq!(peak(seconds(&heard, 1.1, 2.0)), 0.0);
+
+    // Un motif le joue : do 4 pendant une seconde, puis do 5. Sur sa note,
+    // le son passe tel quel ; une octave plus haut, deux fois plus vite.
+    let notes = patch.add_node(ModuleKind::Pattern, [0.0, 300.0]);
+    patch.set_program(notes, "c4 c5".to_owned()).unwrap();
+    for port in ["pitch", "gate"] {
+        patch
+            .connect(PortRef::new(notes, port), PortRef::new(sound, port))
+            .unwrap();
+    }
+    assert!(patch.sound_follows_notes(sound) && !patch.plays_sound(sound));
+    let heard = render(&patch);
+    near(&heard, 0.5, 0.5);
+    near(&heard, 1.25, 0.5);
+    assert_eq!(peak(seconds(&heard, 1.6, 2.0)), 0.0);
+
+    // La note du son et son accord fin calent sa hauteur : réglé sur do 5,
+    // il passe tel quel au do 5, et deux fois moins vite au do 4.
+    patch.set_param(sound, "root", 72.0).unwrap();
+    let heard = render(&patch);
+    near(&heard, 0.5, 0.25);
+    near(&heard, 1.5, 0.5);
+    // Un demi-ton plus bas que do 5 : le do 5 le joue un demi-ton plus vite.
+    patch.set_param(sound, "fine", -1.0).unwrap();
+    let heard = render(&patch);
+    near(&heard, 1.5, 0.5 * 2f32.powf(1.0 / 12.0));
+
+    patch.set_param(sound, "root", 60.0).unwrap();
+    patch.set_param(sound, "fine", 0.0).unwrap();
+    // « Garde la durée » : une octave plus haut, il dure toujours sa
+    // seconde, au lieu d'une demie.
+    patch.set_param(sound, "keep", 1.0).unwrap();
+    let heard = render(&patch);
+    near(&heard, 0.5, 0.5);
+    assert!(peak(seconds(&heard, 1.6, 1.95)) > 0.5);
+    patch.set_param(sound, "keep", 0.0).unwrap();
+    // Le départ qu'il attendrait ne compte plus : les notes le jouent.
+    patch.set_param(sound, "cued", 1.0).unwrap();
+    near(&render(&patch), 0.5, 0.5);
+    // La vitesse raccourcit le son sans toucher à la hauteur de la note.
+    patch.set_param(sound, "speed", 2.0).unwrap();
+    let heard = render(&patch);
+    assert!(peak(seconds(&heard, 0.1, 0.4)) > 0.1);
+    assert!(peak(seconds(&heard, 0.6, 0.95)) < 1e-3);
+    std::fs::remove_file(&path).ok();
+}

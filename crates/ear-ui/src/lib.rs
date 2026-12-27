@@ -81,6 +81,8 @@ struct Listening {
     audition: ear_patch::Audition,
     /// Ce qui est joué d'une bande son, quand c'est elle qu'on écoute.
     sound: Option<sound::SoundPlay>,
+    /// La note jouée au piano, quand c'est celle d'un module « Son ».
+    note: Option<u8>,
 }
 
 /// Écoute de la phrase `name`, avec l'instrument choisi sur le module
@@ -553,7 +555,7 @@ impl PatchEditor {
             };
             let taped = level
                 .node(*node)
-                .is_some_and(|n| n.kind == ModuleKind::Microphone && n.sample.is_some());
+                .is_some_and(|n| n.kind.hears_input() && n.sample.is_some());
             changed |= taped && level.set_sample(*node, None).is_ok();
         }
         changed
@@ -642,6 +644,7 @@ impl PatchEditor {
                     name,
                     audition,
                     sound: None,
+                    note: None,
                 });
             }
             None => self.status = Some(format!("La phrase « {name} » ne se lit pas.")),
@@ -655,6 +658,9 @@ impl PatchEditor {
             return false;
         };
         let fresh = match listening.sound {
+            None if listening.note.is_some() => {
+                listening.note.and_then(|note| patch.note_audition(note))
+            }
             Some(play) => {
                 let level = patch.subpatch(&listening.path);
                 let node = level.and_then(|level| level.node(listening.node));
@@ -2391,7 +2397,9 @@ impl PatchEditor {
                 .and_then(|level| level.node(node))
                 .map(|node| node.kind);
             self.open_dialog(match kind {
-                Some(ModuleKind::Soundtrack) => DialogPurpose::Sound { path, node },
+                Some(ModuleKind::Soundtrack | ModuleKind::Sound) => {
+                    DialogPurpose::Sound { path, node }
+                }
                 _ => DialogPurpose::Sample { path, node },
             });
         }
@@ -2401,6 +2409,7 @@ impl PatchEditor {
                 self.toggle_sound(&path, node, patch);
             }
             Some(viewer::SoundAction::Edit(node)) => self.edit_sound(node, patch),
+            Some(viewer::SoundAction::Note(node, note)) => self.toggle_note(node, note, patch),
             None => {}
         }
         if let Some(node) = pick_folder {

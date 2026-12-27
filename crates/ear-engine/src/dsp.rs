@@ -1123,6 +1123,11 @@ impl Processor {
             ModuleKind::Microphone => {
                 Processor::Soundtrack(Box::new(Soundtrack::new(Role::Microphone { slot: scope })))
             }
+            // Seule la première voix d'un module « Son » écoute le micro.
+            ModuleKind::Sound => Processor::Soundtrack(Box::new(Soundtrack::new(Role::Sound {
+                slot: scope.filter(|_| voice == 0),
+                first: voice == 0,
+            }))),
             ModuleKind::Transcriber => Processor::Transcriber(Box::new(Transcriber::new(scope))),
             // Les sous-patchs et leurs frontières disparaissent à la mise à
             // plat : ces modules ne sont jamais exécutés. Un mixeur sans

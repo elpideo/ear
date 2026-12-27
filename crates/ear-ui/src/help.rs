@@ -307,6 +307,28 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
              générale ou un effet : l'instrument a déjà son enveloppe. Pour un accord, \
              réglez plusieurs voix sur le clavier.",
         ),
+        ModuleKind::Sound => (
+            "Un son, et trois façons de s'en servir. On l'ouvre dans un fichier (WAV, MP3, \
+             Ogg Vorbis, FLAC) avec « Choisir… », ou on l'enregistre : « Micro » ouvre \
+             l'entrée audio, qui s'entend en direct tant que le module n'a pas de son, et \
+             « ● Enregistrer » la capte dans un fichier WAV, que le module rejoue aussitôt. \
+             « ✏ Éditer… », « Début », « Durée », les fondus et « Vitesse » le taillent, \
+             l'accélèrent ou le ralentissent, comme pour une « Bande son ». Sans câble sur \
+             « Hauteur », « Gate » et « Vélocité », il est calé sur le morceau : il a sa \
+             piste sur la frise, « Attend » et ses départs. Dès qu'un câble arrive sur \
+             l'une de ces prises, ce sont les notes qui le jouent, comme un \
+             échantillonneur : chaque note le reprend à son début, plus aigu ou plus grave \
+             selon sa hauteur, et il quitte la frise. « Note du son » dit quelle note il \
+             donne tel quel (« ▶ » la fait entendre au piano, pour comparer), et « Accord \
+             fin » rattrape jusqu'à un demi-ton : une note de cette hauteur le joue sans le \
+             transposer. Plus haut, le son passe plus vite et dure moins ; « Garde la \
+             durée » lui laisse celle de sa note, au prix d'un peu de netteté.",
+            "Seul, branchez « Gauche » et « Droite » sur la sortie générale ou un effet. \
+             Pour le jouer en notes : « Hauteur » et « Gate » depuis un clavier, un motif \
+             ou un séquenceur, « Vélocité » pour la force de chaque note (facultatif). \
+             Avec « Boucle », le son tourne tant que la note est tenue ; sans elle, chaque \
+             note le joue jusqu'au bout.",
+        ),
         ModuleKind::Sampler => (
             "Lit un fichier WAV à chaque déclenchement, transposé selon la hauteur.",
             "« Gate » depuis un clavier ou un séquenceur, « Hauteur » depuis la même \
@@ -1006,8 +1028,25 @@ pub(crate) fn port_help(kind: ModuleKind, port: &str, input: bool) -> Option<&'s
              horloge, ses mesures et ses départs. Sans câble, sur la lecture du morceau. \
              Le son, lui, garde sa vitesse."
         }
-        (ModuleKind::Soundtrack | ModuleKind::Recorder, "out", false) => "Le son, côté gauche.",
-        (ModuleKind::Soundtrack | ModuleKind::Recorder, "right", false) => "Le son, côté droit.",
+        (ModuleKind::Soundtrack | ModuleKind::Recorder | ModuleKind::Sound, "out", false) => {
+            "Le son, côté gauche."
+        }
+        (ModuleKind::Soundtrack | ModuleKind::Recorder | ModuleKind::Sound, "right", false) => {
+            "Le son, côté droit."
+        }
+        (ModuleKind::Sound, "pitch", true) => {
+            "Hauteur de la note qui joue le son : à la « Note du son », il passe tel \
+             quel ; une octave plus haut, deux fois plus vite. Un câble ici, sur « Gate » \
+             ou sur « Vélocité », et le module n'est plus calé sur le morceau."
+        }
+        (ModuleKind::Sound, "gate", true) => {
+            "Chaque front montant reprend le son à son début. Avec « Boucle », il tourne \
+             tant que le gate est tenu."
+        }
+        (ModuleKind::Sound, "velocity", true) => {
+            "Force de la note, de 0 à 1, lue à son début : elle règle le volume. Sans \
+             câble, 1."
+        }
         (ModuleKind::Oscillator, "fm", true) => {
             "Modulation de phase : un second oscillateur, dosé par l'indice FM."
         }
@@ -1299,6 +1338,10 @@ pub(crate) fn param_help(kind: ModuleKind, param: &str) -> Option<&'static str> 
              suivant."
         }
         (_, "tune") => "Transposition, en demi-tons.",
+        (ModuleKind::Sound, "fine") => {
+            "Rattrape la hauteur du son, d'un demi-ton au plus vers le haut ou le bas, \
+             quand il n'est pas juste sur sa note."
+        }
         (_, "fine") => "Accord fin, en centièmes de demi-ton.",
         (ModuleKind::Filter, "cutoff") => "Fréquence au-dessus de laquelle les aigus sont retirés.",
         (ModuleKind::Filter, "resonance") => "Accentue les fréquences proches de la coupure.",
@@ -1330,6 +1373,22 @@ pub(crate) fn param_help(kind: ModuleKind, param: &str) -> Option<&'static str> 
             | ModuleKind::Distortion,
             "level",
         ) => "Volume en sortie.",
+        (ModuleKind::Sound, "level") => {
+            "Amplifie (ou baisse) le son, et celui du micro quand il est ouvert."
+        }
+        (ModuleKind::Sound, "root") => {
+            "Note que donne le son tel qu'il est dans son fichier, en numéro MIDI (60 : \
+             le do central). Une note de cette hauteur le joue sans le transposer."
+        }
+        (ModuleKind::Sound, "keep") => {
+            "Joué plus haut ou plus bas par une note, le son garde la durée que lui donne \
+             « Vitesse ». Sans cela, il passe plus vite dans l'aigu et plus lentement dans \
+             le grave. Loin de sa note, il perd en netteté."
+        }
+        (ModuleKind::Sound, "listen") => {
+            "Ouvre l'entrée audio, pour enregistrer un son ici. Fermé, le système ne \
+             demande pas l'accès au micro."
+        }
         (kind, "speed") if kind.plays_sound() => {
             "Vitesse de lecture, sans changer la hauteur : à 2, le son passe deux fois \
              plus vite et dure deux fois moins longtemps ; à 0,5, deux fois plus. « Début », \
@@ -1650,7 +1709,7 @@ fn script_texts(kind: ModuleKind) -> Vec<(&'static str, &'static str)> {
         ));
     }
     match kind {
-        ModuleKind::Sampler | ModuleKind::Soundtrack => texts.push((
+        ModuleKind::Sampler | ModuleKind::Soundtrack | ModuleKind::Sound => texts.push((
             "sample",
             "chemin complet du fichier son (WAV, MP3, Ogg Vorbis, FLAC pour la bande son), \
              par exemple sample=\"/Users/moi/Sons/pluie.mp3\".",

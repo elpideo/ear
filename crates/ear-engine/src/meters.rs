@@ -548,7 +548,7 @@ pub fn meter_layout(patch: &Patch) -> Result<MeterLayout, PatchError> {
             }
             next_pattern += 1;
         }
-        if node.node.kind.recorded_channels().is_some() {
+        if node.node.recorded_channels().is_some() {
             if next_record < RECORD_SLOTS {
                 layout.records.insert(node.id, next_record);
             }

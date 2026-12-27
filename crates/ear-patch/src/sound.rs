@@ -86,13 +86,46 @@ impl crate::Patch {
         };
         match node.kind {
             crate::ModuleKind::Microphone => node.sample.is_some(),
+            // Joué par des notes, le son n'a plus sa place dans le morceau.
+            crate::ModuleKind::Sound => node.sample.is_some() && !self.sound_follows_notes(id),
             crate::ModuleKind::Recorder => self.cables().iter().any(|c| c.from.node == id),
             kind => kind.plays_sound(),
         }
     }
 }
 
+impl crate::Patch {
+    /// Des notes jouent le module « Son » `id` de ce niveau : un câble
+    /// arrive sur l'une de ses prises « Hauteur », « Gate » ou « Vélocité ».
+    /// Il ne suit alors plus le morceau, et n'attend plus de départ.
+    pub fn sound_follows_notes(&self, id: crate::NodeId) -> bool {
+        let sound = self
+            .node(id)
+            .is_some_and(|node| node.kind == crate::ModuleKind::Sound);
+        sound
+            && self.cables().iter().any(|cable| {
+                cable.to.node == id && crate::SOUND_NOTE_PORTS.contains(&cable.to.port.as_str())
+            })
+    }
+}
+
 impl Node {
+    /// Le module écoute l'entrée audio : un micro, ou un module « Son »
+    /// dont le réglage « Micro » est mis.
+    pub fn listens(&self) -> bool {
+        match self.kind {
+            crate::ModuleKind::Sound => self.param("listen").is_some_and(|value| value >= 0.5),
+            kind => kind.hears_input(),
+        }
+    }
+
+    /// Nombre de canaux que le module donne à enregistrer ; `None` s'il
+    /// n'enregistre rien : un module « Son » ne le fait que micro ouvert.
+    pub fn recorded_channels(&self) -> Option<usize> {
+        let channels = self.kind.recorded_channels()?;
+        (self.kind != crate::ModuleKind::Sound || self.listens()).then_some(channels)
+    }
+
     /// Partie de son fichier que joue une « Bande son », ou un module qui
     /// rejoue ce qu'il a enregistré ; `None` pour un autre module. `file` : la durée du fichier, quand on la connaît ; la
     /// partie jouée n'en sort pas. Sans elle, une durée réglée à zéro (tout
@@ -130,6 +163,55 @@ impl Node {
             Some(speed) if speed.is_finite() && speed > 0.0 => f64::from(speed).clamp(0.25, 4.0),
             _ => 1.0,
         }
+    }
+}
+
+#[cfg(test)]
+mod sound_module {
+    use crate::{ModuleKind, Patch, PortRef};
+
+    #[test]
+    fn a_sound_leaves_the_song_when_notes_play_it_and_records_with_its_microphone_open() {
+        let mut patch = Patch::new();
+        let sound = patch.add_node(ModuleKind::Sound, [0.0, 0.0]);
+        let keys = patch.add_node(ModuleKind::Keyboard, [0.0, 300.0]);
+        // Sans son, pas de piste ; avec, celle d'une bande son.
+        assert!(!patch.plays_sound(sound));
+        patch
+            .set_sample(sound, Some("/tmp/pluie.wav".into()))
+            .unwrap();
+        assert!(patch.plays_sound(sound) && !patch.sound_follows_notes(sound));
+        // Micro fermé d'office : il n'écoute ni n'enregistre.
+        let node = |patch: &Patch| patch.node(sound).unwrap().clone();
+        assert!(!node(&patch).listens());
+        assert_eq!(node(&patch).recorded_channels(), None);
+        patch.set_param(sound, "listen", 1.0).unwrap();
+        assert!(node(&patch).listens());
+        assert_eq!(node(&patch).recorded_channels(), Some(2));
+        // Un câble sur une prise de notes : il quitte le morceau.
+        patch
+            .connect(
+                PortRef::new(keys, "velocity"),
+                PortRef::new(sound, "velocity"),
+            )
+            .unwrap();
+        assert!(patch.sound_follows_notes(sound) && !patch.plays_sound(sound));
+        // Un autre module branché de même reste ce qu'il est.
+        assert!(!patch.sound_follows_notes(keys));
+    }
+
+    #[test]
+    fn the_note_of_a_sound_is_heard_alone_on_a_piano() {
+        let mut patch = Patch::new();
+        patch.set_tempo(90.0);
+        let audition = patch.note_audition(69).unwrap();
+        assert_eq!(audition.patch.tempo(), 90.0);
+        assert_eq!(audition.length, patch.bar());
+        let player = audition.patch.nodes().iter();
+        let player = player.clone().find(|n| n.kind == ModuleKind::Pattern);
+        let played = player.unwrap().pattern_in(&audition.patch.form());
+        let notes: Vec<u8> = played.notes.iter().map(|n| n.note).collect();
+        assert_eq!(notes, [69]);
     }
 }
 

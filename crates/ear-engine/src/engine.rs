@@ -2033,6 +2033,56 @@ mod tests {
     }
 
     #[test]
+    fn a_sound_hears_the_input_only_with_its_microphone_open() {
+        let mut patch = Patch::new();
+        let sound = patch.add_node(ModuleKind::Sound, [0.0, 0.0]);
+        let out = patch.add_node(ModuleKind::Output, [0.0, 0.0]);
+        patch
+            .connect(PortRef::new(sound, "out"), PortRef::new(out, "in"))
+            .unwrap();
+        patch.set_param(out, "volume", 1.0).unwrap();
+        let loudest = |patch: &Patch| {
+            let (_handle, mut engine) = engine(48_000.0);
+            let (mut feed, tap) = crate::audio_input(48_000.0);
+            engine.set_input(tap);
+            engine.install(compile(patch).unwrap());
+            let mut block = [0.0f32; 480];
+            let mut loudest = 0.0f32;
+            for n in 0..20 {
+                for i in 0..480 {
+                    let t = (n * 480 + i) as f32 / 48_000.0;
+                    feed.push(0.3 * (std::f32::consts::TAU * 220.0 * t).sin());
+                }
+                engine.process(&mut block);
+                loudest = block.iter().fold(loudest, |m, x| m.max(x.abs()));
+            }
+            loudest
+        };
+        // Micro fermé : il n'écoute pas, et ne prend pas de case
+        // d'enregistrement.
+        let slot = |patch: &Patch| {
+            let layout = crate::meter_layout(patch).unwrap();
+            layout.record_slot(crate::flat_id_at(&[], sound))
+        };
+        assert_eq!(loudest(&patch), 0.0);
+        assert_eq!(slot(&patch), None);
+        // Micro ouvert, sans rien d'enregistré : il s'entend, à son gain.
+        patch.set_param(sound, "listen", 1.0).unwrap();
+        patch.set_param(sound, "level", 2.0).unwrap();
+        let heard = loudest(&patch);
+        assert!(heard > 0.5, "le micro s'entend : {heard}");
+        assert!(slot(&patch).is_some());
+        // Même quand des notes le jouent, et que sa voix dort.
+        let notes = patch.add_node(ModuleKind::Keyboard, [0.0, 0.0]);
+        for port in ["pitch", "gate"] {
+            patch
+                .connect(PortRef::new(notes, port), PortRef::new(sound, port))
+                .unwrap();
+        }
+        assert!(loudest(&patch) > 0.5);
+    }
+
+    #[test]
     fn a_transcriber_gives_the_position_of_its_clock_while_playing() {
         let mut patch = Patch::new();
         let tempo = patch.add_node(ModuleKind::Tempo, [0.0, 0.0]);

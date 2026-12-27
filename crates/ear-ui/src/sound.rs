@@ -238,8 +238,32 @@ impl PatchEditor {
             name: String::new(),
             audition,
             sound: Some(play),
+            note: None,
         });
         true
+    }
+
+    /// Fait entendre au piano la note `note`, celle sur laquelle le module
+    /// « Son » `node` du niveau affiché est calé ; ou l'arrête.
+    pub(crate) fn toggle_note(&mut self, node: NodeId, note: u8, patch: &Patch) {
+        let same = |l: &Listening| l.path == self.path && l.node == node && l.note == Some(note);
+        let stop = self.listening.as_ref().is_some_and(same);
+        self.stop_audition();
+        self.audition_dirty = true;
+        if stop {
+            return;
+        }
+        if let Some(audition) = patch.note_audition(note) {
+            self.audition_run += 1;
+            self.listening = Some(Listening {
+                path: self.path.clone(),
+                node,
+                name: String::new(),
+                audition,
+                sound: None,
+                note: Some(note),
+            });
+        }
     }
 
     /// Ce que l'écoute joue de la bande son `node` du niveau `path`, si

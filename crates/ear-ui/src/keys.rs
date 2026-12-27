@@ -124,7 +124,7 @@ const NAMED_NOTES: usize = 5;
 /// Nom d'une note en notation anglo-saxonne, avec son octave (do central :
 /// C4, comme dans le Motif), et en notation classique. Celle-ci va sans
 /// octave : selon les usages, le do central y est do 3 ou do 4.
-fn note_names(note: i32) -> (String, &'static str) {
+pub(crate) fn note_names(note: i32) -> (String, &'static str) {
     const ENGLISH: [&str; 12] = [
         "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
     ];

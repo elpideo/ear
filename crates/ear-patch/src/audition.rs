@@ -168,6 +168,35 @@ impl Patch {
     }
 }
 
+impl Patch {
+    /// Patch qui joue la note `note` seule, au piano, le temps d'une
+    /// mesure : de quoi entendre la hauteur sur laquelle on cale un son.
+    pub fn note_audition(&self, note: u8) -> Option<Audition> {
+        let mut patch = Patch::new();
+        patch.set_time_signature(self.time_signature());
+        patch.set_tempo(self.tempo());
+        let player = patch.add_node(ModuleKind::Pattern, [0.0, 0.0]);
+        let name = crate::pattern::note_name(note);
+        patch.set_program(player, format!("<{name} ~>")).ok()?;
+        let piano = patch.add_node(ModuleKind::Instrument, [300.0, 0.0]);
+        let output = patch.add_node(ModuleKind::Output, [600.0, 0.0]);
+        for port in ["pitch", "gate", "velocity"] {
+            let (from, to) = (PortRef::new(player, port), PortRef::new(piano, port));
+            patch.connect(from, to).ok()?;
+        }
+        for port in ["in", "right"] {
+            let (from, to) = (PortRef::new(piano, "out"), PortRef::new(output, port));
+            patch.connect(from, to).ok()?;
+        }
+        Some(Audition {
+            length: self.bar(),
+            patch,
+            sound: AuditionSound::Instrument(0),
+            looping: false,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

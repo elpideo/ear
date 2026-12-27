@@ -298,7 +298,10 @@ fn has_presets(kind: ModuleKind) -> bool {
             || kind.has_program()
             || matches!(
                 kind,
-                ModuleKind::PianoRoll | ModuleKind::Sampler | ModuleKind::Soundtrack
+                ModuleKind::PianoRoll
+                    | ModuleKind::Sampler
+                    | ModuleKind::Soundtrack
+                    | ModuleKind::Sound
             ))
 }
 
@@ -985,6 +988,8 @@ pub(crate) enum SoundAction {
     Play(NodeId),
     /// Ouvrir la fenêtre d'édition.
     Edit(NodeId),
+    /// Faire entendre au piano la note sur laquelle le son est calé.
+    Note(NodeId, u8),
 }
 
 /// Menu ouvert d'un clic droit sur une prise.
@@ -1861,7 +1866,9 @@ impl Viewer<'_> {
             ModuleKind::Output | ModuleKind::SurroundOutput => {
                 ("Sortie audio", "Celle du système", &devices.audio_outputs)
             }
-            ModuleKind::Microphone => ("Entrée audio", "Celle du système", &devices.audio_inputs),
+            ModuleKind::Microphone | ModuleKind::Sound => {
+                ("Entrée audio", "Celle du système", &devices.audio_inputs)
+            }
             ModuleKind::Keyboard | ModuleKind::MidiInput => {
                 ("Entrée MIDI", "Tous les claviers", &devices.midi_inputs)
             }
@@ -1974,7 +1981,7 @@ impl Viewer<'_> {
                     .push(RecorderRequest::Start(key.clone()));
             }
             // Le micro n'a rien à calculer : il ne capte qu'en direct.
-            if node.kind == ModuleKind::Microphone {
+            if node.kind.hears_input() {
                 return;
             }
             let render = ui
@@ -2014,6 +2021,8 @@ impl Viewer<'_> {
         let offset = f64::from(node.param("offset").unwrap_or(0.0));
         let looped = node.param("loop").is_some_and(|value| value >= 0.5);
         let records = kind.records_its_sound();
+        // Le module « Son » ouvre aussi un fichier.
+        let opens = !records || kind == ModuleKind::Sound;
         let mut forget = false;
         ui.horizontal(|ui| {
             let shown = match (&file, records) {
@@ -2021,23 +2030,33 @@ impl Viewer<'_> {
                     .file_name()
                     .map_or(file.clone(), |name| name.to_string_lossy().into_owned()),
                 (None, false) => "Aucun fichier".to_owned(),
+                (None, true) if opens => "Aucun son".to_owned(),
                 (None, true) => "Rien d'enregistré".to_owned(),
             };
             let label = egui::Label::new(shown).truncate();
             let width = SAMPLE_FIELD_WIDTH * scale;
-            let hint = match records {
-                true => "Ce qui a été enregistré ici, et qui est rejoué.",
-                false => "WAV, MP3, Ogg Vorbis ou FLAC.",
+            let hint = match (records, opens) {
+                (true, true) => {
+                    "Un fichier WAV, MP3, Ogg Vorbis ou FLAC, ou ce qu'on enregistre ici, \
+                     micro ouvert."
+                }
+                (true, false) => "Ce qui a été enregistré ici, et qui est rejoué.",
+                (false, _) => "WAV, MP3, Ogg Vorbis ou FLAC.",
             };
             ui.add_sized([width, ui.spacing().interact_size.y], label)
                 .on_hover_text(file.as_deref().unwrap_or(hint));
-            if !records {
-                if ui.button("Choisir…").clicked() {
-                    *self.browse = Some(id);
-                }
+            if opens && ui.button("Choisir…").clicked() {
+                *self.browse = Some(id);
+            }
+            if !records || (opens && file.is_none()) {
+                // Rien à oublier.
             } else if ui
                 .button("✕")
                 .on_hover_text(match kind {
+                    ModuleKind::Sound => {
+                        "Oublie le son : micro ouvert, il s'entend de nouveau en direct. Le \
+                         fichier reste sur le disque."
+                    }
                     ModuleKind::Microphone => {
                         "Oublie la prise : le micro s'entend de nouveau en direct. Le fichier \
                          reste sur le disque."
@@ -2165,6 +2184,90 @@ impl Viewer<'_> {
             if let Some(index) = params.iter().position(|param| param.id == name) {
                 self.set_param(id, index, &params[index], value);
             }
+        }
+    }
+
+    /// Micro d'un module « Son » : fermé d'office, pour que le système ne
+    /// demande pas l'accès au micro à qui ne fait qu'ouvrir un fichier ;
+    /// ouvert, il montre de quoi enregistrer.
+    fn show_sound_input(&mut self, id: NodeId, ui: &mut Ui, scale: f32) {
+        let Some(node) = self.patch.node(id) else {
+            return;
+        };
+        let kind = node.kind;
+        let listens = node.listens();
+        let mut open = listens;
+        ui.checkbox(&mut open, egui::RichText::new("Micro").small())
+            .on_hover_text(
+                "Ouvre l'entrée audio pour enregistrer un son ici. Tant que rien n'est \
+                 enregistré ni ouvert, le micro s'entend en direct.",
+            );
+        if open != listens {
+            let params = kind.params();
+            if let Some(index) = params.iter().position(|param| param.id == "listen") {
+                self.set_param(id, index, &params[index], f32::from(u8::from(open)));
+            }
+        }
+        if listens {
+            self.show_device(id, kind, ui, scale);
+            self.show_recorder(id, ui, scale);
+        }
+    }
+
+    /// Note que donne le son d'un module « Son » tel qu'il est : celle où
+    /// des notes le jouent sans le transposer. Un bouton la fait entendre
+    /// au piano, pour caler le son à l'oreille ; l'accord fin est avec les
+    /// autres potentiomètres.
+    fn show_sound_root(&mut self, id: NodeId, ui: &mut Ui, _scale: f32) {
+        let Some(node) = self.patch.node(id) else {
+            return;
+        };
+        let kind = node.kind;
+        let root = node.param("root").unwrap_or(ear_patch::SOUND_ROOT);
+        let root = root.round().clamp(0.0, 127.0) as u8;
+        let name = |note: u8| {
+            let (english, classical) = crate::keys::note_names(i32::from(note));
+            format!("{english} · {classical}")
+        };
+        let mut chosen = root;
+        ui.horizontal(|ui| {
+            ui.small("Note du son").on_hover_text(
+                "La note que donne le son tel qu'il est dans son fichier. Des notes \
+                 branchées sur le module le jouent plus haut ou plus bas à partir d'elle.",
+            );
+            egui::ComboBox::from_id_salt(("ear-sound-root", id.0))
+                .selected_text(name(root))
+                .show_ui(ui, |ui| {
+                    for note in (0..=127u8).rev() {
+                        ui.selectable_value(&mut chosen, note, name(note));
+                    }
+                });
+            let play = ui
+                .add_enabled(self.audition_available, egui::Button::new("▶"))
+                .on_hover_text("Écouter cette note au piano, pour la comparer au son.")
+                .on_disabled_hover_text("L'écoute se fait dans l'application autonome.");
+            if play.clicked() {
+                *self.sound_action = Some(SoundAction::Note(id, root));
+            }
+        });
+        let kept = node.param("keep").is_some_and(|value| value >= 0.5);
+        let mut keep = kept;
+        ui.checkbox(&mut keep, egui::RichText::new("Garde la durée").small())
+            .on_hover_text(
+                "Joué plus haut ou plus bas par une note, le son dure autant que sur sa \
+                 note. Sans cela, il passe plus vite dans l'aigu et plus lentement dans le \
+                 grave, et reste plus net.",
+            );
+        let params = kind.params();
+        if chosen != root
+            && let Some(index) = params.iter().position(|param| param.id == "root")
+        {
+            self.set_param(id, index, &params[index], f32::from(chosen));
+        }
+        if keep != kept
+            && let Some(index) = params.iter().position(|param| param.id == "keep")
+        {
+            self.set_param(id, index, &params[index], f32::from(u8::from(keep)));
         }
     }
 
@@ -3627,7 +3730,11 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
         self.dim(id, ui);
         // Sortie MIDI : l'instrument se choisit ici, ou sur l'appareil.
         let chosen_here = patch_node.param("choose").unwrap_or(0.0) < 0.5;
-        let recorded = !kind.records_its_sound() || patch_node.sample.is_some();
+        // Le module « Son » ouvre aussi un fichier : rien n'y attend une
+        // prise. Joué par des notes, il n'attend plus de départ.
+        let recorded =
+            !kind.records_its_sound() || kind == ModuleKind::Sound || patch_node.sample.is_some();
+        let follows_notes = self.patch.sound_follows_notes(id);
         ui.vertical(|ui| {
             match kind {
                 ModuleKind::Keyboard => {
@@ -3659,6 +3766,11 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
                 }
                 ModuleKind::Sampler => self.show_sample(id, ui, scale),
                 ModuleKind::Soundtrack => self.show_soundtrack(id, ui, scale),
+                ModuleKind::Sound => {
+                    self.show_soundtrack(id, ui, scale);
+                    self.show_sound_input(id, ui, scale);
+                    self.show_sound_root(id, ui, scale);
+                }
                 ModuleKind::Instrument => self.show_instruments(id, ui),
                 ModuleKind::MidiInput => {
                     self.show_device(id, kind, ui, scale);
@@ -3681,6 +3793,11 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
             // Les réglages viennent en dernier, près de leurs prises.
             if kind.has_program() {
                 self.show_program(id, ui, scale);
+            } else if follows_notes {
+                // Sa prise « Départ » part avec la rangée des départs.
+                if let Some(start) = kind.param_index("start") {
+                    self.jacks.spots.remove(&(id, start));
+                }
             } else if kind.takes_cues() {
                 ui.scope(|ui| {
                     if !recorded {
@@ -3717,7 +3834,7 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
                     let params = kind.params();
                     ui.horizontal_top(|ui| {
                         self.show_params(id, kind, 0..1, ui, scale);
-                        for extra in ["speed", "render"] {
+                        for extra in ["speed", "fine", "render"] {
                             if let Some(index) = params.iter().position(|p| p.id == extra) {
                                 self.show_params(id, kind, index..index + 1, ui, scale);
                             }

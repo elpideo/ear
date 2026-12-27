@@ -1,6 +1,7 @@
 //! Module « Bande son » : joue une partie d'un fichier son, calée sur le
 //! morceau. Le micro et l'enregistreur rejouent de la même façon ce qu'ils
-//! ont enregistré (voir [`Role`]). Sans attendre de départ, le son commence avec le morceau et
+//! ont enregistré (voir [`Role`]) ; le module « Son » aussi, qui se joue en
+//! plus en notes. Sans attendre de départ, le son commence avec le morceau et
 //! suit la lecture quand elle saute ; s'il attend son départ, il commence
 //! au début de la mesure où le départ est donné (voir [`crate::cue`]).
 
@@ -113,17 +114,39 @@ pub(crate) enum Role {
     /// « Enregistreur » : il donne à enregistrer ce qui arrive sur ses deux
     /// premières entrées.
     Recorder { slot: Option<usize> },
+    /// « Son » : micro ouvert, il fait comme le micro, par l'entrée
+    /// [`SOUND_LIVE_INPUT`] ; dès qu'un câble arrive sur ses prises de
+    /// notes, ce sont elles qui le jouent, à leur hauteur. `first` : la
+    /// première voix, la seule à écouter le micro.
+    Sound { slot: Option<usize>, first: bool },
 }
 
 impl Role {
     /// Rang de l'entrée « Horloge ».
     fn clock(self) -> usize {
         match self {
-            Role::File | Role::Microphone { .. } => 0,
+            Role::File | Role::Microphone { .. } | Role::Sound { .. } => 0,
             Role::Recorder { .. } => 2,
         }
     }
+
+    /// Entrée où le graphe met le son de l'entrée audio, et la case où le
+    /// donner à enregistrer.
+    fn live(self) -> Option<(usize, Option<usize>)> {
+        match self {
+            Role::Microphone { slot } => Some((LIVE_INPUT, slot)),
+            Role::Sound { slot, first: true } => Some((SOUND_LIVE_INPUT, slot)),
+            _ => None,
+        }
+    }
 }
+
+/// Prises de notes d'un module « Son ».
+const PITCH: usize = 1;
+const GATE: usize = 2;
+const VELOCITY: usize = 3;
+/// Entrée où le graphe met le son de l'entrée audio d'un module « Son ».
+pub(crate) const SOUND_LIVE_INPUT: usize = 4;
 
 /// Entrée où le graphe met le son de l'entrée audio d'un micro.
 pub(crate) const LIVE_INPUT: usize = 1;
@@ -157,6 +180,16 @@ pub(crate) struct Soundtrack {
     previous: Option<f64>,
     /// Place dans le son lancé par un départ, à l'échantillon précédent.
     run: Option<f64>,
+    /// Module « Son » : la note que donne le son tel quel et son accord
+    /// fin, en demi-tons ; et si le micro est ouvert.
+    root: f64,
+    fine: f64,
+    listening: bool,
+    /// Une note plus aiguë ou plus grave ne change pas la durée du son.
+    keep: bool,
+    /// Gate à l'échantillon précédent, et force de la note en cours.
+    gate: bool,
+    velocity: f32,
 }
 
 impl Soundtrack {
@@ -181,6 +214,12 @@ impl Soundtrack {
             sounding: false,
             previous: None,
             run: None,
+            root: f64::from(ear_patch::SOUND_ROOT),
+            fine: 0.0,
+            listening: false,
+            keep: false,
+            gate: false,
+            velocity: 1.0,
         }
     }
 
@@ -280,6 +319,10 @@ impl Module for Soundtrack {
                 }
                 self.speed = speed;
             }
+            10 if matches!(self.role, Role::Sound { .. }) => self.root = f64::from(value),
+            11 if matches!(self.role, Role::Sound { .. }) => self.fine = f64::from(value),
+            12 if matches!(self.role, Role::Sound { .. }) => self.listening = value >= 0.5,
+            13 if matches!(self.role, Role::Sound { .. }) => self.keep = value >= 0.5,
             _ => {}
         }
         self.update();
@@ -300,6 +343,8 @@ impl Module for Soundtrack {
         self.previous = old.previous;
         self.run = old.run;
         self.stretch = old.stretch;
+        self.gate = old.gate;
+        self.velocity = old.velocity;
     }
 
     fn reset(&mut self) {
@@ -309,6 +354,7 @@ impl Module for Soundtrack {
         self.previous = None;
         self.run = None;
         self.stretch = Stretch::new();
+        self.gate = false;
     }
 
     fn process(
@@ -351,14 +397,50 @@ impl Module for Soundtrack {
             let side = if connected[1] { &inputs[1] } else { &inputs[0] };
             meters.push_record(slot, [&inputs[0][..len], &side[..len]]);
         }
-        let listens = matches!(self.role, Role::Microphone { .. });
+        // Le micro écoute toujours ; le module « Son », micro ouvert.
+        let heard = self
+            .role
+            .live()
+            .filter(|_| self.listening || matches!(self.role, Role::Microphone { .. }));
+        // Des notes jouent le module « Son » : il ne suit plus le morceau.
+        let notes = matches!(self.role, Role::Sound { .. })
+            && (connected[PITCH] || connected[GATE] || connected[VELOCITY]);
+        if !notes {
+            self.gate = false;
+        }
         let mut live = [0.0; MAX_BLOCK];
         for (i, (left, right)) in left.iter_mut().zip(right.iter_mut()).enumerate() {
             let beats = match connected[clock] {
                 true => self.clock.beats(inputs[clock][i], playing),
                 false => transport.beats + beats_per_sample * i as f64,
             };
-            if self.cued {
+            // Vitesse à laquelle le fichier défile pour donner la hauteur de
+            // la note : 1 sur la note du son.
+            let mut rate = 1.0;
+            if notes {
+                let gate = inputs[GATE][i] > 0.5;
+                if gate && !self.gate {
+                    // Chaque note reprend le son à son début, sans le
+                    // silence qui le précède dans le morceau.
+                    self.cursor = self.region.lead;
+                    self.sounding = true;
+                    self.stretch.fresh = true;
+                    self.velocity = match connected[VELOCITY] {
+                        true => inputs[VELOCITY][i].clamp(0.0, 1.0),
+                        false => 1.0,
+                    };
+                } else if !gate && self.gate && self.looped {
+                    // Une boucle dure ce que dure la note.
+                    self.sounding = false;
+                }
+                self.gate = gate;
+                let reference = f64::from(crate::dsp::REFERENCE_NOTE);
+                let semitones =
+                    12.0 * f64::from(inputs[PITCH][i]) + reference - self.root - self.fine;
+                rate = (semitones / 12.0).clamp(-4.0, 4.0).exp2();
+                self.previous = None;
+                self.run = None;
+            } else if self.cued {
                 // Le départ lance le son sur une division. Le son compte
                 // pour des divisions entières : un départ encore donné
                 // après lui le relance sur une division, jamais entre deux.
@@ -397,9 +479,13 @@ impl Module for Soundtrack {
                 self.previous = Some(beats);
             }
             if self.sounding && self.cursor >= total {
-                match self.looped && !self.cued && total > 0.0 {
+                match self.looped && (notes || !self.cued) && total > 0.0 {
                     true => {
                         self.cursor %= total;
+                        if notes {
+                            // La boucle d'une note saute le silence.
+                            self.cursor = self.cursor.max(self.region.lead);
+                        }
                         self.stretch.fresh = true;
                     }
                     false => self.sounding = false,
@@ -407,10 +493,20 @@ impl Module for Soundtrack {
             }
             self.active.set(if self.sounding { 1.0 } else { 0.0 });
             let level = self.level.next();
-            let gain = self.region.gain(self.cursor) * level * self.active.next();
+            let velocity = if notes { self.velocity } else { 1.0 };
+            let gain = self.region.gain(self.cursor) * level * velocity * self.active.next();
+            // Ce dont le son avance à chaque échantillon : avec la hauteur
+            // de la note, ou sans elle s'il garde sa durée. Le fichier se
+            // lit tel quel quand il défile à la vitesse où il est lu ;
+            // sinon, par grains.
+            let advance = if self.keep { 1.0 } else { rate };
+            let direct = (advance * self.speed - rate).abs() < 1e-9;
             let (l, r) = match gain > 0.0 {
-                true if self.speed == 1.0 => self.frame(self.region.file_time(self.cursor)),
-                true => self.stretched(step),
+                true if direct => {
+                    self.stretch.fresh = true;
+                    self.frame(self.region.file_time(self.cursor))
+                }
+                true => self.stretched(step * rate),
                 false => {
                     self.stretch.fresh = true;
                     (0.0, 0.0)
@@ -418,9 +514,9 @@ impl Module for Soundtrack {
             };
             *left = l * gain;
             *right = r * gain;
-            self.cursor += step;
-            if listens {
-                live[i] = inputs[LIVE_INPUT][i] * level;
+            self.cursor += step * advance;
+            if let Some((input, _)) = heard {
+                live[i] = inputs[input][i] * level;
                 // Tant qu'il n'a rien enregistré, le micro s'entend.
                 if self.sound.is_none() {
                     *left = live[i];
@@ -428,7 +524,7 @@ impl Module for Soundtrack {
                 }
             }
         }
-        if let (Role::Microphone { slot: Some(slot) }, Some(meters)) = (self.role, ctx.meters) {
+        if let (Some((_, Some(slot))), Some(meters)) = (heard, ctx.meters) {
             meters.push_record(slot, [&live[..len], &live[..len]]);
         }
     }

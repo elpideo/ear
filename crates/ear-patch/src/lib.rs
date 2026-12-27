@@ -43,8 +43,8 @@ pub use module::{
     MATH_OPERATIONS, MAX_VOICES, MIXER_SLOTS, MUTE_PORT, ModuleCategory, ModuleKind,
     PARAM_PORT_PREFIX, PIANO_ROLL_BARS, Param, Port, SCOPE_DECIMATIONS, SEQUENCER_ACCENTS,
     SEQUENCER_CHORDS, SEQUENCER_FIRST_STEP_PARAM, SEQUENCER_RATES, SEQUENCER_STEPS,
-    SOUNDTRACK_LEAD, SOUNDTRACK_SECONDS, Scale, SignalKind, TEMPO_RANGE, ValueKind, WAVEFORMS,
-    WAVETABLES,
+    SOUND_NOTE_PORTS, SOUND_ROOT, SOUNDTRACK_LEAD, SOUNDTRACK_SECONDS, Scale, SignalKind,
+    TEMPO_RANGE, ValueKind, WAVEFORMS, WAVETABLES,
 };
 pub use node_preset::NodePreset;
 pub use pattern::{
@@ -252,6 +252,7 @@ impl Node {
             K::Curve | K::Tempo => [390.0, 180.0],
             K::Scope => [330.0, 210.0],
             K::Soundtrack => [430.0, 240.0],
+            K::Sound => [430.0, 330.0],
             K::Sampler | K::SurroundPan | K::MidiOutput => [410.0, 160.0],
             K::Instrument | K::Recorder | K::SurroundRecorder | K::Transcriber => [340.0, 170.0],
             K::Phrases => [430.0, 200.0],

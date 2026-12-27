@@ -333,9 +333,18 @@ fn a_motif_sounds_a_note_alone_when_its_editor_asks() {
     assert!(peak(&hear(&mut engine)) < 1e-4);
     // Une note demandée : elle s'entend aussitôt, sans lancer la lecture,
     // puis s'éteint.
-    handle.sound_note(pattern, 60).unwrap();
-    let sound = hear(&mut engine);
-    let struck = rms(&sound[..SR as usize / 4]);
+    // L'instrument se charge à part : on redemande la note tant qu'il
+    // n'est pas prêt.
+    let mut struck = 0.0;
+    for _ in 0..100 {
+        handle.sound_note(pattern, 60).unwrap();
+        let sound = hear(&mut engine);
+        struck = rms(&sound[..SR as usize / 4]);
+        if struck > 0.001 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
     assert!(struck > 0.001, "{struck}");
     let after = hear(&mut engine);
     assert!(rms(&after[SR as usize / 2..]) < struck / 10.0);
