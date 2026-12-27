@@ -3711,15 +3711,18 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
                 let last = cued.unwrap_or(kind.params().len());
                 if kind.plays_sound() {
                     // Début, durée et fondus se règlent en secondes, au-dessus.
-                    self.show_params(id, kind, 0..1, ui, scale);
-                    // La vitesse, puis la durée du rendu hors ligne d'un
-                    // enregistreur.
+                    // Le gain, la vitesse, puis la durée du rendu hors ligne
+                    // d'un enregistreur : côte à côte, pour que leurs
+                    // prises, à leur aplomb, ne se recouvrent pas.
                     let params = kind.params();
-                    for extra in ["speed", "render"] {
-                        if let Some(index) = params.iter().position(|p| p.id == extra) {
-                            self.show_params(id, kind, index..index + 1, ui, scale);
+                    ui.horizontal_top(|ui| {
+                        self.show_params(id, kind, 0..1, ui, scale);
+                        for extra in ["speed", "render"] {
+                            if let Some(index) = params.iter().position(|p| p.id == extra) {
+                                self.show_params(id, kind, index..index + 1, ui, scale);
+                            }
                         }
-                    }
+                    });
                 } else {
                     self.show_params(id, kind, first..last, ui, scale);
                 }

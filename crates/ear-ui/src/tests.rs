@@ -1081,6 +1081,34 @@ fn the_project_remembers_its_file_and_saves_there_again() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Le gain et la vitesse d'un micro étaient l'un sous l'autre : leurs prises,
+/// à leur aplomb, se recouvraient, et celle du gain ne se voyait plus.
+#[test]
+fn the_jacks_of_what_plays_a_sound_stand_apart() {
+    for kind in [
+        ModuleKind::Microphone,
+        ModuleKind::Recorder,
+        ModuleKind::Soundtrack,
+    ] {
+        let mut patch = Patch::new();
+        let node = patch.add_node(kind, [0.0, 0.0]);
+        let mut editor = editor(&patch);
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            frame(&ctx, &mut editor, &mut patch);
+        }
+        let mut spots: Vec<f32> = kind
+            .modulable_params()
+            .map(|param| editor.jacks.spot(node, param).expect("prise placée").x)
+            .collect();
+        spots.sort_by(f32::total_cmp);
+        assert!(
+            spots.windows(2).all(|w| w[0] + 20.0 < w[1]),
+            "{kind:?} : {spots:?}"
+        );
+    }
+}
+
 #[test]
 fn each_setting_has_its_jack_on_the_bottom_border() {
     let mut patch = Patch::new();
