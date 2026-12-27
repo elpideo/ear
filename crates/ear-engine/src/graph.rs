@@ -312,6 +312,8 @@ fn sink(kind: ModuleKind) -> bool {
 #[derive(Copy, Clone)]
 struct Role {
     alive: bool,
+    /// Le nœud compte même si rien n'en part.
+    sink: bool,
     rooted: bool,
     chain: bool,
     exit: bool,
@@ -368,10 +370,10 @@ fn roles(flat: &Flat<'_>, tempo: Option<FlatId>) -> (Vec<Role>, Vec<bool>) {
     {
         wired[source] = true;
     }
-    // Un micro dont rien ne part s'enregistre tout de même.
-    let alone =
-        |i: usize| (kind(i) == ModuleKind::Transcriber || flat[i].node.listens()) && !wired[i];
-    let ends = |i: usize| sink(kind(i)) || alone(i);
+    // Ce qui écoute l'entrée audio la donne à enregistrer, que rien n'en
+    // parte ou que ce qui en part ne mène nulle part.
+    let alone = |i: usize| kind(i) == ModuleKind::Transcriber && !wired[i];
+    let ends = |i: usize| sink(kind(i)) || alone(i) || flat[i].node.listens();
     let mut used = vec![false; mutes.len()];
     for i in (0..count).rev() {
         alive[i] |= (ends(i) && !flat[i].off) || clock[i] || tempo == Some(flat[i].id);
@@ -404,6 +406,7 @@ fn roles(flat: &Flat<'_>, tempo: Option<FlatId>) -> (Vec<Role>, Vec<bool>) {
     let roles = (0..count)
         .map(|i| Role {
             alive: alive[i],
+            sink: ends(i),
             rooted: clock[i] || tempo == Some(flat[i].id),
             chain: chain[i],
             exit: exit[i],
@@ -754,7 +757,7 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
             outputs: node.kind.outputs().len(),
             buffer_count,
             alive: role.alive,
-            sink: sink(node.kind),
+            sink: role.sink,
             rooted: role.rooted,
             chain: role.chain,
             exit: role.exit,

@@ -2083,6 +2083,43 @@ mod tests {
     }
 
     #[test]
+    fn a_sound_records_its_microphone_with_nothing_wired_to_it() {
+        for kind in [ModuleKind::Microphone, ModuleKind::Sound] {
+            let mut patch = Patch::new();
+            let sound = patch.add_node(kind, [0.0, 0.0]);
+            if kind == ModuleKind::Sound {
+                patch.set_param(sound, "listen", 1.0).unwrap();
+            }
+            let filter = patch.add_node(ModuleKind::Filter, [0.0, 0.0]);
+            let (handle, mut engine) = engine(48_000.0);
+            let (mut feed, tap) = crate::audio_input(48_000.0);
+            engine.set_input(tap);
+            engine.install(compile(&patch).unwrap());
+            let mut warm = [0.0f32; 480];
+            engine.process(&mut warm);
+            // Le patch change en cours de route, comme à chaque geste dans
+            // l'éditeur : le graphe suivant reprend l'état du précédent.
+            // Ici, un câble qui ne mène nulle part.
+            patch
+                .connect(PortRef::new(sound, "out"), PortRef::new(filter, "in"))
+                .unwrap();
+            engine.install(compile(&patch).unwrap());
+            let layout = crate::meter_layout(&patch).unwrap();
+            let slot = layout.record_slot(crate::flat_id_at(&[], sound)).unwrap();
+            let before = handle.meters().record_head(slot);
+            let mut block = [0.0f32; 480];
+            for _ in 0..10 {
+                for _ in 0..480 {
+                    feed.push(0.3);
+                }
+                engine.process(&mut block);
+            }
+            let after = handle.meters().record_head(slot);
+            assert!(after > before, "{kind:?} : {before} puis {after}");
+        }
+    }
+
+    #[test]
     fn a_transcriber_gives_the_position_of_its_clock_while_playing() {
         let mut patch = Patch::new();
         let tempo = patch.add_node(ModuleKind::Tempo, [0.0, 0.0]);
