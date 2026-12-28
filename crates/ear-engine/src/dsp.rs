@@ -5,9 +5,10 @@
 //! graphe à chaud.
 
 use std::f32::consts::{PI, TAU};
+use std::sync::Arc;
 
 use ear_patch::{
-    CLOCK_WRAP, ClipNote, CueText, KEYBOARD_OCTAVE_CENTER, KEYBOARD_VOICES, ModuleKind,
+    CLOCK_WRAP, ClipNote, CueText, Expression, KEYBOARD_OCTAVE_CENTER, KEYBOARD_VOICES, ModuleKind,
     PIANO_ROLL_BARS, SCOPE_DECIMATIONS, SEQUENCER_CHORDS, SEQUENCER_FIRST_STEP_PARAM,
     SEQUENCER_RATES, SEQUENCER_STEPS, Segment,
 };
@@ -33,7 +34,7 @@ pub(crate) const MAX_INPUTS: usize = ear_patch::MIXER_SLOTS;
 pub(crate) const FEW_INPUTS: usize = 6;
 const _: () = assert!(FEW_INPUTS <= MAX_INPUTS);
 /// Nombre maximal de sorties d'un module.
-pub(crate) const MAX_OUTPUTS: usize = 6;
+pub(crate) const MAX_OUTPUTS: usize = 8;
 /// Note MIDI de référence : hauteur d'un oscillateur dont l'entrée de
 /// hauteur vaut zéro (do central).
 pub(crate) const REFERENCE_NOTE: f32 = 60.0;
@@ -522,6 +523,19 @@ impl Sequencer {
 pub(crate) struct PianoRoll {
     /// Notes de cette voix, triées par début.
     notes: Vec<ClipNote>,
+    /// Variations de ces notes, dans le même ordre ; vide quand aucune n'en
+    /// a.
+    expressions: Vec<Option<Arc<Expression>>>,
+    /// Début de la note dont `since` et `age` suivent les variations.
+    begun: Option<f32>,
+    /// Temps écoulés depuis ce début, au dernier échantillon.
+    since: f64,
+    /// Et les secondes, sur lesquelles bat le vibrato.
+    age: f64,
+    /// Volume et panoramique de la dernière note jouée, tenus comme sa
+    /// hauteur.
+    volume: f32,
+    pan: f32,
     /// Longueur de la plus longue de ces notes, en noires.
     longest: f64,
     /// Longueur de la boucle, en noires.
@@ -570,6 +584,12 @@ impl PianoRoll {
             .map(|(_, &note)| note)
             .collect();
         Self {
+            expressions: Vec::new(),
+            begun: None,
+            since: 0.0,
+            age: 0.0,
+            volume: 1.0,
+            pan: 0.0,
             longest: notes
                 .iter()
                 .fold(0.0, |longest, note| longest.max(f64::from(note.length))),
@@ -588,6 +608,61 @@ impl PianoRoll {
             cue: Cue::default(),
             heard: None,
         }
+    }
+
+    /// Donne leurs variations aux notes du piano roll de la voix `voice` ;
+    /// `notes` et `expressions` sont ceux de tout le motif, dans le même
+    /// ordre.
+    fn express(
+        &mut self,
+        notes: &[ClipNote],
+        expressions: &[Option<Arc<Expression>>],
+        voice: usize,
+        voices: usize,
+    ) {
+        self.expressions = Vec::new();
+        if expressions.iter().any(Option::is_some) {
+            let owners = Self::share(notes, voices.max(1)).into_iter();
+            let mine = owners.zip(expressions).filter(|&(owner, _)| owner == voice);
+            self.expressions = mine.map(|(_, expression)| expression.clone()).collect();
+        }
+    }
+
+    /// Règle la hauteur, le volume et le panoramique de la note `index`, à
+    /// `position` temps du début de la boucle ; `second` : durée d'un
+    /// échantillon.
+    fn vary(&mut self, index: usize, position: f64, second: f64) {
+        let note = self.notes[index];
+        let mut pitch = f32::from(note.note) + self.transpose;
+        (self.volume, self.pan) = (1.0, 0.0);
+        let beats = position - f64::from(note.start);
+        // Une autre note, ou la même reprise au tour suivant.
+        if self.begun != Some(note.start) || beats < self.since {
+            self.begun = Some(note.start);
+            self.age = 0.0;
+        }
+        self.since = beats;
+        if let Some(Some(expression)) = self.expressions.get(index) {
+            if let Some(bend) = &expression.bend {
+                pitch += bend.at(beats);
+            }
+            if let Some(vibrato) = &expression.vibrato {
+                let swinging = self.age - f64::from(vibrato.delay);
+                if swinging > 0.0 {
+                    let phase = (swinging * f64::from(vibrato.rate)).fract();
+                    let swing = (phase * std::f64::consts::TAU).sin() as f32;
+                    pitch += vibrato.depth.at(beats) * swing;
+                }
+            }
+            if let Some(volume) = &expression.volume {
+                self.volume = volume.at(beats);
+            }
+            if let Some(pan) = &expression.pan {
+                self.pan = pan.at(beats);
+            }
+        }
+        self.pitch = (pitch - REFERENCE_NOTE) / 12.0;
+        self.age += second;
     }
 
     /// Voix de chaque note : la première voix libre à son début, ou à
@@ -629,8 +704,8 @@ impl PianoRoll {
         None
     }
 
-    /// `extras` : les sorties que seul le Motif possède, vélocité puis X, Y
-    /// et Z ; vide pour le piano roll.
+    /// `extras` : les sorties que seul le Motif possède, vélocité, X, Y, Z,
+    /// volume puis panoramique ; vide pour le piano roll.
     fn process(
         &mut self,
         ctx: &Context,
@@ -654,14 +729,14 @@ impl PianoRoll {
                 Some(position) if transport.playing => self.note_at(position),
                 _ => None,
             };
-            if let Some(index) = current {
-                let note = f32::from(self.notes[index].note) + self.transpose;
-                self.pitch = (note - REFERENCE_NOTE) / 12.0;
+            if let (Some(index), Some(position)) = (current, position) {
+                self.vary(index, position, 1.0 / f64::from(ctx.sample_rate));
                 self.velocity = self.notes[index].velocity;
                 self.controls = self.notes[index].controls;
             }
             let [x, y, z] = self.controls;
-            for (out, value) in extras.iter_mut().zip([self.velocity, x, y, z]) {
+            let values = [self.velocity, x, y, z, self.volume, self.pan];
+            for (out, value) in extras.iter_mut().zip(values) {
                 out[i] = value;
             }
             // Deux notes qui s'enchaînent : le gate retombe un échantillon
@@ -683,6 +758,11 @@ impl PianoRoll {
                 *gate = if fresh { 0.0 } else { 1.0 };
                 if let Some(first) = extras.first_mut() {
                     first[i] = self.velocity;
+                }
+                // Entendue droite, à plein volume et au centre.
+                (self.volume, self.pan) = (1.0, 0.0);
+                if let Some([volume, pan]) = extras.get_mut(4..6) {
+                    (volume[i], pan[i]) = (1.0, 0.0);
                 }
                 self.heard = (left > 1).then_some((note, left - 1, false));
             }
@@ -1232,12 +1312,27 @@ impl Processor {
     pub fn set_pattern(&mut self, notes: &[ClipNote], length: f64, voices: usize, voice: usize) {
         if let Processor::Pattern(roll) = self {
             let fresh = PianoRoll::new(notes, voice, voices);
+            roll.expressions = fresh.expressions;
             roll.notes = fresh.notes;
             roll.longest = fresh.longest;
             roll.length = length.max(f64::EPSILON);
         }
         if let Processor::Percussion(percussion) = self {
             percussion.set_pattern(notes, length);
+        }
+    }
+
+    /// Donne à un module « Motif » les variations de ses notes, dans l'ordre
+    /// de celles données à [`Processor::set_pattern`] ; sans effet ailleurs.
+    pub fn set_expressions(
+        &mut self,
+        notes: &[ClipNote],
+        expressions: &[Option<Arc<Expression>>],
+        voices: usize,
+        voice: usize,
+    ) {
+        if let Processor::Pattern(roll) = self {
+            roll.express(notes, expressions, voice, voices);
         }
     }
 
@@ -1451,6 +1546,10 @@ impl Processor {
                 new.pitch = old.pitch;
                 new.velocity = old.velocity;
                 new.controls = old.controls;
+                new.volume = old.volume;
+                new.pan = old.pan;
+                // Une note en cours garde son vibrato là où il en est.
+                (new.begun, new.since, new.age) = (old.begun, old.since, old.age);
                 new.heard = old.heard;
                 new.clock = old.clock.clone();
                 new.cue.adopt(&old.cue);
@@ -2003,6 +2102,60 @@ mod tests {
             [velocity[100], velocity[beat - 100], velocity[beat + 100]],
             [0.3, 0.3, 0.9]
         );
+    }
+
+    #[test]
+    fn a_pattern_plays_the_variations_of_its_notes() {
+        // À 120 à la noire, une mesure de deux secondes : la première note
+        // monte de deux demi-tons en s'éteignant, la seconde vibre après un
+        // quart de seconde, à droite.
+        let text = "c3:b(0..2):vol(1..0) c3:vib(1,4,0.25):pan1";
+        let pattern = ear_patch::parse_pattern(text, 0).unwrap();
+        let (notes, expressions) = pattern.performed(0.0, 0);
+        let mut roll = Processor::new(
+            ModuleKind::Pattern,
+            ModuleKind::Pattern.params().iter().map(|p| p.default),
+            0,
+            None,
+            &[],
+            None,
+        );
+        roll.prepare(SR);
+        roll.set_pattern(&notes, pattern.length(), 1, 0);
+        roll.set_expressions(&notes, &expressions, 1, 0);
+        let voice = Voice::default();
+        let inputs = [[0.0; MAX_BLOCK]; MAX_INPUTS];
+        let mut transport = Transport {
+            playing: true,
+            tempo: 120.0,
+            beats: 0.0,
+        };
+        let (mut pitch, mut volume, mut pan) = (Vec::new(), Vec::new(), Vec::new());
+        while pitch.len() < 96_000 {
+            let ctx = Context {
+                sample_rate: SR,
+                voice: &voice,
+                transport: &transport,
+                meters: None,
+            };
+            let mut outputs = [[0.0; MAX_BLOCK]; MAX_OUTPUTS];
+            roll.process(&ctx, &inputs, [false; MAX_INPUTS], &mut outputs, MAX_BLOCK);
+            pitch.extend_from_slice(&outputs[0]);
+            volume.extend_from_slice(&outputs[6]);
+            pan.extend_from_slice(&outputs[7]);
+            transport.beats += 2.0 / f64::from(SR) * MAX_BLOCK as f64;
+        }
+        // Demi-tons au-dessus du do 3.
+        let semitones = |at: usize| (pitch[at] + 1.0) * 12.0;
+        let second = SR as usize;
+        assert!((semitones(second / 2) - 1.0).abs() < 1e-3);
+        assert!((volume[second / 2] - 0.5).abs() < 1e-3);
+        assert_eq!((pan[second / 2], pan[second * 3 / 2]), (0.0, 1.0));
+        assert_eq!(volume[second + 10], 1.0);
+        // Droite pendant le retard, puis en haut un quart d'ondulation après.
+        assert!(semitones(second + second / 8).abs() < 1e-3);
+        let top = second + second / 4 + second / 16;
+        assert!((semitones(top) - 1.0).abs() < 0.01, "{}", semitones(top));
     }
 
     #[test]

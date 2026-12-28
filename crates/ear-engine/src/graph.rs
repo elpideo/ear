@@ -682,7 +682,7 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
         curve_total += usize::from(curve.is_some());
         let segments = node.segments_in(form.bar());
         let pattern = &patterns[nodes.len()];
-        let pattern_notes = node.played_from(pattern);
+        let (pattern_notes, expressions) = node.performed_from(pattern);
         // Ses départs, et ceux que lui donnent le groupe de sa piste ou son
         // bouton de la « Box ».
         let start = starts.get(&flat_node.id);
@@ -716,6 +716,12 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
                     processor.set_pattern(
                         &pattern_notes,
                         pattern.length(),
+                        pattern.voices(),
+                        voice,
+                    );
+                    processor.set_expressions(
+                        &pattern_notes,
+                        &expressions,
                         pattern.voices(),
                         voice,
                     );

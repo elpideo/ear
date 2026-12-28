@@ -2,21 +2,23 @@
 //! un module « Motif » par piste et par instrument, branché sur un
 //! « Instrument » ou une « Batterie MIDI », les changements de tempo en
 //! programme d'un module « Tempo », et les réglages des canaux (volume,
-//! expression, panoramique, pitch bend, réverbération) en réglages, en
-//! modules « Courbe » quand ils bougent. Le chiffrage devient celui du
+//! expression, panoramique, réverbération) en réglages. Ce qui bouge pendant
+//! les notes (pitch bend, molette, pression, volume, panoramique) est écrit
+//! sur elles, dans le texte des motifs. Le chiffrage devient celui du
 //! morceau ; les marqueurs, ou la longueur d'un morceau trop long pour un
 //! seul motif, en font la forme.
 
 use std::collections::HashSet;
 
+use crate::midi_marks::Marks;
 use crate::pattern::{
-    MAX_NOTES, Pattern, WriteOptions, parse_pattern, unfold_phrase, write_layer, write_measures,
-    write_pattern_with,
+    MAX_NOTES, Pattern, WriteOptions, parse_pattern, unfold_phrase, write_layer, write_marked,
+    write_measures,
 };
 use crate::repeats::{Piece, fold};
 use crate::{
     ClipNote, INSTRUMENTS, MAX_CYCLES, MAX_SONG_BARS, MIXER_SLOTS, ModuleKind, NodeId, Patch,
-    Phrases, PortRef, TEMPO_RANGE, TimeSignature,
+    Phrases, PortRef, TEMPO_RANGE, TimeSignature, VIBRATO_RATE,
 };
 
 /// Canal des percussions de General MIDI (le dixième).
@@ -31,12 +33,6 @@ const GRIDS: [u32; 3] = [4, 12, 24];
 const GRID_TOLERANCE: f64 = 1.0 / 96.0;
 /// Plus grand nombre de changements de tempo repris dans le programme.
 const MAX_TEMPO_CHANGES: usize = 512;
-/// Plus grand nombre de points d'une courbe tirée d'un contrôleur ; au-delà,
-/// les points trop serrés sont réunis.
-const MAX_CURVE_POINTS: usize = 400;
-/// Deux points d'une courbe plus proches que cela, en temps, sont reliés par
-/// une pente : le contrôleur était en mouvement.
-const GLIDE: f64 = 0.26;
 /// Volume (contrôleur 7) d'un canal que le fichier ne règle pas.
 const DEFAULT_VOLUME: f32 = 100.0;
 /// Étendue du pitch bend sans réglage, en demi-tons de part et d'autre.
@@ -55,6 +51,8 @@ const MAX_SECTIONS: usize = 256;
 const FADER_NAME: usize = 20;
 /// Longueur du titre d'une partie gardée dans le nom de ses phrases.
 const PHRASE_NAME: usize = 12;
+/// Colonne des instruments, à droite des motifs.
+const SOUND_COLUMN: f32 = 500.0;
 /// Écart entre le module « Phrases » et les motifs, à sa droite.
 const PHRASES_COLUMN: f32 = 460.0;
 const FADER_COLUMN: f32 = 480.0;
@@ -134,6 +132,15 @@ pub struct MidiMix {
     pub pan: Vec<(f64, f32)>,
     /// Pitch bend, en demi-tons.
     pub bend: Vec<(f64, f32)>,
+    /// Molette de modulation ou pression du canal, la plus forte des deux,
+    /// de 0 à 1.
+    pub modulation: Vec<(f64, f32)>,
+    /// Vitesse du vibrato qu'elles donnent (contrôleur 76), en par seconde.
+    pub vibrato_rate: Vec<(f64, f32)>,
+    /// Facteur de son amplitude (contrôleur 77).
+    pub vibrato_depth: Vec<(f64, f32)>,
+    /// Son retard (contrôleur 78), en secondes.
+    pub vibrato_delay: Vec<(f64, f32)>,
     /// Envoi vers la réverbération à la première note, de 0 à 1.
     pub reverb: f32,
 }
@@ -144,6 +151,10 @@ impl Default for MidiMix {
             level: vec![(0.0, 1.0)],
             pan: vec![(0.0, 0.0)],
             bend: vec![(0.0, 0.0)],
+            modulation: vec![(0.0, 0.0)],
+            vibrato_rate: vec![(0.0, VIBRATO_RATE)],
+            vibrato_depth: vec![(0.0, 1.0)],
+            vibrato_delay: vec![(0.0, 0.0)],
             reverb: 0.0,
         }
     }
@@ -208,6 +219,8 @@ enum Event {
     Program(u8),
     /// Contrôleur et sa valeur.
     Control(u8, u8),
+    /// Pression du canal (« aftertouch »).
+    Pressure(u8),
     /// Pitch bend, sur quatorze bits : 8192 au repos.
     Bend(u16),
 }
@@ -336,8 +349,8 @@ fn read_track(data: &[u8], track: usize, score: &mut Score) -> String {
                             events.push((tick, Event::Control(first & 127, value)));
                         }
                         0xC0 => events.push((tick, Event::Program(first & 127))),
-                        // Pression du canal : un seul octet, non repris.
-                        0xD0 => {}
+                        // Pression du canal : un seul octet.
+                        0xD0 => events.push((tick, Event::Pressure(first & 127))),
                         0xE0 => {
                             let high = reader.byte()? & 127;
                             let bend = u16::from(high) << 7 | u16::from(first & 127);
@@ -486,10 +499,26 @@ fn mix(events: &[(u64, Event)], first_note: u64, division: f64) -> MidiMix {
     let mut selected = (127u8, 127u8);
     let mut reverb = 0.0;
     let (mut levels, mut pans, mut bends) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut wheel, mut pressure, mut modulations) = (0u8, 0u8, Vec::new());
+    let (mut rates, mut depths, mut delays) = (Vec::new(), Vec::new(), Vec::new());
     let round = |value: f32, steps: f32| (value * steps).round() / steps;
     for &(tick, event) in events {
-        let (mut level_moved, mut bend_moved) = (false, false);
+        let (mut level_moved, mut bend_moved, mut modulated) = (false, false, false);
         match event {
+            Event::Control(1, value) => (wheel, modulated) = (value, true),
+            Event::Pressure(value) => (pressure, modulated) = (value, true),
+            // Les réglages du vibrato, neutres à 64 : la vitesse du simple
+            // au double, l'amplitude de rien au double, le retard jusqu'à
+            // deux secondes.
+            Event::Control(76, value) => {
+                let rate = VIBRATO_RATE * 2f32.powf((f32::from(value) - 64.0) / 64.0);
+                rates.push((tick, round(rate, 10.0)));
+            }
+            Event::Control(77, value) => depths.push((tick, f32::from(value) / 64.0)),
+            Event::Control(78, value) => {
+                let delay = f32::from(value.saturating_sub(64)) / 63.0 * 2.0;
+                delays.push((tick, round(delay, 100.0)));
+            }
             Event::Control(7, value) => (volume, level_moved) = (f32::from(value), true),
             Event::Control(11, value) => (expression, level_moved) = (f32::from(value), true),
             Event::Control(10, value) => {
@@ -510,6 +539,7 @@ fn mix(events: &[(u64, Event)], first_note: u64, division: f64) -> MidiMix {
             Event::Control(121, _) => {
                 (expression, bend, selected) = (127.0, 8192.0, (127, 127));
                 (level_moved, bend_moved) = (true, true);
+                (wheel, pressure, modulated) = (0, 0, true);
             }
             Event::Bend(value) => (bend, bend_moved) = (f32::from(value), true),
             _ => {}
@@ -520,6 +550,9 @@ fn mix(events: &[(u64, Event)], first_note: u64, division: f64) -> MidiMix {
             let level = (volume / DEFAULT_VOLUME).powi(2) * (expression / 127.0).powi(2);
             levels.push((tick, round(level, 1000.0)));
         }
+        if modulated {
+            modulations.push((tick, f32::from(wheel.max(pressure)) / 127.0));
+        }
         if bend_moved {
             let semitones = (bend - 8192.0) / 8192.0 * range;
             bends.push((tick, round(semitones.clamp(-24.0, 24.0), 100.0)));
@@ -529,6 +562,10 @@ fn mix(events: &[(u64, Event)], first_note: u64, division: f64) -> MidiMix {
         level: settle(&levels, 1.0, first_note, division),
         pan: settle(&pans, 0.0, first_note, division),
         bend: settle(&bends, 0.0, first_note, division),
+        modulation: settle(&modulations, 0.0, first_note, division),
+        vibrato_rate: settle(&rates, VIBRATO_RATE, first_note, division),
+        vibrato_depth: settle(&depths, 1.0, first_note, division),
+        vibrato_delay: settle(&delays, 0.0, first_note, division),
         reverb,
     }
 }
@@ -744,12 +781,15 @@ struct Writer<'a> {
     part: &'a MidiPart,
     grid: u32,
     signature: TimeSignature,
+    /// Variations à écrire sur ses notes.
+    marks: Marks<'a>,
 }
 
 impl Writer<'_> {
-    /// Notes de la partie dans `section`, comptées depuis son début, et la
-    /// façon de les écrire ; `None` si un motif ne peut pas en tenir autant.
-    fn written(&self, section: &Section) -> Option<(Vec<ClipNote>, WriteOptions)> {
+    /// Notes de la partie dans `section`, comptées depuis son début, les
+    /// variations de chacune et la façon de les écrire ; `None` si un motif
+    /// ne peut pas en tenir autant.
+    fn written(&self, section: &Section) -> Option<(Vec<ClipNote>, Vec<String>, WriteOptions)> {
         let bar = self.signature.bar();
         let (from, to) = (
             section.start as f64 * bar,
@@ -769,6 +809,18 @@ impl Writer<'_> {
                 ..*note
             })
             .collect();
+        // Sur la grille où elles s'écrivent : la forme d'une note couvre ce
+        // que son texte fait sonner.
+        let grid = f64::from(self.grid);
+        let step = |beat: f32| (f64::from(beat) * grid).round() / grid;
+        let marks = shifted
+            .iter()
+            .map(|note| {
+                let begin = step(note.start);
+                let end = step(note.start + note.length).max(begin + 1.0 / grid);
+                self.marks.of(from + begin, from + end)
+            })
+            .collect();
         let options = WriteOptions {
             steps_per_beat: self.grid,
             bars: Some(section.bars),
@@ -777,14 +829,14 @@ impl Writer<'_> {
             lines: true,
             signature: self.signature,
         };
-        Some((shifted, options))
+        Some((shifted, marks, options))
     }
 
     /// Texte de Motif de la partie dans `section` : vide si elle s'y tait,
     /// `None` si un motif ne peut pas tenir autant de notes.
     fn text(&self, section: &Section) -> Option<String> {
-        let (notes, options) = self.written(section)?;
-        let text = write_pattern_with(&notes, options);
+        let (notes, marks, options) = self.written(section)?;
+        let text = write_marked(&notes, &marks, options);
         if text == "~" {
             return Some(String::new());
         }
@@ -795,7 +847,9 @@ impl Writer<'_> {
     /// texte de chacune de ses mesures.
     fn measures(&self, section: &Section) -> Vec<Vec<String>> {
         let written = self.written(section);
-        written.map_or_else(Vec::new, |(notes, options)| write_measures(&notes, options))
+        written.map_or_else(Vec::new, |(notes, marks, options)| {
+            write_measures(&notes, &marks, options)
+        })
     }
 }
 
@@ -1115,92 +1169,12 @@ fn lines(segments: &[String]) -> String {
         .join("\n")
 }
 
-/// Programme d'un module « Courbe » qui rejoue les `points` (temps, valeur)
-/// d'un réglage sur `beats` temps, chaque valeur passée par `scale` ; `None`
-/// si le réglage ne bouge pas. Une valeur est tenue jusqu'à la suivante ;
-/// des points serrés, le contrôleur en mouvement, sont reliés par des
-/// pentes.
-fn curve_program(points: &[(f64, f32)], beats: f64, scale: impl Fn(f32) -> f32) -> Option<String> {
-    let value = |raw: f32| {
-        let scaled = (scale(raw) * 1000.0).round() / 1000.0;
-        // Pas de « -0 ».
-        if scaled == 0.0 { 0.0 } else { scaled }
-    };
-    let within = points.iter().filter(|point| point.0 < beats);
-    let mut kept: Vec<(f64, f32)> = within.map(|&(beat, raw)| (beat, value(raw))).collect();
-    kept.dedup_by(|next, previous| next.1 == previous.1);
-    // Trop de points : ceux d'un même pas de temps n'en font plus qu'un, le
-    // dernier, sur des pas de plus en plus larges.
-    let mut step = 0.05;
-    while kept.len() > MAX_CURVE_POINTS {
-        let mut thinned: Vec<(f64, f32)> = Vec::new();
-        for &(beat, value) in &kept {
-            let beat = ((beat / step).floor() * step * 100.0).round() / 100.0;
-            match thinned.last_mut() {
-                Some(last) if last.0 >= beat => last.1 = value,
-                _ => thinned.push((beat, value)),
-            }
-        }
-        thinned.dedup_by(|next, previous| next.1 == previous.1);
-        kept = thinned;
-        step *= 2.0;
-    }
-    if kept.len() < 2 {
-        return None;
-    }
-    let mut segments = Vec::new();
-    // Le segment d'avant finit en pente sur la valeur de ce point.
-    let mut gliding = false;
-    for (index, &(start, from)) in kept.iter().enumerate() {
-        let next = kept.get(index + 1);
-        let end = next.map_or(beats, |next| next.0);
-        let length = ((end * 100.0).round() - (start * 100.0).round()) / 100.0;
-        if length <= 0.0 {
-            continue;
-        }
-        match next {
-            Some(&(_, to)) if length <= GLIDE => {
-                segments.push(match gliding {
-                    true => format!(">{to}@{length}t"),
-                    false => format!("{from}..{to}@{length}t"),
-                });
-                gliding = true;
-            }
-            _ => {
-                segments.push(format!("{from}@{length}t"));
-                gliding = false;
-            }
-        }
-    }
-    Some(lines(&segments))
-}
-
-/// Module « Courbe » de programme `program`, nommé `label` ; `None` si le
-/// programme ne se lit pas.
-fn add_curve(
-    patch: &mut Patch,
-    position: [f32; 2],
-    label: &str,
-    program: String,
-) -> Option<NodeId> {
-    let curve = patch.add_node(ModuleKind::Curve, position);
-    let set = patch.set_program(curve, program).is_ok()
-        && patch.set_program_size(curve, Some([300.0, 64.0])).is_ok()
-        && patch.set_label(curve, Some(label.to_owned())).is_ok();
-    if !set {
-        let _ = patch.remove_node(curve);
-    }
-    set.then_some(curve)
-}
-
 /// Ce qu'un canal partage entre ses parties.
 #[derive(Clone, Default)]
 struct Strip {
     built: bool,
-    /// Courbes du niveau et du pitch bend, à brancher sur chaque instrument.
-    level: Option<NodeId>,
-    bend: Option<NodeId>,
-    /// Panoramique par où sortent les parties du canal.
+    /// Panoramique par où sortent les parties du canal, quand il ne bouge
+    /// pas.
     pan: Option<NodeId>,
     /// Où envoyer le son pour la réverbération.
     send: Option<NodeId>,
@@ -1244,6 +1218,11 @@ pub fn patch_from_midi(bytes: &[u8]) -> Result<MidiImport, String> {
             part,
             grid: grid_for(&part.notes),
             signature,
+            marks: Marks {
+                mix: &song.mixes[usize::from(part.channel)],
+                tempos: &song.tempos,
+                drums: part.is_drums(),
+            },
         })
         .collect();
     let held = crossings(&song.parts, bar, bars);
@@ -1284,10 +1263,7 @@ pub fn patch_from_midi(bytes: &[u8]) -> Result<MidiImport, String> {
         })
         .collect();
 
-    const ROW: f32 = 230.0;
-    // Largeur des colonnes : celle de leurs modules, et de quoi passer les
-    // câbles.
-    const COLUMN: f32 = 470.0;
+    const ROW: f32 = 260.0;
     let mut patch = Patch::new();
     patch.set_time_signature(signature);
     let failed = |error: crate::PatchError| error.to_string();
@@ -1323,17 +1299,17 @@ pub fn patch_from_midi(bytes: &[u8]) -> Result<MidiImport, String> {
     let beats = bars as f64 * bar;
     // Plusieurs instruments ensemble : chacun moins fort.
     let level = (1.0 / (played.len() as f32).sqrt()).clamp(0.3, 1.0);
-    // Ce que les canaux joués demandent : des colonnes de courbes, des
-    // panoramiques, une réverbération.
+    // Ce que les canaux joués demandent : des panoramiques, une
+    // réverbération.
     let mixes: Vec<&MidiMix> = played
         .iter()
         .map(|(part, _)| &song.mixes[usize::from(part.channel)])
         .collect();
-    let moves = |points: &[(f64, f32)]| curve_program(points, beats, |v| v).is_some();
+    let moves = |points: &[(f64, f32)]| points.len() > 1;
     let panned = |mix: &MidiMix| mix.pan[0].1 != 0.0 || moves(&mix.pan);
     let reverberated = |mix: &MidiMix| mix.reverb > REVERB_FLOOR;
     let stereo = mixes.iter().any(|mix| panned(mix) || reverberated(mix));
-    let mut x = 460.0;
+    let mut x = SOUND_COLUMN;
     let mut column = |wanted: bool, width: f32| {
         let at = x;
         if wanted {
@@ -1341,15 +1317,6 @@ pub fn patch_from_midi(bytes: &[u8]) -> Result<MidiImport, String> {
         }
         at
     };
-    let level_x = column(mixes.iter().any(|mix| moves(&mix.level)), COLUMN);
-    let bend_x = column(
-        played
-            .iter()
-            .zip(&mixes)
-            .any(|((part, _), mix)| !part.is_drums() && moves(&mix.bend)),
-        COLUMN,
-    );
-    let pan_curve_x = column(mixes.iter().any(|mix| moves(&mix.pan)), COLUMN);
     let sound_x = column(true, 440.0);
     let fader_x = column(true, FADER_COLUMN);
     let pan_x = column(mixes.iter().any(|mix| panned(mix)), 330.0);
@@ -1442,9 +1409,21 @@ pub fn patch_from_midi(bytes: &[u8]) -> Result<MidiImport, String> {
                 .map_err(failed)?;
             instrument
         };
+        // Un niveau qui bouge : l'instrument garde le plus fort, les notes
+        // baissent le leur d'après « Volume ».
+        let gain = match moves(&mix.level) {
+            true => Marks::loudest(mix),
+            false => mix.level[0].1,
+        };
         patch
-            .set_param(sound, "level", level * mix.level[0].1)
+            .set_param(sound, "level", (level * gain).clamp(0.0, 2.0))
             .map_err(failed)?;
+        // Un pitch bend qui ne bouge pas accorde l'instrument.
+        if !part.is_drums() && !moves(&mix.bend) && mix.bend[0].1 != 0.0 {
+            patch
+                .set_param(sound, "tune", mix.bend[0].1)
+                .map_err(failed)?;
+        }
         let name = title(part);
         patch
             .set_label(pattern, Some(name.clone()))
@@ -1455,9 +1434,9 @@ pub fn patch_from_midi(bytes: &[u8]) -> Result<MidiImport, String> {
                 .map_err(failed)?;
         }
 
-        // Le niveau de la partie, à la main : le « Niveau » de l'instrument
-        // est tenu par la courbe de volume dès que le fichier en a une. Tout
-        // ce qui suit part d'ici, la réverbération comprise.
+        // Le niveau de la partie, à la main. Le « Volume » des notes y
+        // arrive aussi. Tout ce qui suit part d'ici, la réverbération
+        // comprise.
         let fader = patch.add_node(ModuleKind::Vca, [fader_x, y]);
         let short: String = name.chars().take(FADER_NAME).collect();
         patch
@@ -1466,34 +1445,21 @@ pub fn patch_from_midi(bytes: &[u8]) -> Result<MidiImport, String> {
         patch
             .connect(PortRef::new(sound, "out"), PortRef::new(fader, "in"))
             .map_err(failed)?;
+        if moves(&mix.level) {
+            patch
+                .connect(PortRef::new(pattern, "volume"), PortRef::new(fader, "cv"))
+                .map_err(failed)?;
+        }
 
         // Les réglages du canal, posés à sa première partie.
         let strip = &mut strips[usize::from(part.channel)];
         if !strip.built {
             strip.built = true;
-            let scaled = |v: f32| (v * level).clamp(0.0, 2.0);
-            strip.level = curve_program(&mix.level, beats, scaled)
-                .and_then(|program| add_curve(&mut patch, [level_x, y], "Volume", program));
-            if !part.is_drums() {
-                strip.bend = curve_program(&mix.bend, beats, |v| v)
-                    .and_then(|program| add_curve(&mut patch, [bend_x, y], "Pitch bend", program));
-            }
-            if panned(mix) {
+            if panned(mix) && !moves(&mix.pan) {
                 let pan = patch.add_node(ModuleKind::Pan, [pan_x, y]);
                 // À son nom, que reprend l'entrée du mixeur où il arrive.
                 patch.set_label(pan, Some(short.clone())).map_err(failed)?;
-                let moving = curve_program(&mix.pan, beats, |v| v).and_then(|program| {
-                    add_curve(&mut patch, [pan_curve_x, y], "Panoramique", program)
-                });
-                match moving {
-                    // La courbe donne la position ; le réglage reste au centre.
-                    Some(curve) => patch
-                        .connect(PortRef::new(curve, "out"), PortRef::new(pan, "pan"))
-                        .map_err(failed)?,
-                    None => {
-                        patch.set_param(pan, "pan", mix.pan[0].1).map_err(failed)?;
-                    }
-                }
+                patch.set_param(pan, "pan", mix.pan[0].1).map_err(failed)?;
                 to_output(&mut patch, pan, "right")?;
                 strip.pan = Some(pan);
             }
@@ -1512,14 +1478,19 @@ pub fn patch_from_midi(bytes: &[u8]) -> Result<MidiImport, String> {
             };
         }
         let strip = strips[usize::from(part.channel)].clone();
-        for (curve, param) in [(strip.level, "param:level"), (strip.bend, "param:tune")] {
-            if let Some(curve) = curve {
-                patch
-                    .connect(PortRef::new(curve, "out"), PortRef::new(sound, param))
-                    .map_err(failed)?;
-            }
-        }
-        match strip.pan {
+        // Un panoramique qui bouge suit les notes : chaque partie a le sien.
+        let pan = if moves(&mix.pan) {
+            let pan = patch.add_node(ModuleKind::Pan, [pan_x, y]);
+            patch.set_label(pan, Some(short.clone())).map_err(failed)?;
+            patch
+                .connect(PortRef::new(pattern, "pan"), PortRef::new(pan, "pan"))
+                .map_err(failed)?;
+            to_output(&mut patch, pan, "right")?;
+            Some(pan)
+        } else {
+            strip.pan
+        };
+        match pan {
             Some(pan) => patch
                 .connect(PortRef::new(fader, "out"), PortRef::new(pan, "in"))
                 .map_err(failed)?,
@@ -2089,65 +2060,89 @@ mod tests {
         assert_eq!(&Patch::from_json(&patch.to_json()).unwrap(), patch);
     }
 
-    #[test]
-    fn a_moving_controller_becomes_a_curve_on_the_setting() {
-        // L'expression descend d'un coup au temps 4, saute au temps 6,25
-        // puis glisse.
-        let mut events = vec![control(0, 0.0, 11, 127), control(0, 4.0, 11, 64)];
-        for step in 0..=4u8 {
-            events.push(control(0, 6.0 + f64::from(step) * 0.25, 11, 64 + step * 8));
-        }
-        // Le pitch bend monte d'un ton entier (étendue par défaut), puis
-        // l'étendue passe à 12 demi-tons : le même geste vaut une octave.
-        events.push(bend(0, 2.0, 16383));
-        events.push(bend(0, 3.0, 8192));
-        events.extend([
-            control(0, 5.0, 101, 0),
-            control(0, 5.0, 100, 0),
-            control(0, 5.0, 6, 12),
-        ]);
-        events.push(bend(0, 5.5, 0));
-        events.extend(note(0, 0.0, 8.0, 60, 100));
+    /// Texte du motif de la première partie, et la façon dont ses sorties
+    /// sont branchées sur `kind`.
+    fn marked(events: Vec<(u32, Vec<u8>)>) -> (MidiImport, String) {
         let import = patch_from_midi(&file(&[track(events)])).unwrap();
-        let patch = &import.patch;
-        let instrument = kinds(patch, ModuleKind::Instrument)[0];
-        let curves = kinds(patch, ModuleKind::Curve);
-        let [volume, bend] = &curves[..] else {
-            panic!("deux courbes : {}", curves.len());
-        };
-        assert_eq!(volume.label.as_deref(), Some("Volume"));
-        assert_eq!(
-            volume.program(),
-            "1@4t 0.254@2.25t 0.321..0.397@0.25t >0.48@0.25t\n>0.571@0.25t 0.571@1t"
-        );
-        assert_eq!(bend.label.as_deref(), Some("Pitch bend"));
-        assert_eq!(bend.program(), "0@2t 2@1t 0@2.5t -12@2.5t");
-        let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
-        assert_eq!(
-            wired(patch, volume, instrument),
-            [pair("out", "param:level")]
-        );
-        assert_eq!(wired(patch, bend, instrument), [pair("out", "param:tune")]);
-        // Chaque courbe dure tout le morceau : elle boucle avec lui.
-        for curve in curves {
-            let total: f32 = curve.segments().iter().map(|s| s.length).sum();
-            assert_eq!(total, 8.0);
-        }
+        let text = kinds(&import.patch, ModuleKind::Pattern)[0]
+            .program()
+            .to_owned();
+        (import, text)
     }
 
     #[test]
-    fn a_controller_that_never_rests_is_thinned_into_a_readable_curve() {
-        let points: Vec<(f64, f32)> = (0..4000)
-            .map(|step| (f64::from(step) * 0.01, (step % 97) as f32 / 97.0))
-            .collect();
-        let program = curve_program(&points, 40.0, |v| v).unwrap();
-        let segments = crate::parse_program(&program, -1.0..2.0).unwrap();
-        assert!(segments.len() <= MAX_CURVE_POINTS, "{}", segments.len());
-        let total: f32 = segments.iter().map(|s| s.length).sum();
-        assert!((total - 40.0).abs() < 1e-3, "{total}");
-        // Un réglage qui ne bouge pas ne demande pas de courbe.
-        assert_eq!(curve_program(&[(0.0, 0.5), (2.0, 0.5)], 8.0, |v| v), None);
-        assert_eq!(curve_program(&[(0.0, 0.5), (9.0, 0.7)], 8.0, |v| v), None);
+    fn a_moving_controller_is_written_on_the_notes_it_moves() {
+        // L'expression descend d'un coup au temps 4 ; le pitch bend monte
+        // d'un ton entier (étendue par défaut) au milieu de la première
+        // note ; le panoramique passe à droite à la troisième.
+        let mut events = vec![control(0, 0.0, 11, 127), control(0, 4.0, 11, 64)];
+        events.push(bend(0, 1.0, 16383));
+        events.push(bend(0, 2.0, 8192));
+        events.extend([control(0, 0.0, 10, 64), control(0, 4.0, 10, 127)]);
+        events.extend(note(0, 0.0, 2.0, 60, 127));
+        events.extend(note(0, 2.0, 2.0, 62, 127));
+        events.extend(note(0, 4.0, 4.0, 64, 127));
+        let (import, text) = marked(events);
+        assert_eq!(text, "<\n[c4:b(0 2) d4]\ne4:vol0.25:pan1\n>");
+        let patch = &import.patch;
+        assert!(kinds(patch, ModuleKind::Curve).is_empty());
+        // Le niveau de l'instrument est le plus fort ; « Volume » le baisse
+        // sur le VCA de la partie, « Panoramique » y place les notes.
+        let pattern = kinds(patch, ModuleKind::Pattern)[0];
+        let instrument = kinds(patch, ModuleKind::Instrument)[0];
+        assert_eq!(instrument.param("level"), Some(1.0));
+        let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+        let fader = fader(patch, instrument);
+        assert_eq!(wired(patch, pattern, fader), [pair("volume", "cv")]);
+        let pan = kinds(patch, ModuleKind::Pan)[0];
+        assert_eq!(wired(patch, pattern, pan), [pair("pan", "pan")]);
+        // Et le motif joue ce qui est écrit.
+        let played = pattern.pattern();
+        let expression = played.notes[0].expression.as_ref().expect("une variation");
+        let bend = expression.bend.as_ref().expect("un bend");
+        assert_eq!([bend.at(0.5), bend.at(1.5)], [0.0, 2.0]);
+        assert_eq!(&Patch::from_json(&patch.to_json()).unwrap(), patch);
+    }
+
+    #[test]
+    fn the_wheel_and_the_pressure_give_a_vibrato() {
+        let mut events = vec![control(0, 0.0, 1, 127)];
+        // La pression du canal, sur la seconde note, à mi-course, avec ses
+        // réglages de vitesse et de retard.
+        events.push(control(0, 4.0, 1, 0));
+        events.push((4 * 480, vec![0xD0, 64]));
+        events.extend([control(0, 4.0, 76, 127), control(0, 4.0, 78, 127)]);
+        events.extend(note(0, 0.0, 4.0, 60, 127));
+        events.extend(note(0, 4.0, 4.0, 62, 127));
+        let (_, text) = marked(events);
+        assert_eq!(text, "<\nc4:vib0.5\nd4:vib(0.25,10.9,2)\n>");
+    }
+
+    #[test]
+    fn a_wobbling_pitch_bend_is_written_as_a_vibrato() {
+        // Au tempo de 120 : 6 oscillations par seconde de 0,5 demi-ton, à
+        // partir d'une demi-seconde, pendant quatre temps.
+        let mut events = Vec::new();
+        for step in 0..150 {
+            let seconds = 0.5 + f64::from(step) * 0.01;
+            let phase = (seconds - 0.5) * 6.0 * std::f64::consts::TAU;
+            let value = 8192.0 + 2048.0 * phase.sin();
+            events.push(bend(0, seconds * 2.0, value.round() as u16));
+        }
+        events.push(bend(0, 4.0, 8192));
+        events.extend(note(0, 0.0, 4.0, 60, 127));
+        let (_, text) = marked(events);
+        assert_eq!(text, "c4:vib(0.5,6,0.5)");
+    }
+
+    #[test]
+    fn a_bend_that_never_moves_tunes_the_instrument() {
+        let mut events = vec![bend(0, 0.0, 12288)];
+        events.extend(note(0, 0.0, 4.0, 60, 127));
+        let (import, text) = marked(events);
+        assert_eq!(text, "c4");
+        let instrument = kinds(&import.patch, ModuleKind::Instrument)[0];
+        assert_eq!(instrument.param("tune"), Some(1.0));
     }
 
     #[test]

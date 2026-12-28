@@ -648,7 +648,9 @@ pub(crate) const SECTIONS: &[Section] = &[
                 name: "Soufflet qui s'ouvre : crescendo",
                 size: (26.0, 13.0),
                 text: "De plus en plus fort, sur toute la longueur du signe, jusqu'à la nuance \
-                       suivante (ou d'un cran). Ear n'interpole pas : montez note après note.",
+                       suivante (ou d'un cran) : montez « :v » note après note. Pour un son \
+                       qui enfle sans palier, sur une note tenue, « :vol(0.4..1) » avec la \
+                       sortie « Volume » du Motif câblée sur le « Niveau » d'un VCA.",
                 code: Code::Motif(
                     "[c5:v0.4 d5:v0.45 e5:v0.5 f5:v0.55 g5:v0.6 a5:v0.65 b5:v0.7 c6:v0.75]",
                 ),
@@ -663,7 +665,8 @@ pub(crate) const SECTIONS: &[Section] = &[
                 size: (26.0, 13.0),
                 text: "De moins en moins fort. Les mots « cresc. » et « dim. » (ou « decresc. ») \
                        demandent la même chose que les soufflets, souvent sur plusieurs \
-                       mesures.",
+                       mesures. Sur une note tenue qui s'éteint : « :vol(1..0.4) », avec la \
+                       sortie « Volume ».",
                 code: Code::Motif("[g5:v0.7 f5:v0.62 e5:v0.55 d5:v0.48 c5@4:v0.4]"),
                 draw: |s| {
                     treble(s);
@@ -697,7 +700,8 @@ pub(crate) const SECTIONS: &[Section] = &[
                 name: "sf, sfz et fp",
                 size: (20.0, 13.0),
                 text: "« sf » ou « sfz » : un coup soudain et fort sur une seule note. « fp » : \
-                       fort, puis aussitôt doux sur ce qui suit.",
+                       fort, puis aussitôt doux sur ce qui suit. Si le « fp » porte sur une note \
+                       tenue : « :vol(1@1 0.4@7) », avec la sortie « Volume ».",
                 code: Code::Motif("[c5@2:v1 d5@2 e5@2:v0.85 f5@2]:v0.4"),
                 draw: |s| {
                     treble(s);
@@ -790,6 +794,38 @@ pub(crate) const SECTIONS: &[Section] = &[
                     s.beamed(&[(7.0, 3), (10.0, 7), (13.0, 10), (16.0, 12)], 1);
                     s.word(8.0, -5.0, "Ped.");
                     s.text(s.at(21.0, -5.0), "*", 3.0, false, true);
+                },
+            },
+            Sign {
+                name: "Glissando, port de voix : un trait d'une note à l'autre",
+                size: (26.0, 13.0),
+                text: "La hauteur glisse jusqu'à la note suivante (« gliss. », « port. »). Sur \
+                       la première, « :b » avec l'écart en demi-tons, ici 7, de do à sol : \
+                       « 0@3 >7@1 » ne glisse qu'à la fin, « 0..7 » tout du long. Un piano ne \
+                       glisse pas : écrivez-y les notes une à une.",
+                code: Code::Motif("[c5@4:b(0@3 >7@1) g5@4]"),
+                draw: |s| {
+                    treble(s);
+                    s.note(9.0, 5, Figure::Half);
+                    s.note(20.0, 9, Figure::Half);
+                    s.glissando(s.at(10.8, 5.4), s.at(18.8, 8.6));
+                    s.word(12.0, 10.5, "gliss.");
+                },
+            },
+            Sign {
+                name: "Vibrato : « vib. », souvent avec un trait ondulé",
+                size: (26.0, 13.0),
+                text: "La hauteur ondule autour de la note. « :vib0.3 » : un vibrato ordinaire ; \
+                       « :vib(0.3,5.5,0.25) » règle aussi sa vitesse et le fait entrer après un \
+                       quart de seconde, comme le fait un chanteur. « Senza vib. » : n'écrivez \
+                       rien.",
+                code: Code::Motif("[c5@4:vib(0.3,5.5,0.25) e5@4:vib0.3]"),
+                draw: |s| {
+                    treble(s);
+                    s.note(9.0, 5, Figure::Half);
+                    s.note(18.0, 7, Figure::Half);
+                    s.word(8.0, 11.5, "vib.");
+                    s.wavy(12.0, 23.0, 11.5);
                 },
             },
         ],

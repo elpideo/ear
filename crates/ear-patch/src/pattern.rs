@@ -35,6 +35,10 @@
 //! - `:x0.5`, `:y-1`, `:z0.2` : trois réglages libres, de -1 à 1 (0 par
 //!   défaut), lus sur les sorties « X », « Y » et « Z » ; sur un groupe,
 //!   même règle que `:v` ;
+//! - `:b(0..2)`, `:vib0.3`, `:vol(0.5..1)`, `:pan-1` : des variations qui
+//!   suivent la note pendant qu'elle sonne, hauteur (en demi-tons),
+//!   vibrato, volume et panoramique (voir [`crate::Expression`]) ; sur un
+//!   groupe, `[c3 e3]:vol(0..1)`, la forme le couvre d'un bout à l'autre ;
 //! - `$theme` : la phrase « theme » d'un module « Phrases » (voir
 //!   [`crate::phrases`]), jouée comme un groupe écrit à cet endroit ;
 //!   `$theme+12` : transposée de douze demi-tons vers le haut. Dans une
@@ -68,6 +72,7 @@ use std::sync::Arc;
 
 use crate::ClipNote;
 use crate::cues::CueText;
+use crate::expression::{self, Attribute, Contour, Expression, Gesture, Vibrato, WrittenVibrato};
 use crate::form::{Form, is_name_char};
 use crate::phrases::Phrases;
 use crate::program::{BEATS_PER_BAR, ProgramError};
@@ -112,6 +117,9 @@ pub struct PatternNote {
     pub velocity: f32,
     /// Réglages libres X, Y et Z, de -1 à 1.
     pub controls: [f32; 3],
+    /// Variations écrites sur la note ou sur son groupe : `:b`, `:vib`,
+    /// `:vol` et `:pan` (voir [`crate::Expression`]).
+    pub expression: Option<Arc<Expression>>,
     /// Place de la note dans le texte, en octets.
     pub span: Range<usize>,
 }
@@ -182,10 +190,21 @@ impl Pattern {
     /// note ne part jamais en avance et finit quand elle finissait : aucune
     /// n'empiète sur une autre.
     pub fn humanized(&self, amount: f32, seed: u64) -> Vec<ClipNote> {
+        self.performed(amount, seed).0
+    }
+
+    /// Les notes de [`Pattern::humanized`] et, dans le même ordre, les
+    /// variations de chacune.
+    pub fn performed(
+        &self,
+        amount: f32,
+        seed: u64,
+    ) -> (Vec<ClipNote>, Vec<Option<Arc<Expression>>>) {
         let amount = f64::from(amount.clamp(0.0, 1.0));
         let mut notes = self.clip_notes();
+        let expressions = self.notes.iter().map(|note| note.expression.clone());
         if amount == 0.0 {
-            return notes;
+            return (notes, expressions.collect());
         }
         for (note, written) in notes.iter_mut().zip(&self.notes) {
             // Deux tirages par note, distingués par sa hauteur dans un accord.
@@ -201,8 +220,9 @@ impl Pattern {
             note.length = (written.length - late) as f32;
             note.velocity *= (1.0 - amount * HUMAN_SOFTENING * draw(2)) as f32;
         }
-        notes.sort_by(|a, b| a.start.total_cmp(&b.start));
-        notes
+        let mut played: Vec<_> = notes.into_iter().zip(expressions).collect();
+        played.sort_by(|a, b| a.0.start.total_cmp(&b.0.start));
+        played.into_iter().unzip()
     }
 
     /// Place dans le texte des notes jouées à `position` (en temps depuis le
@@ -642,6 +662,7 @@ fn parse(
             let duration = e.shape.duration.unwrap_or(1.0);
             // Un coup garde la longueur de son pas.
             let end = e.start + (e.end - e.start) * if drums { 1.0 } else { duration };
+            let expression = expression(&e, end, beats);
             PatternNote {
                 start: e.start * beats,
                 length: (end.min(loop_end) - e.start) * beats,
@@ -652,6 +673,7 @@ fn parse(
                 } else {
                     e.shape.controls.map(|c| c.unwrap_or(0.0) as f32)
                 },
+                expression,
                 span: e.span,
             }
         })
@@ -659,6 +681,37 @@ fn parse(
         .collect();
     notes.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.note.cmp(&b.note)));
     Ok(Pattern { notes, cycles, bar })
+}
+
+/// Variations de la note `event`, qui sonne jusqu'à `end` (en cycles), dans
+/// des cycles de `beats` temps.
+fn expression(event: &Event, end: f64, beats: f64) -> Option<Arc<Expression>> {
+    if !event.shape.varies().contains(&true) {
+        return None;
+    }
+    let gesture = |contour: &Arc<Contour>, (from, to): (f64, f64)| {
+        // Écrite sur la note seule, ou sur son accord, la forme couvre ce
+        // qu'elle sonne.
+        let own = (from - event.start).abs() < 1e-6 && (to - event.end).abs() < 1e-6;
+        let to = if own { end } else { to };
+        Gesture {
+            contour: contour.clone(),
+            start: (from - event.start) * beats,
+            length: (to - from) * beats,
+        }
+    };
+    let [bend, vibrato, volume, pan] = event.extents;
+    let shape = &event.shape;
+    Some(Arc::new(Expression {
+        bend: shape.bend.as_ref().map(|c| gesture(c, bend)),
+        vibrato: shape.vibrato.as_ref().map(|written| Vibrato {
+            depth: gesture(&written.depth, vibrato),
+            rate: written.rate,
+            delay: written.delay,
+        }),
+        volume: shape.volume.as_ref().map(|c| gesture(c, volume)),
+        pan: shape.pan.as_ref().map(|c| gesture(c, pan)),
+    }))
 }
 
 /// Suite de pas ; un pas seul est l'élément même, sans être coupé à la fin
@@ -677,7 +730,7 @@ fn total_weight(steps: &[(Term, f64)]) -> f64 {
 }
 
 /// Mise en forme d'une note ou d'un groupe ; `None` : rien d'écrit.
-#[derive(Copy, Clone, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct Shape {
     /// `:v`.
     velocity: Option<f64>,
@@ -687,17 +740,40 @@ struct Shape {
     controls: [Option<f64>; 3],
     /// `:3`, variante d'une percussion.
     variant: Option<f64>,
+    /// `:b`.
+    bend: Option<Arc<Contour>>,
+    /// `:vib`.
+    vibrato: Option<Arc<WrittenVibrato>>,
+    /// `:vol`.
+    volume: Option<Arc<Contour>>,
+    /// `:pan`.
+    pan: Option<Arc<Contour>>,
 }
 
 impl Shape {
     /// Complète ce qui n'est pas écrit par ce que donne `other`.
-    fn or(self, other: Shape) -> Shape {
+    fn or(self, other: &Shape) -> Shape {
         Shape {
             velocity: self.velocity.or(other.velocity),
             duration: self.duration.or(other.duration),
             controls: std::array::from_fn(|i| self.controls[i].or(other.controls[i])),
             variant: self.variant.or(other.variant),
+            bend: self.bend.or_else(|| other.bend.clone()),
+            vibrato: self.vibrato.or_else(|| other.vibrato.clone()),
+            volume: self.volume.or_else(|| other.volume.clone()),
+            pan: self.pan.or_else(|| other.pan.clone()),
         }
+    }
+
+    /// Lesquelles des variations `:b`, `:vib`, `:vol` et `:pan` sont
+    /// écrites.
+    fn varies(&self) -> [bool; 4] {
+        [
+            self.bend.is_some(),
+            self.vibrato.is_some(),
+            self.volume.is_some(),
+            self.pan.is_some(),
+        ]
     }
 }
 
@@ -708,6 +784,9 @@ struct Event {
     end: f64,
     note: u8,
     shape: Shape,
+    /// Portion, en cycles, que couvre chaque variation de `shape`, dans
+    /// l'ordre de [`Shape::varies`].
+    extents: [(f64, f64); 4],
     span: Range<usize>,
     origin: Option<Arc<PhraseOrigin>>,
 }
@@ -886,6 +965,7 @@ impl Term {
                             end: at + 1.0,
                             note: *note,
                             shape: Shape::default(),
+                            extents: [(0.0, 0.0); 4],
                             span: span.clone(),
                             origin: origin.clone(),
                         });
@@ -916,8 +996,10 @@ impl Term {
                             return false;
                         }
                         for event in &mut query.out[from..] {
-                            event.start = start + (event.start - c) * width;
-                            event.end = (start + (event.end - c) * width).min(stop);
+                            let place = |at: f64| start + (at - c) * width;
+                            event.start = place(event.start);
+                            event.end = place(event.end).min(stop);
+                            event.extents = event.extents.map(|(a, b)| (place(a), place(b)));
                         }
                     }
                 }
@@ -963,7 +1045,18 @@ impl Term {
                 }
                 // Les notes plus intérieures gardent les leurs.
                 for event in &mut query.out[from..] {
-                    event.shape = event.shape.or(*shape);
+                    // Une variation couvre un tour de ce qui la porte : le
+                    // cycle où commence la note, ou toute la note ralentie
+                    // au-delà.
+                    let cycle = (event.start + EPSILON).floor();
+                    let extent = (cycle, event.end.max(cycle + 1.0));
+                    let (own, given) = (event.shape.varies(), shape.varies());
+                    for (i, taken) in event.extents.iter_mut().enumerate() {
+                        if given[i] && !own[i] {
+                            *taken = extent;
+                        }
+                    }
+                    event.shape = std::mem::take(&mut event.shape).or(shape);
                 }
                 true
             }
@@ -976,6 +1069,7 @@ impl Term {
                 for event in &mut query.out[from..] {
                     event.start /= factor;
                     event.end /= factor;
+                    event.extents = event.extents.map(|(a, b)| (a / factor, b / factor));
                 }
                 true
             }
@@ -1261,6 +1355,9 @@ impl<'a> Parser<'a> {
                     self.position += 1;
                     let mut shape = Shape::default();
                     match self.peek() {
+                        _ if expression::attribute_name(self.rest()).is_some() => {
+                            self.variation(at, &mut shape)?;
+                        }
                         Some('v') => {
                             self.position += 1;
                             let message = "une vélocité va de 0 à 1";
@@ -1291,14 +1388,14 @@ impl<'a> Parser<'a> {
                                 if self.drums {
                                     "« : » s'écrit « :v » (vélocité), « :d » (résonance) ou « :2 » (variante)"
                                 } else {
-                                "« : » s'écrit « :v » (vélocité), « :d » (durée), « :x », « :y » ou « :z »"
+                                    "« : » s'écrit « :v » (vélocité), « :d » (durée), « :x », « :y », « :z », « :b » (hauteur), « :vib » (vibrato), « :vol » (volume) ou « :pan » (panoramique)"
                                 },
                             ));
                         }
                     }
                     term = match term {
                         // `c3:v0.5:d0.3` : une seule mise en forme.
-                        Term::Shape(inner, before) => Term::Shape(inner, shape.or(before)),
+                        Term::Shape(inner, before) => Term::Shape(inner, shape.or(&before)),
                         other => Term::Shape(Box::new(other), shape),
                     };
                 }
@@ -1306,6 +1403,35 @@ impl<'a> Parser<'a> {
             }
         }
         Ok((term, weight, count))
+    }
+
+    /// Lit `:b`, `:vib`, `:vol` ou `:pan` dans `shape`, son « : » déjà lu ;
+    /// `at` est la place de celui-ci.
+    fn variation(&mut self, at: usize, shape: &mut Shape) -> Result<(), ProgramError> {
+        let Some(name) = expression::attribute_name(self.rest()) else {
+            return Ok(());
+        };
+        if self.drums {
+            let span = at..self.position + name.len();
+            return Err(self.error(
+                span,
+                format!("« :{name} » s'écrit sur des notes, pas sur des percussions"),
+            ));
+        }
+        self.position += name.len();
+        let start = self.position;
+        let (attribute, length) = expression::read(name, self.rest()).map_err(|error| {
+            let span = error.span.start + start..error.span.end + start;
+            self.error(span, error.message)
+        })?;
+        self.position += length;
+        match attribute {
+            Attribute::Bend(contour) => shape.bend = Some(contour),
+            Attribute::Vibrato(vibrato) => shape.vibrato = Some(vibrato),
+            Attribute::Volume(contour) => shape.volume = Some(contour),
+            Attribute::Pan(contour) => shape.pan = Some(contour),
+        }
+        Ok(())
     }
 
     /// Nombre décimal entre `min` et `max`, pour un modificateur
@@ -1782,12 +1908,20 @@ fn written_duration(text: &str, end: usize) -> Option<Range<usize>> {
         if !name.is_ascii_alphabetic() {
             break;
         }
-        let number = &text[at + 2..];
-        let length = number
-            .find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-'))
-            .unwrap_or(number.len());
-        let stop = at + 2 + length;
-        if name == 'd' {
+        // `:vib(0.3,6)` passe d'un bloc, parenthèse comprise.
+        let variation = expression::attribute_name(&text[at + 1..]);
+        let start = at + 1 + variation.map_or(1, str::len);
+        let length = match variation {
+            Some(_) => expression::value_length(&text[start..]),
+            None => {
+                let number = &text[start..];
+                number
+                    .find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-'))
+                    .unwrap_or(number.len())
+            }
+        };
+        let stop = start + length;
+        if variation.is_none() && name == 'd' {
             found = Some(at..stop);
         }
         at = stop;
@@ -1832,8 +1966,9 @@ pub fn set_motif_duration(
 }
 
 /// Élément écrit par [`write_pattern`] : début et fin (en pas de la
-/// grille), vélocité, et ses notes (plusieurs pour un accord).
-type Item = (i64, i64, f32, Vec<u8>);
+/// grille), vélocité, ses notes (plusieurs pour un accord) et les variations
+/// écrites derrière elles (`:b…`, `:vib…`).
+type Item = (i64, i64, f32, Vec<u8>, String);
 
 /// Pas de la grille de [`write_pattern`] par temps : la double croche.
 pub const WRITE_STEPS_PER_BEAT: u32 = 4;
@@ -1885,7 +2020,13 @@ pub fn write_pattern(notes: &[ClipNote]) -> String {
 
 /// Comme [`write_pattern`], écrit selon `options`.
 pub fn write_pattern_with(notes: &[ClipNote], options: WriteOptions) -> String {
-    let layers = write_measures(notes, options);
+    write_marked(notes, &[], options)
+}
+
+/// Comme [`write_pattern_with`], avec derrière chaque note ses variations
+/// (voir [`write_measures`]).
+pub(crate) fn write_marked(notes: &[ClipNote], marks: &[String], options: WriteOptions) -> String {
+    let layers = write_measures(notes, marks, options);
     if layers.is_empty() {
         return "~".to_owned();
     }
@@ -1915,14 +2056,21 @@ pub(crate) fn write_layer(measures: Vec<String>, lines: bool) -> String {
 
 /// Les notes de [`write_pattern_with`], mesure par mesure : pour chaque
 /// couche, le texte de chacune de ses mesures. Sans note, aucune couche.
-pub(crate) fn write_measures(notes: &[ClipNote], options: WriteOptions) -> Vec<Vec<String>> {
+/// `marks` donne dans l'ordre des notes les variations à écrire derrière
+/// chacune ; il peut être vide.
+pub(crate) fn write_measures(
+    notes: &[ClipNote],
+    marks: &[String],
+    options: WriteOptions,
+) -> Vec<Vec<String>> {
     let grid = f64::from(options.steps_per_beat.max(1));
     // Pas par mesure : entier pour les chiffrages et les grilles d'Ear.
     let bar = ((grid * options.signature.bar()).round() as i64).max(1);
     let limit = options.bars.map(|bars| bars.max(1) as i64 * bar);
     // Accords : notes de même début, même fin et même vélocité.
     let mut items: Vec<Item> = Vec::new();
-    for note in notes {
+    for (index, note) in notes.iter().enumerate() {
+        let mark = marks.get(index).map_or("", String::as_str);
         let start = (f64::from(note.start) * grid).round().max(0.0) as i64;
         if limit.is_some_and(|limit| start >= limit) {
             continue;
@@ -1930,16 +2078,16 @@ pub(crate) fn write_measures(notes: &[ClipNote], options: WriteOptions) -> Vec<V
         let end = ((f64::from(note.start + note.length) * grid).round() as i64).max(start + 1);
         let rounding = if options.loose_chords { 20.0 } else { 100.0 };
         let velocity = (note.velocity.clamp(0.0, 1.0) * rounding).round() / rounding;
-        match items.iter_mut().find(|(s, e, v, _)| {
-            (*s, *e) == (start, end) && (options.loose_chords || *v == velocity)
+        match items.iter_mut().find(|(s, e, v, _, m)| {
+            (*s, *e) == (start, end) && (options.loose_chords || *v == velocity) && m == mark
         }) {
-            Some((_, _, strongest, chord)) => {
+            Some((_, _, strongest, chord, _)) => {
                 *strongest = strongest.max(velocity);
                 if !chord.contains(&note.note) {
                     chord.push(note.note);
                 }
             }
-            None => items.push((start, end, velocity, vec![note.note])),
+            None => items.push((start, end, velocity, vec![note.note], mark.to_owned())),
         }
     }
     items.sort_by_key(|&(start, end, ..)| (start, end));
@@ -2027,7 +2175,7 @@ fn write_bar(layer: &[Item], from: i64, bar: i64, numbers: bool) -> String {
     };
     let mut tokens = Vec::new();
     let mut at = from;
-    for &&(start, end, velocity, ref chord) in &inside {
+    for &&(start, end, velocity, ref chord, ref mark) in &inside {
         if start > at {
             tokens.push(weighted("~".to_owned(), start - at));
         }
@@ -2046,6 +2194,7 @@ fn write_bar(layer: &[Item], from: i64, bar: i64, numbers: bool) -> String {
         if velocity < 1.0 {
             text.push_str(&format!(":v{}", decimal(f64::from(velocity))));
         }
+        text.push_str(mark);
         tokens.push(weighted(text, stop - start));
         at = stop;
     }
@@ -2115,6 +2264,75 @@ mod tests {
             ]
         );
         assert_eq!(notes("Bb3 cs4"), [(0.0, 2.0, 58), (2.0, 2.0, 61)]);
+    }
+
+    /// Valeurs de `:b` aux débuts des notes et à leurs trois quarts.
+    fn bends(text: &str) -> Vec<(f32, f32)> {
+        let pattern = parse_pattern(text, 0).unwrap();
+        pattern
+            .notes
+            .iter()
+            .map(|note| {
+                let bend = note.expression.as_ref().and_then(|e| e.bend.as_ref());
+                bend.map_or((0.0, 0.0), |b| (b.at(0.0), b.at(note.length * 0.75)))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_shape_covers_its_note_or_its_whole_group() {
+        // Sur une note : ce qu'elle sonne, à sa durée « :d ».
+        assert_eq!(bends("c3:b(0..4) e3"), [(0.0, 3.0), (0.0, 0.0)]);
+        assert_eq!(bends("c3:d0.5:b(0..4) e3"), [(0.0, 3.0), (0.0, 0.0)]);
+        // Sur un groupe : d'un bout à l'autre, chaque note à sa place.
+        assert_eq!(bends("[c3 e3]:b(0..4)"), [(0.0, 1.5), (2.0, 3.5)]);
+        // Sur chaque note d'un accord, à part.
+        assert_eq!(bends("[c3:b1,e3:b(0..4)]"), [(1.0, 1.0), (0.0, 3.0)]);
+        assert_eq!(bends("[c3,e3]:b(0..4)"), [(0.0, 3.0), (0.0, 3.0)]);
+        // La note garde la sienne devant celle de son groupe.
+        assert_eq!(bends("[c3:b2 e3]:b(0..4)"), [(2.0, 2.0), (2.0, 3.5)]);
+        // La forme suit sa portion de motif : quatre mesures ou une.
+        assert_eq!(bends("<c3 e3:b(0..4)>")[1], (0.0, 3.0));
+        assert_eq!(bends("<[c3 e3]:b(0..4)@2>"), [(0.0, 1.5), (2.0, 3.5)]);
+        // Répétée, elle repart ; posée après la répétition, elle la couvre.
+        assert_eq!(bends("c3:b(0..4)*2"), [(0.0, 3.0), (0.0, 3.0)]);
+        assert_eq!(bends("c3*2:b(0..4)"), [(0.0, 1.5), (2.0, 3.5)]);
+    }
+
+    #[test]
+    fn variations_are_read_with_the_other_values_of_a_note() {
+        let text = "c3:v0.5:vib(0.3,6,0.25):vol(0 >1):pan-1:d2 e3";
+        let pattern = parse_pattern(text, 0).unwrap();
+        let note = &pattern.notes[0];
+        assert_eq!((note.velocity, note.length), (0.5, 4.0));
+        let expression = note.expression.as_ref().unwrap();
+        let vibrato = expression.vibrato.as_ref().unwrap();
+        assert_eq!((vibrato.rate, vibrato.delay), (6.0, 0.25));
+        assert_eq!(vibrato.depth.at(1.0), 0.3);
+        let volume = expression.volume.as_ref().unwrap();
+        assert_eq!([volume.at(1.0), volume.at(3.0)], [0.0, 0.5]);
+        assert_eq!(expression.pan.as_ref().unwrap().at(1.0), -1.0);
+        assert!(pattern.notes[1].expression.is_none());
+        // Un rythme euclidien suit un nombre seul.
+        assert_eq!(notes("c3:b1(3,8)").len(), 3);
+        for wrong in ["c3:b", "c3:b(0..99)", "c3:pan2", "c3:vol(0..1", "c3:q1"] {
+            assert!(parse_pattern(wrong, 0).is_err(), "{wrong}");
+        }
+        // L'erreur désigne ce qui ne va pas dans la parenthèse.
+        let error = parse_pattern("c3:b(0 99)", 0).unwrap_err();
+        assert_eq!(&"c3:b(0 99)"[error.span], "99");
+        let error = parse_percussion("bd:vol0.5", 0).unwrap_err();
+        assert!(error.message.contains("percussions"), "{}", error.message);
+        // L'éditeur change une durée sans toucher aux variations.
+        let text = "c3:vib(0.3,6):d2 e3";
+        assert_eq!(
+            set_motif_duration(text, 0, 0..2, 0.5).as_deref(),
+            Some("c3:vib(0.3,6):d0.5 e3")
+        );
+        assert_eq!(
+            set_motif_duration("c3:vol(0..1) e3", 0, 0..2, 0.5).as_deref(),
+            Some("c3:d0.5:vol(0..1) e3")
+        );
     }
 
     #[test]

@@ -7,12 +7,14 @@ mod audition;
 mod connector;
 mod cues;
 mod error;
+mod expression;
 mod factory;
 mod form;
 mod group;
 mod instrument;
 mod links;
 mod midi_file;
+mod midi_marks;
 mod mixer;
 mod module;
 mod node_preset;
@@ -34,6 +36,10 @@ pub use audition::{Audition, AuditionSound};
 pub use connector::{Connector, PortInfo};
 pub use cues::{CueRun, CueText, Cues};
 pub use error::PatchError;
+pub use expression::{
+    Contour, Expression, Gesture, MAX_BEND, MAX_VIBRATO_DELAY, MAX_VIBRATO_DEPTH, MAX_VOLUME,
+    VIBRATO_RATE, VIBRATO_RATES, Vibrato,
+};
 pub use factory::factory_presets;
 pub use form::{DEFAULT_SECTION_BARS, Form, FormPart, MAX_SONG_BARS, TimeSignature, parse_form};
 pub use instrument::{INSTRUMENT_FAMILIES, INSTRUMENTS, PHRASE_SOUNDS, instrument_family};
@@ -102,7 +108,9 @@ pub use tracks::{BoxSlot, TrackGroup, TrackKey, TrackStart};
 ///   sur tout le morceau.
 /// - 21 : l'enregistreur rejoue ce qu'il a enregistré.
 /// - 22 : modules « Texte » et « Image ».
-pub const FORMAT_VERSION: u32 = 22;
+/// - 23 : variations écrites sur les notes d'un motif (`:b`, `:vib`, `:vol`,
+///   `:pan`), et ses sorties « Volume » et « Panoramique ».
+pub const FORMAT_VERSION: u32 = 23;
 
 /// Taille du champ d'un module « Texte » qui n'a pas été étiré.
 pub const TEXT_SIZE: [f32; 2] = [260.0, 70.0];
@@ -494,8 +502,17 @@ impl Node {
     /// Notes que le module joue pour son motif `pattern`, déjà déroulé (voir
     /// [`Node::pattern_in`]) : avec les écarts de son réglage « Humain ».
     pub fn played_from(&self, pattern: &Pattern) -> Vec<ClipNote> {
+        self.performed_from(pattern).0
+    }
+
+    /// Les notes de [`Node::played_from`] et, dans le même ordre, les
+    /// variations écrites sur chacune.
+    pub fn performed_from(
+        &self,
+        pattern: &Pattern,
+    ) -> (Vec<ClipNote>, Vec<Option<std::sync::Arc<Expression>>>) {
         let seed = self.param("seed").unwrap_or(0.0).max(0.0) as u64;
-        pattern.humanized(self.param("human").unwrap_or(0.0), seed)
+        pattern.performed(self.param("human").unwrap_or(0.0), seed)
     }
 
     /// Segments du programme ; aucun sans programme. Le texte est vérifié

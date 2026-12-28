@@ -349,6 +349,7 @@ fn sequencer_pattern(node: &Node, bar: f64) -> Pattern {
             note: (60.0 + step(rank, "pitch").unwrap_or(0.0)).clamp(0.0, 127.0) as u8,
             velocity: 1.0,
             controls: [0.0; 3],
+            expression: None,
             span: 0..0,
         })
         .collect();
@@ -372,6 +373,7 @@ fn roll_pattern(node: &Node, bar: f64) -> Pattern {
                 note: note.note,
                 velocity: note.velocity,
                 controls: note.controls,
+                expression: None,
                 span: 0..0,
             })
             .collect(),

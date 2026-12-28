@@ -437,6 +437,8 @@ const PATTERN_OUTPUTS: &[Port] = &[
     port("x", "X", Control),
     port("y", "Y", Control),
     port("z", "Z", Control),
+    port("volume", "Volume", Control),
+    port("pan", "Panoramique", Control),
 ];
 /// Le Transcripteur donne la force de chaque note entendue.
 const TRANSCRIBER_OUTPUTS: &[Port] = &[

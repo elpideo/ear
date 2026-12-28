@@ -2916,8 +2916,8 @@ fn midi_track(mut events: Vec<(f64, Vec<u8>)>) -> Vec<u8> {
 
 #[test]
 fn the_modules_of_an_imported_midi_file_do_not_cover_each_other() {
-    // Trois canaux qui demandent tout ce que l'import sait poser : courbes
-    // de volume, de pitch bend et de panoramique, panoramiques, envois et
+    // Trois canaux qui demandent tout ce que l'import sait poser : volume,
+    // pitch bend et panoramique écrits sur les notes, panoramiques, envois et
     // réverbération, programme de tempo.
     let mut events = vec![
         (0.0, vec![0xFF, 0x51, 3, 0x07, 0xA1, 0x20]),
@@ -2946,7 +2946,7 @@ fn the_modules_of_an_imported_midi_file_do_not_cover_each_other() {
             kinds(ModuleKind::Pan),
             kinds(ModuleKind::Vca)
         ),
-        (9, 3, 6)
+        (0, 3, 6)
     );
     assert_eq!(
         (kinds(ModuleKind::Reverb), kinds(ModuleKind::Tempo)),

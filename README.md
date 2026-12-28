@@ -120,7 +120,18 @@ prend l'exemple.
   `[c3 e3]:v0.4` vaut pour ses notes qui n'ont pas les leurs. Réglages libres :
   `c3:x0.5:y-1:z0.2` donne des valeurs de -1 à 1 (0 par défaut) sur les
   sorties « X », « Y » et « Z », à câbler où l'on veut (filtre, panoramique,
-  dosage d'un vibrato). Les notes s'écrivent `c3`, `eb4`, `f#2` (octave 3 par défaut) ou
+  dosage d'un vibrato). Variations pendant la note, qui la suivent quand on
+  insère des mesures : `c3:b(0..2)` fait glisser sa hauteur de deux
+  demi-tons, `c3:b(0@3 >2@1)` la garde droite aux trois quarts avant de la
+  monter (`@` compte des parts de la durée, comme dans « Tempo ») ;
+  `c3:vib0.3` la fait vibrer de 0,3 demi-ton, `c3:vib(0.3,6,0.25)` six fois
+  par seconde après un quart de seconde, `c3:vib(0..0.5)` de plus en plus
+  large ; `c3:vol(0.3..1)` monte son volume (sortie « Volume », à câbler sur
+  le « Niveau » d'un VCA) et `c3:pan(-1..1)` la promène de gauche à droite
+  (sortie « Panoramique », à câbler sur la « Position » d'un module
+  Panoramique). Sur un groupe, `[c3 e3 g3]:vol(0..1)`, la forme le couvre
+  d'un bout à l'autre ; chaque note d'un accord peut avoir la sienne.
+  « Hauteur » porte le glissement et le vibrato sans autre câble. Les notes s'écrivent `c3`, `eb4`, `f#2` (octave 3 par défaut) ou
   par leur numéro MIDI. Le motif boucle dès qu'il se répète, prend autant de
   voix que de notes jouées ensemble, et ses notes jouées s'allument dans le
   texte. Ses réglages : la durée du gate, une transposition, la graine du
@@ -282,8 +293,8 @@ prend l'exemple.
   réglé sur le son de la piste, ou une « Batterie MIDI » pour le canal 10,
   tous vers une même sortie. Chaque partie passe par un « VCA » à son nom,
   juste après son instrument : c'est là qu'on la dose à la main, car le
-  « Niveau » de l'instrument est tenu par la courbe de volume quand le
-  fichier en a une. Le panoramique et l'envoi vers la réverbération
+  volume écrit sur les notes y arrive aussi, sur sa prise « Niveau ». Le
+  panoramique et l'envoi vers la réverbération
   viennent après ce VCA : le baisser baisse la partie entière. Un
   « Vu-mètre » précède chaque entrée câblée de la sortie (« Gauche » et
   « Droite » dès qu'une partie est placée ou réverbérée) et montre le
@@ -304,10 +315,15 @@ prend l'exemple.
     « Instrument » par instrument joué ;
   - le volume et l'expression de chaque canal (contrôleurs 7 et 11), dans
     le « Niveau » de son instrument, et son panoramique (contrôleur 10),
-    dans un module « Panoramique ». Un réglage qui bouge en cours de
-    morceau devient un module « Courbe » branché sur la prise du réglage ;
-  - le pitch bend, avec son étendue, en « Courbe » sur l'« Accord » de
-    l'instrument ;
+    dans un module « Panoramique ». Quand ils bougent en cours de morceau,
+    ils sont écrits sur les notes, en `:vol` et `:pan`, que les sorties du
+    « Motif » portent au VCA et au « Panoramique » de la partie ;
+  - le pitch bend, avec son étendue, en `:b` sur les notes ; une oscillation
+    régulière devient un vibrato `:vib`. Un pitch bend qui ne bouge pas
+    règle l'« Accord » de l'instrument ;
+  - la molette de modulation (contrôleur 1) et la pression du canal, en
+    `:vib` (un demi-ton à fond), avec la vitesse, la profondeur et le retard
+    des contrôleurs 76 à 78 ;
   - la pédale de maintien (contrôleur 64) : les notes relâchées sous elle
     durent jusqu'à ce qu'elle remonte ;
   - l'envoi vers la réverbération (contrôleur 91), tel qu'il est à la
@@ -320,8 +336,7 @@ prend l'exemple.
   (`partie1`, `partie2`…), coupées là où le moins de notes sont tenues, et
   sa forme les enchaîne : il s'importe en entier, jusqu'à 1 024 mesures.
   Ne sont pas repris : les changements de chiffrage en cours de morceau, la
-  molette de modulation, la pression des touches, le chorus et les autres
-  contrôleurs, le choix de banque et les messages exclusifs, les paroles et
+  pression de chaque touche, le chorus et les autres contrôleurs, le choix de banque et les messages exclusifs, les paroles et
   la tonalité.
 - Le menu « Fichier » gère le projet, c'est-à-dire le patch écrit dans un
   fichier : « Nouveau projet », « Ouvrir… » (⌘O), « Enregistrer » (⌘S, qui

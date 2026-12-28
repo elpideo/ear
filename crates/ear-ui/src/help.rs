@@ -743,6 +743,46 @@ const PATTERN_RULES: Rules = &[
         ],
     ),
     (
+        "Pendant la note",
+        &[
+            (
+                "c3:b(0..2)",
+                "La hauteur glisse de 0 à +2 demi-tons pendant que la note sonne.",
+            ),
+            (
+                "c3:b(0@3 >2@1)",
+                "Droite aux trois quarts, puis monte : « @ » compte des parts de la durée.",
+            ),
+            (
+                "c3:vib0.3",
+                "Vibrato de 0,3 demi-ton de part et d'autre, à 5,5 ondulations par seconde.",
+            ),
+            (
+                "c3:vib(0.3,6,0.25)",
+                "Amplitude, ondulations par seconde, retard en secondes.",
+            ),
+            ("c3:vib(0..0.5)", "Le vibrato grandit."),
+            (
+                "c3:vol(0.3..1)",
+                "Volume pendant la note (1 : normal), sur la sortie « Volume », à câbler \
+                 sur le « Niveau » d'un VCA.",
+            ),
+            (
+                "c3:pan(-1..1)",
+                "De gauche à droite, sur la sortie « Panoramique », à câbler sur la \
+                 « Position » d'un module Panoramique.",
+            ),
+            (
+                "[c3 e3 g3]:vol(0..1)",
+                "Sur un groupe, la forme le couvre d'un bout à l'autre.",
+            ),
+            (
+                "",
+                "Écrites sur les notes, ces variations les suivent quand on insère des mesures.",
+            ),
+        ],
+    ),
+    (
         "Réglages libres",
         &[
             (
@@ -1163,6 +1203,15 @@ pub(crate) fn port_help(kind: ModuleKind, port: &str, input: bool) -> Option<&'s
             "Réglage libre de la note jouée, de -1 à 1 (« :x », « :y » ou « :z » dans le \
              texte, 0 sinon), tenu jusqu'à la note suivante : vers l'entrée à régler note \
              par note."
+        }
+        (ModuleKind::Pattern, "volume", false) => {
+            "Volume de la note jouée, au fil de sa durée (« :vol » dans le texte, 1 sinon) : \
+             vers l'entrée « Niveau » d'un VCA, placé après l'instrument."
+        }
+        (ModuleKind::Pattern, "pan", false) => {
+            "Position stéréo de la note jouée, de -1 à 1 (« :pan » dans le texte, 0 sinon) : \
+             vers la prise « Position » d'un module Panoramique. Elle s'ajoute à son bouton, \
+             qu'on laisse au centre."
         }
         (ModuleKind::Envelope | ModuleKind::Lfo, "out", false) => {
             "Signal de modulation, de 0 à 1 pour l'enveloppe, de -1 à 1 pour le LFO."

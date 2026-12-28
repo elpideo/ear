@@ -499,6 +499,27 @@ fn pan_places_the_signal_between_left_and_right() {
     assert!(peak(&right) > centre);
 }
 
+#[test]
+fn the_pan_of_a_note_places_the_sound_where_it_says() {
+    // La sortie « Panoramique » du Motif s'ajoute au bouton : au centre, une
+    // note à droite met tout à droite.
+    let cables = [("out", "in"), ("right", "right")];
+    let (mut patch, pan) = stereo_patch(ModuleKind::Pan, &cables);
+    let pattern = patch.add_node(ModuleKind::Pattern, [0.0, 0.0]);
+    patch.set_program(pattern, "c4:pan1".to_owned()).unwrap();
+    patch
+        .connect(PortRef::new(pattern, "pan"), PortRef::new(pan, "pan"))
+        .unwrap();
+    let playing = Transport {
+        playing: true,
+        tempo: 120.0,
+        beats: 0.0,
+    };
+    let [left, right] = ear_engine::render_stereo(&patch, SR, 1.0, &[], playing).unwrap();
+    assert!(peak(seconds(&left, 0.5, 1.0)) < 1e-3, "la gauche se tait");
+    assert!(peak(seconds(&right, 0.5, 1.0)) > 0.1);
+}
+
 /// Oscillateur → panoramique 5.1 → sortie 5.1.
 fn surround_patch(angle: f32) -> (Patch, ear_patch::NodeId) {
     let mut patch = Patch::new();

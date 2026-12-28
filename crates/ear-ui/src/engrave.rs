@@ -640,6 +640,25 @@ impl<'a> Sketch<'a> {
         self.path(points, 0.19);
     }
 
+    /// Trait droit d'une note à l'autre : glissando.
+    pub(crate) fn glissando(&self, from: Pos2, to: Pos2) {
+        self.line(from, to, 0.16);
+    }
+
+    /// Long trait ondulé au-dessus d'une note : vibrato.
+    pub(crate) fn wavy(&self, from: f32, to: f32, step: f32) {
+        let (left, right) = (self.x(from), self.x(to));
+        let steps = ((right - left) / SPACE * 6.0) as usize;
+        let points = (0..=steps)
+            .map(|i| {
+                let x = left + (right - left) * i as f32 / steps.max(1) as f32;
+                let wave = ((x - left) / SPACE * std::f32::consts::TAU / 1.4).sin();
+                pos2(x, self.y(step) + wave * 0.35 * SPACE)
+            })
+            .collect();
+        self.path(points, 0.19);
+    }
+
     /// Crochet d'un triolet, avec son chiffre.
     pub(crate) fn tuplet(&self, from: f32, to: f32, step: f32, number: u8) {
         let middle = (from + to) / 2.0;
