@@ -83,35 +83,64 @@ const CLICK_DECAY: f32 = 0.006;
 const CLICK_PITCH: [f32; 2] = [1760.0, 1175.0];
 const CLICK_LEVEL: f32 = 0.5;
 
-/// Métronome : un clic à chaque temps de la lecture, plus aigu au premier
-/// de la mesure. Il s'ajoute à la sortie, après le patch.
+/// Nombre de temps, au moins, entre le lancement de la lecture et son départ
+/// quand le métronome s'entend.
+const COUNT_IN: f64 = 5.0;
+
+/// Métronome : un clic à chaque temps, plus aigu au premier de la mesure. Il
+/// bat en lecture comme à l'arrêt, et s'ajoute à la sortie, après le patch.
 #[derive(Clone, Copy, Debug, Default)]
 struct Metronome {
     /// Longueur d'un temps et d'une mesure, en temps du tempo ; `None` : il
     /// se tait.
     grid: Option<(f64, f64)>,
-    /// Rang du dernier temps rencontré ; `None` à l'arrêt.
+    /// Position atteinte, en temps du tempo : celle de la lecture, d'où il
+    /// continue d'avancer à l'arrêt.
+    beats: f64,
+    /// Départ attendu, en temps du métronome : la lecture part quand il y
+    /// arrive. `None` : pas de compte à rebours.
+    count_in: Option<f64>,
+    /// Rang du dernier temps rencontré ; `None` s'il se tait.
     last: Option<i64>,
     /// Clic en cours : son âge, en échantillons, et sa hauteur.
     click: Option<(u32, f32)>,
 }
 
 impl Metronome {
+    /// Premier début de mesure à [`COUNT_IN`] temps au moins ; `None` s'il se
+    /// tait.
+    fn downbeat_to_start_on(&self) -> Option<f64> {
+        let (step, bar) = self.grid?;
+        Some(((self.beats + COUNT_IN * step) / bar - 1e-9).ceil() * bar)
+    }
+
+    /// Temps restant avant le départ attendu, arrondi au temps entier.
+    fn counting(&self) -> Option<u32> {
+        let ((step, _), at) = self.grid.zip(self.count_in)?;
+        Some(((at - self.beats) / step - 1e-6).ceil().max(1.0) as u32)
+    }
+
     /// Ajoute aux `len` premiers échantillons de `out` les clics des temps
-    /// que la lecture y franchit.
+    /// franchis, par la lecture ou, à l'arrêt, par le métronome seul.
     fn process(&mut self, transport: &Transport, sample_rate: f32, out: &mut Frame, len: usize) {
-        let Some((step, bar)) = self.grid.filter(|_| transport.playing) else {
+        let beats_per_sample = transport.tempo / 60.0 / f64::from(sample_rate);
+        let from = if transport.playing {
+            transport.beats
+        } else {
+            self.beats
+        };
+        self.beats = from + beats_per_sample * len as f64;
+        let Some((step, bar)) = self.grid else {
             self.last = None;
             self.click = None;
             return;
         };
-        let beats_per_sample = transport.tempo / 60.0 / f64::from(sample_rate);
         let [left, right, ..] = out;
         for (i, (left, right)) in left.iter_mut().zip(right).take(len).enumerate() {
-            let beats = transport.beats + beats_per_sample * i as f64;
+            let beats = from + beats_per_sample * i as f64;
             let rank = (beats / step + 1e-9).floor() as i64;
-            // Un temps franchi ; ou la lecture qui part, ou saute, pile sur
-            // un temps.
+            // Un temps franchi ; ou le métronome ou la lecture qui part, ou
+            // saute, pile sur un temps.
             let line = rank as f64 * step;
             let struck = match self.last {
                 Some(last) => rank != last && (rank == last + 1 || beats - line < 0.01),
@@ -294,7 +323,10 @@ impl EngineHandle {
 
     /// Lance ou arrête la lecture, pour un moteur sans hôte (application
     /// autonome) : le moteur compte alors lui-même les battements, à partir
-    /// de zéro à chaque lancement.
+    /// de zéro à chaque lancement. Quand le métronome s'entend (voir
+    /// [`EngineHandle::set_metronome`]), la lecture ne part qu'au premier
+    /// début de mesure à cinq temps au moins ; d'ici là, le compte à rebours
+    /// est donné par [`crate::Meters::count_in`].
     pub fn set_playback(&mut self, playing: bool, tempo: f64) -> Result<(), EngineError> {
         self.messages
             .push(Message::Playback { playing, tempo })
@@ -329,9 +361,9 @@ impl EngineHandle {
             .map_err(|_| EngineError::QueueFull)
     }
 
-    /// Fait entendre le métronome de l'application autonome : un clic à
-    /// chaque temps de la lecture, long de `step` temps du tempo, plus aigu
-    /// au début de chaque mesure de `bar` temps. `None` : il se tait.
+    /// Fait entendre le métronome de l'application autonome, en lecture comme
+    /// à l'arrêt : un clic à chaque temps, long de `step` temps du tempo, plus
+    /// aigu au début de chaque mesure de `bar` temps. `None` : il se tait.
     pub fn set_metronome(&mut self, grid: Option<(f64, f64)>) -> Result<(), EngineError> {
         self.messages
             .push(Message::Metronome(grid))
@@ -688,18 +720,16 @@ impl Engine {
                 Ok(Message::Midi(message)) => self.midi(message),
                 Ok(Message::AllNotesOff) => self.all_notes_off(),
                 Ok(Message::Playback { playing, tempo }) => {
-                    if playing && !self.transport.playing {
-                        self.transport.beats = match self.playback_loop {
-                            // Hors de la boucle, la lecture part de son départ.
-                            Some((start, end)) if !(start..end).contains(&self.start) => start,
-                            Some(_) => self.start,
-                            // Placée à la fin du morceau ou après : il
-                            // repart du début.
-                            None if self.song_end.is_some_and(|end| self.start >= end) => 0.0,
-                            None => self.start,
-                        };
+                    let running = playing && self.transport.playing;
+                    self.set_host_transport(running, Some(tempo), None);
+                    if !playing {
+                        self.metronome.count_in = None;
+                    } else if !running && self.metronome.count_in.is_none() {
+                        match self.metronome.downbeat_to_start_on() {
+                            Some(at) => self.metronome.count_in = Some(at),
+                            None => self.launch(),
+                        }
                     }
-                    self.set_host_transport(playing, Some(tempo), None);
                 }
                 Ok(Message::Loop(region)) => {
                     self.playback_loop =
@@ -721,7 +751,17 @@ impl Engine {
                     }
                 }
                 Ok(Message::Metronome(grid)) => {
-                    self.metronome.grid = grid.filter(|(step, bar)| *step > 0.0 && *bar >= *step);
+                    let grid = grid.filter(|(step, bar)| *step > 0.0 && *bar >= *step);
+                    let was = std::mem::replace(&mut self.metronome.grid, grid);
+                    // Allumé, il part d'un premier temps.
+                    if was.is_none() {
+                        self.metronome.beats = 0.0;
+                    }
+                    // Chiffrage changé pendant le compte à rebours : le
+                    // départ suit les nouvelles mesures.
+                    if grid.is_some() && grid != was && self.metronome.count_in.is_some() {
+                        self.metronome.count_in = self.metronome.downbeat_to_start_on();
+                    }
                 }
                 Ok(Message::Seek(beats)) => {
                     if beats.is_finite() {
@@ -732,6 +772,23 @@ impl Engine {
                 Err(_) => return,
             }
         }
+    }
+
+    /// Lance la lecture, depuis la position d'où elle doit partir.
+    fn launch(&mut self) {
+        self.transport.beats = match self.playback_loop {
+            // Hors de la boucle, la lecture part de son départ.
+            Some((start, end)) if !(start..end).contains(&self.start) => start,
+            Some(_) => self.start,
+            // Placée à la fin du morceau ou après : il repart du début.
+            None if self.song_end.is_some_and(|end| self.start >= end) => 0.0,
+            None => self.start,
+        };
+        self.transport.playing = true;
+        self.metronome.count_in = None;
+        // La lecture a ses propres temps : le premier s'entend s'il tombe au
+        // départ.
+        self.metronome.last = None;
     }
 
     fn finish_fade(&mut self) {
@@ -797,6 +854,17 @@ impl Engine {
         frame
     }
 
+    /// [`Engine::process_chunk`] en deux parts, de `at` puis `len - at`
+    /// échantillons, quand quelque chose change à `at`.
+    fn process_split(&mut self, out: &mut Frame, at: usize, len: usize) {
+        self.process_chunk(out, at);
+        let mut rest = [[0.0; MAX_BLOCK]; CHANNELS];
+        self.process_chunk(&mut rest, len - at);
+        for (out, rest) in out.iter_mut().zip(&rest) {
+            out[at..len].copy_from_slice(&rest[..len - at]);
+        }
+    }
+
     /// Calcule au plus [`MAX_BLOCK`] échantillons, fondu compris, au début
     /// de chaque canal.
     fn process_chunk(&mut self, out: &mut Frame, len: usize) {
@@ -807,6 +875,27 @@ impl Engine {
             .fold(0u128, |notes, voice| notes | 1 << (voice.note as u8 & 127));
         self.meters.set_sounding(sounding);
         let fade_len = self.fade_len();
+        // Compte à rebours : la lecture part quand le métronome arrive au
+        // début de mesure attendu, ou tout de suite s'il est coupé.
+        if let Some(at) = self.metronome.count_in {
+            let left = at - self.metronome.beats;
+            if self.metronome.grid.is_some() && left > 1e-6 {
+                let tempo = self
+                    .current
+                    .as_ref()
+                    .and_then(|graph| graph.tempo(false))
+                    .unwrap_or(self.transport.tempo);
+                let beats_per_sample = tempo / 60.0 / f64::from(self.sample_rate);
+                // Sans le reste des arrondis, qui décalerait le départ.
+                let until_start = (left / beats_per_sample - 1e-6).ceil() as usize;
+                if until_start < len {
+                    self.process_split(out, until_start, len);
+                    return;
+                }
+            } else {
+                self.launch();
+            }
+        }
         // Fin de la boucle atteinte pile à la fin du bloc précédent : retour
         // au départ.
         if self.transport.playing
@@ -845,12 +934,7 @@ impl Engine {
                 if until_end < len {
                     // La première part s'arrête sur la fin ; la seconde
                     // repart du départ, au début du bloc suivant.
-                    self.process_chunk(out, until_end);
-                    let mut rest = [[0.0; MAX_BLOCK]; CHANNELS];
-                    self.process_chunk(&mut rest, len - until_end);
-                    for (out, rest) in out.iter_mut().zip(&rest) {
-                        out[until_end..len].copy_from_slice(&rest[..len - until_end]);
-                    }
+                    self.process_split(out, until_end, len);
                     return;
                 }
             }
@@ -879,6 +963,7 @@ impl Engine {
         self.meters.set_tempo(transport.tempo, program);
         self.meters
             .set_beats(transport.playing.then_some(transport.beats));
+        self.meters.set_count_in(self.metronome.counting());
         if !self.fading {
             self.metronome
                 .process(&transport, self.sample_rate, out, len);
@@ -1760,10 +1845,9 @@ mod tests {
         handle.set_playback(false, 120.0).unwrap();
         engine.process(&mut [0.0; 64]);
 
-        // Allumé, en trois temps à 120 : un clic toutes les demi-secondes,
-        // plus aigu au premier temps de chaque mesure.
+        // Allumé, à l'arrêt, en trois temps à 120 : un clic toutes les
+        // demi-secondes, plus aigu au premier temps de chaque mesure.
         handle.set_metronome(Some((1.0, 3.0))).unwrap();
-        handle.set_playback(true, 120.0).unwrap();
         let out = play(&mut engine);
         for beat in 0..3 {
             let at = beat * 24_000;
@@ -1776,13 +1860,57 @@ mod tests {
         let first = turns(&out);
         let out = play(&mut engine);
         assert_eq!(turns(&out), first);
-        // À l'arrêt, puis éteint : plus rien.
-        handle.set_playback(false, 120.0).unwrap();
-        engine.process(&mut [0.0; 4_800]);
-        assert_eq!(peak(&play(&mut engine)), 0.0);
+        // Éteint : plus rien, à l'arrêt comme en lecture.
         handle.set_metronome(None).unwrap();
+        assert_eq!(peak(&play(&mut engine)), 0.0);
         handle.set_playback(true, 120.0).unwrap();
         assert_eq!(peak(&play(&mut engine)), 0.0);
+    }
+
+    #[test]
+    fn with_the_metronome_playback_starts_on_a_downbeat_after_a_count_in() {
+        let (mut handle, mut engine) = engine(48_000.0);
+        // Quatre temps à 120 : un temps dure 24 000 échantillons. Une
+        // demi-seconde s'écoule à l'arrêt, puis on lance la lecture.
+        handle.set_metronome(Some((1.0, 4.0))).unwrap();
+        engine.process(&mut [0.0; 36_000]);
+        handle.set_playback(true, 120.0).unwrap();
+        // Le début de mesure à cinq temps au moins est le huitième temps.
+        engine.process(&mut [0.0; 64]);
+        assert!(!engine.transport.playing);
+        assert_eq!(handle.meters().count_in(), Some(7));
+        assert_eq!(handle.meters().beats(), None);
+        // Il tombe au milieu d'un bloc : la lecture en part à l'échantillon.
+        let mut out = vec![0.0; 192_000 - 36_064 + 1_000];
+        engine.process(&mut out);
+        assert!(engine.transport.playing);
+        assert_eq!(handle.meters().count_in(), None);
+        assert!((engine.transport.beats - 1_000.0 / 24_000.0).abs() < 1e-9);
+        let start = 192_000 - 36_064;
+        assert!(out[start..start + 480].iter().any(|s| s.abs() > 0.2));
+        assert!(out[start - 480..start].iter().all(|s| s.abs() < 1e-3));
+        // Changer le tempo ne relance pas de compte à rebours ; arrêter
+        // l'annule.
+        handle.set_playback(true, 100.0).unwrap();
+        engine.process(&mut [0.0; 64]);
+        assert!(engine.transport.playing);
+        handle.set_playback(false, 100.0).unwrap();
+        handle.set_playback(true, 100.0).unwrap();
+        handle.set_playback(false, 100.0).unwrap();
+        engine.process(&mut [0.0; 512]);
+        assert!(!engine.transport.playing);
+        assert_eq!(handle.meters().count_in(), None);
+        // Métronome coupé pendant le compte à rebours, ou avant : la lecture
+        // part aussitôt.
+        handle.set_playback(true, 100.0).unwrap();
+        engine.process(&mut [0.0; 64]);
+        handle.set_metronome(None).unwrap();
+        engine.process(&mut [0.0; 64]);
+        assert!(engine.transport.playing);
+        handle.set_playback(false, 100.0).unwrap();
+        handle.set_playback(true, 100.0).unwrap();
+        engine.process(&mut [0.0; 64]);
+        assert!(engine.transport.playing);
     }
 
     #[test]

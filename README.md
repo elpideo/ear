@@ -433,7 +433,11 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   module « Clavier » le clavier MIDI écouté (tous, par défaut). Le bouton
   « ▶ Lecture » (ou Espace) lance séquenceurs et piano rolls au tempo réglé ;
   en lecture, il s'allume à chaque temps (métronome), plus fort au premier
-  de la mesure. « ⟲ Boucle », à côté du tempo, rejoue en boucle les mesures
+  de la mesure. Le haut-parleur, près du tempo, fait entendre ce métronome,
+  en lecture comme à l'arrêt ; la lecture part alors au début d'une mesure du
+  métronome, après un compte à rebours d'au moins cinq temps, affiché au
+  milieu de la fenêtre (Espace ou le même bouton l'annulent). Son coupé, elle
+  part aussitôt. « ⟲ Boucle », à côté du tempo, rejoue en boucle les mesures
   choisies (de la mesure 5 à la mesure 8, par exemple) : la lecture part du
   début de la boucle. Avec « Tout », à sa droite, c'est le morceau entier
   qui est rejoué, sans tenir compte de ces mesures. Sans « ⟲ Boucle », le

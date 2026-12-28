@@ -100,6 +100,26 @@ fn beat_flash(beats: f64, signature: ear_patch::TimeSignature) -> (f32, bool) {
     (strength, downbeat)
 }
 
+/// Compte à rebours avant le départ de la lecture, en grand au milieu de la
+/// fenêtre. Il ne prend pas les clics : on travaille dessous.
+fn show_count_in(ctx: &egui::Context, left: u32) {
+    egui::Area::new(egui::Id::new("ear-count-in"))
+        .order(egui::Order::Foreground)
+        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+        .interactable(false)
+        .show(ctx, |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                // La même largeur d'un chiffre à l'autre.
+                ui.set_width(180.0);
+                ui.vertical_centered(|ui| {
+                    let number = egui::RichText::new(left.to_string()).size(120.0);
+                    ui.add(egui::Label::new(number.color(ear_ui::INK)).selectable(false));
+                    ui.add(egui::Label::new("temps avant le départ").selectable(false));
+                });
+            });
+        });
+}
+
 /// Chiffrage de mesure, dans la barre de lecture : un bouton qui le montre
 /// et ouvre les chiffrages courants, puis le nombre de temps et la valeur de
 /// note d'un chiffrage au choix. Renvoie le chiffrage choisi s'il change.
@@ -916,6 +936,13 @@ impl EarApp {
         }
     }
 
+    /// Temps restant avant le départ de la lecture, pendant son compte à
+    /// rebours.
+    fn count_in(&self) -> Option<u32> {
+        let count_in = self.handle.lock().meters().count_in();
+        count_in.filter(|_| self.playing)
+    }
+
     /// Barre de lecture : lecture, tempo, état des périphériques, puis
     /// Annuler, Rétablir et Couper les notes. Le nom du projet est dans la
     /// barre de titre de la fenêtre.
@@ -925,10 +952,11 @@ impl EarApp {
             let typing = ear_ui::typing(ui.ctx());
             let space =
                 !typing && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Space));
-            let label = if self.playing {
-                "■ Arrêt"
-            } else {
-                "▶ Lecture"
+            let count_in = self.count_in();
+            let label = match count_in {
+                Some(left) => format!("■ Départ dans {left}"),
+                None if self.playing => "■ Arrêt".to_owned(),
+                None => "▶ Lecture".to_owned(),
             };
             // Métronome : le bouton s'allume à chaque temps, et en rouge au
             // premier temps de la mesure.
@@ -942,7 +970,8 @@ impl EarApp {
             };
             let toggle = ui.add(egui::Button::new(label).fill(fill)).on_hover_text(
                 "Lance ou arrête séquenceurs et piano rolls (Espace). En lecture, il \
-                     s'allume à chaque temps, plus fort au premier de la mesure.",
+                     s'allume à chaque temps, plus fort au premier de la mesure. Quand le \
+                     métronome s'entend, la lecture part après un compte à rebours.",
             );
             let mut changed = false;
             if toggle.clicked() || space {
@@ -979,11 +1008,14 @@ impl EarApp {
             let heard = ui
                 .selectable_label(self.metronome, speaker)
                 .on_hover_text(match self.metronome {
-                    true => "Le métronome s'entend en lecture : un clic à chaque temps, plus \
-                             aigu au premier de la mesure. Cliquer pour le couper.",
-                    false => "Faire entendre le métronome en lecture : un clic à chaque \
-                              temps, plus aigu au premier de la mesure. Il n'est ni \
-                              enregistré ni rendu avec le morceau.",
+                    true => "Le métronome s'entend, en lecture comme à l'arrêt : un clic à \
+                             chaque temps, plus aigu au premier de la mesure. La lecture part \
+                             au début d'une mesure, après un compte à rebours d'au moins cinq \
+                             temps. Cliquer pour le couper.",
+                    false => "Faire entendre le métronome : un clic à chaque temps, plus aigu \
+                              au premier de la mesure, même à l'arrêt. La lecture part alors \
+                              après un compte à rebours. Il n'est ni enregistré ni rendu avec \
+                              le morceau.",
                 });
             if heard.clicked() {
                 self.metronome = !self.metronome;
@@ -1152,6 +1184,9 @@ impl eframe::App for EarApp {
             &changes,
             &mut self.resync,
         );
+        if let Some(left) = self.count_in() {
+            show_count_in(ctx, left);
+        }
         match &mut self.audition {
             Some(audition) => audition.follow(&mut self.editor, &changes),
             // Pas de sortie : rien ne peut jouer la phrase.
