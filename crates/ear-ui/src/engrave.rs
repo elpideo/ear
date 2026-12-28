@@ -22,28 +22,30 @@ pub(crate) const PAPER: Color32 = Color32::from_rgb(0xF4, 0xF0, 0xE4);
 const INK: Color32 = Color32::from_rgb(0x17, 0x17, 0x17);
 
 /// Figure d'une note ou d'un silence.
-#[derive(Copy, Clone, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq)]
 pub(crate) enum Figure {
     Whole,
     Half,
     Quarter,
     Eighth,
     Sixteenth,
+    ThirtySecond,
 }
 
 impl Figure {
     /// Nombre de crochets.
-    fn flags(self) -> usize {
+    pub(crate) fn flags(self) -> usize {
         match self {
             Figure::Eighth => 1,
             Figure::Sixteenth => 2,
+            Figure::ThirtySecond => 3,
             _ => 0,
         }
     }
 }
 
 /// Altération écrite devant une note.
-#[derive(Copy, Clone, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq)]
 pub(crate) enum Accidental {
     Sharp,
     Flat,
@@ -53,7 +55,7 @@ pub(crate) enum Accidental {
 }
 
 /// La clé d'une portée.
-#[derive(Copy, Clone, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq)]
 pub(crate) enum Clef {
     Treble,
     Bass,
@@ -274,22 +276,41 @@ impl<'a> Sketch<'a> {
         self.at(x + side * size, step as f32)
     }
 
-    /// Note isolée, avec sa hampe et ses crochets. `up` : hampe vers le
-    /// haut.
-    pub(crate) fn note_stem(&self, x: f32, step: i32, figure: Figure, up: bool) {
-        self.note_sized(x, step, figure, up, 1.0);
+    /// Têtes d'une note ou d'un accord : deux notes voisines ne tiennent
+    /// pas l'une sur l'autre, la seconde passe de l'autre côté de la hampe.
+    pub(crate) fn heads(&self, x: f32, steps: &[i32], figure: Figure, up: bool) {
+        let mut sorted = steps.to_vec();
+        sorted.sort_unstable();
+        let mut shifted = false;
+        let mut previous = None;
+        for step in sorted {
+            shifted = !shifted && previous.is_some_and(|last| step - last == 1);
+            let x = if shifted {
+                x + if up { 1.2 } else { -1.2 }
+            } else {
+                x
+            };
+            self.ledgers(x, step, 1.0);
+            self.head(self.at(x, step as f32), figure, 1.0);
+            previous = Some(step);
+        }
     }
 
-    fn note_sized(&self, x: f32, step: i32, figure: Figure, up: bool, size: f32) {
-        self.ledgers(x, step, size);
-        self.head(self.at(x, step as f32), figure, size);
-        if figure == Figure::Whole {
+    /// Hampe et crochets d'une note ou d'un accord.
+    pub(crate) fn stem(&self, x: f32, steps: &[i32], figure: Figure, up: bool) {
+        self.stem_sized(x, steps, figure, up, 1.0);
+    }
+
+    fn stem_sized(&self, x: f32, steps: &[i32], figure: Figure, up: bool, size: f32) {
+        let (Some(&low), Some(&high)) = (steps.iter().min(), steps.iter().max()) else {
             return;
-        }
-        let foot = self.stem_foot(x, step, up, size);
+        };
+        let (from, to) = if up { (low, high) } else { (high, low) };
+        let foot = self.stem_foot(x, from, up, size);
         let direction = if up { -1.0 } else { 1.0 };
         let extra = figure.flags().saturating_sub(1) as f32 * 0.7;
-        let tip = foot + vec2(0.0, direction * (3.4 + extra) * SPACE * size);
+        let tip =
+            self.stem_foot(x, to, up, size) + vec2(0.0, direction * (3.4 + extra) * SPACE * size);
         self.line(foot, tip, 0.14);
         for flag in 0..figure.flags() {
             let from = tip - vec2(0.0, direction * flag as f32 * 0.8 * SPACE * size);
@@ -307,15 +328,10 @@ impl<'a> Sketch<'a> {
         }
     }
 
-    /// Note, hampe tournée comme sur une partition : vers le haut sous la
-    /// ligne du milieu.
-    pub(crate) fn note(&self, x: f32, step: i32, figure: Figure) {
-        self.note_stem(x, step, figure, step < 4);
-    }
-
     /// Petite note d'agrément, barrée ou non.
     pub(crate) fn grace(&self, x: f32, step: i32, slashed: bool) {
-        self.note_sized(x, step, Figure::Eighth, true, 0.62);
+        self.small_head(x, step);
+        self.stem_sized(x, &[step], Figure::Eighth, true, 0.62);
         if slashed {
             let foot = self.stem_foot(x, step, true, 0.62);
             let middle = foot - vec2(0.0, 1.5 * SPACE);
@@ -327,6 +343,24 @@ impl<'a> Sketch<'a> {
         }
     }
 
+    /// La petite noire d'une indication de tempo.
+    pub(crate) fn tempo_note(&self, x: f32, step: i32) {
+        self.head(self.at(x, step as f32), Figure::Quarter, 0.8);
+        self.stem_sized(x, &[step], Figure::Quarter, true, 0.8);
+    }
+
+    /// Crochet d'une première ou d'une seconde fois.
+    pub(crate) fn volta(&self, from: f32, to: f32, step: f32) {
+        self.line(self.at(from, step - 2.5), self.at(from, step), 0.12);
+        self.line(self.at(from, step), self.at(to, step), 0.12);
+    }
+
+    /// Tête d'une petite note.
+    pub(crate) fn small_head(&self, x: f32, step: i32) {
+        self.ledgers(x, step, 0.62);
+        self.head(self.at(x, step as f32), Figure::Quarter, 0.62);
+    }
+
     /// Point de prolongation, à droite d'une note.
     pub(crate) fn dot(&self, x: f32, step: i32) {
         // Une note sur une ligne a son point dans l'interligne au-dessus.
@@ -334,63 +368,74 @@ impl<'a> Sketch<'a> {
         self.disc(self.at(x + 1.25, step as f32), 0.21);
     }
 
-    /// Notes reliées par `beams` barres : (abscisse, degré).
-    pub(crate) fn beamed(&self, notes: &[(f32, i32)], beams: usize) {
-        self.ligature(notes, beams, 1.0);
-    }
-
-    /// Petites notes reliées, comme avant une note longue.
-    pub(crate) fn graces(&self, notes: &[(f32, i32)]) {
-        self.ligature(notes, 3, 0.62);
-    }
-
-    fn ligature(&self, notes: &[(f32, i32)], beams: usize, size: f32) {
-        let (Some(&(first_x, first)), Some(&(last_x, last))) = (notes.first(), notes.last()) else {
+    /// Hampes et barres de notes liées : pour chacune, son abscisse, ses
+    /// degrés extrêmes et son nombre de barres. Les têtes sont déjà là.
+    pub(crate) fn beam(&self, notes: &[(f32, i32, i32, usize)], up: bool, size: f32) {
+        let (Some(&first), Some(&last)) = (notes.first(), notes.last()) else {
             return;
         };
-        let up = size < 1.0 || notes.iter().map(|n| n.1).sum::<i32>() < 4 * notes.len() as i32;
         let direction = if up { -1.0 } else { 1.0 };
-        let reach = direction * (3.2 + 0.4 * beams as f32) * SPACE * size;
-        let start = self.stem_foot(first_x, first, up, size) + vec2(0.0, reach);
-        let end = self.stem_foot(last_x, last, up, size) + vec2(0.0, reach);
+        let most = notes.iter().map(|n| n.3).max().unwrap_or(1);
+        let reach = direction * (2.8 + 0.6 * most as f32) * SPACE * size;
+        // Du côté des hampes, la note la plus avancée donne la longueur.
+        let edge = |note: (f32, i32, i32, usize)| if up { note.2 } else { note.1 };
+        let foot = |note: (f32, i32, i32, usize)| self.stem_foot(note.0, edge(note), up, size);
+        let (start, end) = (
+            foot(first) + vec2(0.0, reach),
+            foot(last) + vec2(0.0, reach),
+        );
         // La barre ne penche jamais beaucoup.
         let middle = (start.y + end.y) / 2.0;
         let slope = (end.y - start.y).clamp(-SPACE, SPACE);
         let y_at = |x: f32| middle + slope * ((x - start.x) / (end.x - start.x).max(1.0) - 0.5);
-        for &(x, step) in notes {
-            self.ledgers(x, step, size);
-            self.head(self.at(x, step as f32), Figure::Quarter, size);
-            let foot = self.stem_foot(x, step, up, size);
+        // Assez haut pour que chaque hampe garde un peu de longueur.
+        let shift = notes
+            .iter()
+            .map(|&note| {
+                let tip = foot(note);
+                let short = (tip.y + direction * 2.2 * SPACE * size - y_at(tip.x)) * direction;
+                short.max(0.0)
+            })
+            .fold(0.0, f32::max)
+            * direction;
+        let y_at = |x: f32| y_at(x) + shift;
+        for &note in notes {
+            let from = if up { note.1 } else { note.2 };
+            let foot = self.stem_foot(note.0, from, up, size);
             self.line(foot, pos2(foot.x, y_at(foot.x)), 0.14);
         }
-        for beam in 0..beams {
-            let shift = -direction * beam as f32 * 0.75 * SPACE * size;
-            let thick = 0.45 * SPACE * size;
-            let (a, b) = (
-                pos2(start.x, y_at(start.x) + shift),
-                pos2(end.x, y_at(end.x) + shift),
-            );
-            let half = vec2(0.0, thick / 2.0);
-            self.polygon(vec![a - half, b - half, b + half, a + half]);
-        }
-    }
-
-    /// Notes jouées ensemble sur une même hampe.
-    pub(crate) fn chord(&self, x: f32, steps: &[i32], figure: Figure) {
-        let (Some(&low), Some(&high)) = (steps.iter().min(), steps.iter().max()) else {
-            return;
-        };
-        let up = low + high < 8;
-        for &step in steps {
-            self.ledgers(x, step, 1.0);
-            self.head(self.at(x, step as f32), figure, 1.0);
-        }
-        if figure != Figure::Whole {
-            let (from, to) = if up { (low, high) } else { (high, low) };
-            let foot = self.stem_foot(x, from, up, 1.0);
-            let tip =
-                self.stem_foot(x, to, up, 1.0) + vec2(0.0, if up { -3.2 } else { 3.2 } * SPACE);
-            self.line(foot, tip, 0.14);
+        for level in 1..=most {
+            let offset = -direction * (level - 1) as f32 * 0.75 * SPACE * size;
+            let thick = vec2(0.0, 0.45 * SPACE * size / 2.0);
+            let bar = |from: f32, to: f32| {
+                let a = pos2(from, y_at(from) + offset);
+                let b = pos2(to, y_at(to) + offset);
+                self.polygon(vec![a - thick, b - thick, b + thick, a + thick]);
+            };
+            let mut index = 0;
+            while index < notes.len() {
+                if notes[index].3 < level {
+                    index += 1;
+                    continue;
+                }
+                let mut until = index;
+                while notes.get(until + 1).is_some_and(|n| n.3 >= level) {
+                    until += 1;
+                }
+                let (a, b) = (foot(notes[index]).x, foot(notes[until]).x);
+                if until > index {
+                    bar(a, b);
+                } else {
+                    // Seule à ce niveau : un bout de barre vers sa voisine.
+                    let stub = SPACE * size;
+                    if index == 0 {
+                        bar(a, a + stub);
+                    } else {
+                        bar(a - stub, a);
+                    }
+                }
+                index = until + 1;
+            }
         }
     }
 
@@ -563,11 +608,12 @@ impl<'a> Sketch<'a> {
         }
     }
 
-    /// Les barres obliques d'un trémolo, en travers d'une hampe montante.
-    pub(crate) fn tremolo(&self, x: f32, step: i32) {
-        let foot = self.stem_foot(x, step, true, 1.0);
+    /// Les barres obliques d'un trémolo, en travers de la hampe.
+    pub(crate) fn tremolo(&self, x: f32, step: i32, up: bool) {
+        let foot = self.stem_foot(x, step, up, 1.0);
+        let direction = if up { -1.0 } else { 1.0 };
         for height in [1.5, 2.4] {
-            let middle = foot - vec2(0.0, height * SPACE);
+            let middle = foot + vec2(0.0, direction * height * SPACE);
             self.line(
                 middle + vec2(-0.65, 0.3) * SPACE,
                 middle + vec2(0.65, -0.3) * SPACE,
@@ -740,6 +786,14 @@ impl<'a> Sketch<'a> {
             c + vec2(0.0, 1.4) * SPACE,
             0.14,
         );
+    }
+
+    /// Silence de plusieurs mesures : un gros trait entre deux barrettes.
+    pub(crate) fn multi_rest(&self, from: f32, to: f32) {
+        self.line(self.at(from, 4.0), self.at(to, 4.0), 0.7);
+        for x in [from, to] {
+            self.line(self.at(x, 2.0), self.at(x, 6.0), 0.14);
+        }
     }
 
     /// Trait en tirets, au-dessus des notes à jouer une octave plus haut.

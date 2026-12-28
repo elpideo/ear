@@ -20,6 +20,7 @@ mod presets;
 mod ribbon;
 mod roll;
 mod scope;
+mod score;
 mod solfege;
 mod sound;
 mod theme;
