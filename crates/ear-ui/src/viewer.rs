@@ -20,6 +20,7 @@ use crate::keys::{keyboard, played_notes};
 use crate::knob::{KNOB_DIAMETER, driven_text, format_value, knob, value_field};
 use crate::roll::{HIGHEST_LOW, MIDDLE_C, octave_label, piano_roll};
 use crate::scope::scope;
+use crate::theme;
 use crate::{
     Change, Devices, NodePresetStore, PresetStore, RecorderKey, RecorderRequest, RecorderStatus,
 };
@@ -49,7 +50,7 @@ fn show_cues(id: NodeId, applied: &str, ui: &mut Ui, scale: f32) -> Option<Strin
                 );
             ui.add(
                 egui::TextEdit::singleline(&mut draft)
-                    .hint_text("aucun · ex. : 1 5-12")
+                    .hint_text(theme::hint("aucun · ex. : 1 5-12"))
                     .desired_width(CUES_WIDTH * scale),
             )
         })
@@ -1808,7 +1809,7 @@ impl Viewer<'_> {
             .unwrap_or_else(|| current.clone());
         let response = ui.add(
             egui::TextEdit::singleline(&mut text)
-                .hint_text("Nom du groupe")
+                .hint_text(theme::hint("Nom du groupe"))
                 .desired_width(SAMPLE_FIELD_WIDTH * scale * 0.7),
         );
         if response.lost_focus() {
@@ -1969,7 +1970,7 @@ impl Viewer<'_> {
             .horizontal(|ui| {
                 ui.small("Nom");
                 let edit = egui::TextEdit::singleline(&mut name)
-                    .hint_text("Ear – prise 1")
+                    .hint_text(theme::hint("Ear – prise 1"))
                     .desired_width(SAMPLE_FIELD_WIDTH * scale);
                 let field = ui.add(edit).on_hover_text(
                     "Nom du fichier écrit, sans « .wav ». S'il existe déjà, un numéro \
@@ -2574,15 +2575,14 @@ impl Viewer<'_> {
                 // Un exemple, nettement en retrait : vide, le champ ne joue
                 // rien, et l'exemple ne doit pas passer pour son contenu.
                 .hint_text(
-                    egui::RichText::new(match node.kind {
+                    theme::hint(match node.kind {
                         ModuleKind::Tempo => "vide · ex. : 60@20s 120@10s >40@5s",
                         ModuleKind::Pattern => "vide · ex. : c3 [e3 g3] <a3 b3> ~",
                         ModuleKind::Percussion => "vide · ex. : bd sd [bd bd] sd, hh*8",
                         ModuleKind::Phrases => "vide · ex. : theme: c4 e4 g4 c5",
                         _ => "vide · ex. : 0..1@2s 1@1m >0@4t",
                     })
-                    .italics()
-                    .color(ui.visuals().weak_text_color().gamma_multiply(0.6)),
+                    .italics(),
                 )
                 .layouter(&mut layouter)
                 .show(ui);
@@ -3022,7 +3022,7 @@ impl Viewer<'_> {
         let field = ui.add(
             egui::TextEdit::multiline(&mut text)
                 .id(ui.id().with(("ear-comment", id.0)))
-                .hint_text("Commentaire…")
+                .hint_text(theme::hint("Commentaire…"))
                 // Les marges du champ : 4 points de chaque côté.
                 .desired_width(width * scale - 8.0)
                 .desired_rows(rows),
@@ -3145,7 +3145,7 @@ impl Viewer<'_> {
             .horizontal(|ui| {
                 let field = ui.add(
                     egui::TextEdit::singleline(&mut text)
-                        .hint_text("Chemin d'un fichier WAV")
+                        .hint_text(theme::hint("Chemin d'un fichier WAV"))
                         .desired_width(SAMPLE_FIELD_WIDTH * scale * 0.7),
                 );
                 if ui.button("Parcourir…").clicked() {
@@ -3431,7 +3431,7 @@ impl Viewer<'_> {
                 .horizontal(|ui| {
                     let field = ui.add(
                         egui::TextEdit::singleline(&mut name)
-                            .hint_text("Nom")
+                            .hint_text(theme::hint("Nom"))
                             .desired_width(130.0),
                     );
                     let save =
@@ -4221,7 +4221,7 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
         let mut search = WireSearch::current(ui.ctx()).unwrap_or_default();
         search.pass = ui.ctx().cumulative_pass_nr();
         let field = egui::TextEdit::singleline(&mut search.text)
-            .hint_text("Taper pour chercher")
+            .hint_text(theme::hint("Taper pour chercher"))
             .desired_width(170.0);
         // Lue avant le champ, qui la prend pour lui.
         let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));

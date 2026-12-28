@@ -1702,7 +1702,7 @@ impl PatchEditor {
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .show(ui.ctx(), |ui| {
                 let field = egui::TextEdit::singleline(&mut draft.name)
-                    .hint_text("Nom du panneau")
+                    .hint_text(theme::hint("Nom du panneau"))
                     .desired_width(220.0);
                 let response = ui.add(field);
                 if std::mem::take(&mut draft.fresh) {
@@ -2228,7 +2228,7 @@ impl PatchEditor {
             .on_hover_text(format!("Dossier : {}", self.presets.dir().display()));
             ui.add(
                 egui::TextEdit::singleline(&mut self.preset_name)
-                    .hint_text("Nom du preset")
+                    .hint_text(theme::hint("Nom du preset"))
                     .desired_width(160.0),
             );
             if ui.button("Enregistrer le preset").clicked() {

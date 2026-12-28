@@ -2,7 +2,9 @@
 //! de couleur, comme sur une console de studio, qu'on retrouve sur ses
 //! modules, sa ligne de frise et son bouton de la « Box ».
 
-use egui::{Color32, Context, CornerRadius, Response, Stroke, Theme, Ui, Visuals, WidgetText};
+use egui::{
+    Color32, Context, CornerRadius, Response, RichText, Stroke, Theme, Ui, Visuals, WidgetText,
+};
 
 /// Encre claire : le texte, ce qui est enfoncé, les câbles du son, et les
 /// modules qui ne portent le ruban d'aucune piste.
@@ -26,6 +28,8 @@ pub(crate) const PANEL_INK: Color32 = Color32::from_gray(230);
 pub(crate) const LINE: Color32 = Color32::from_rgb(0x3D, 0x4A, 0x45);
 /// Texte secondaire.
 const SECONDARY: Color32 = Color32::from_rgb(0xA9, 0xB5, 0xAE);
+/// Texte d'un champ encore vide : un gris à 50 %.
+const PLACEHOLDER: Color32 = Color32::from_gray(128);
 /// Fond d'un texte sélectionné : l'encre claire doit y rester lisible.
 const SELECTION: Color32 = Color32::from_rgb(0x5C, 0x62, 0x5B);
 /// Ruban d'une piste coupée.
@@ -45,6 +49,12 @@ pub const RIBBONS: [Color32; 6] = [
 /// Ruban de rang `rank` dans la frise.
 pub fn ribbon(rank: usize) -> Color32 {
     RIBBONS[rank % RIBBONS.len()]
+}
+
+/// Ce qu'un champ vide montre en attendant la saisie. Sa couleur doit être
+/// dite : sans elle, l'encre du thème l'emporte et le texte paraît saisi.
+pub(crate) fn hint(text: impl Into<String>) -> RichText {
+    RichText::new(text).color(PLACEHOLDER)
 }
 
 /// Bouton à deux états : enfoncé, il est plein d'encre claire et son texte
@@ -122,6 +132,27 @@ mod tests {
         assert_eq!(visuals.selection.bg_fill, SELECTION);
         assert_eq!(visuals.override_text_color, Some(INK));
         assert_eq!(visuals.panel_fill, PANEL);
+    }
+
+    #[test]
+    fn an_empty_field_shows_its_hint_in_grey() {
+        let ctx = Context::default();
+        apply_theme(&ctx);
+        let output = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.add(egui::TextEdit::singleline(&mut String::new()).hint_text(hint("Nom")));
+            });
+        });
+        let colors: Vec<Color32> = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) if text.galley.text() == "Nom" => Some(&text.galley),
+                _ => None,
+            })
+            .flat_map(|galley| galley.job.sections.iter().map(|s| s.format.color))
+            .collect();
+        assert_eq!(colors, [PLACEHOLDER]);
     }
 
     #[test]

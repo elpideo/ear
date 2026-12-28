@@ -15,6 +15,7 @@ use ear_patch::{
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
 
 use crate::sound::Sounds;
+use crate::theme;
 use crate::theme::{BACKGROUND, INK, LIVE, OFF, ribbon};
 use crate::viewer::default_title;
 use crate::{Change, PatchEditor};
@@ -1299,11 +1300,7 @@ impl PatchEditor {
                         .id(memory.with("edit"))
                         .font(egui::TextStyle::Monospace)
                         .desired_width(f32::INFINITY)
-                        .hint_text(
-                            egui::RichText::new("vide · ex. : intro@4 A@8 A B@8 A")
-                                .italics()
-                                .color(ui.visuals().weak_text_color().gamma_multiply(0.6)),
-                        ),
+                        .hint_text(theme::hint("vide · ex. : intro@4 A@8 A B@8 A").italics()),
                 );
                 if field.lost_focus() && draft != applied && patch.set_form(draft.clone()).is_ok() {
                     changes.push(Change::Structure);
