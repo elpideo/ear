@@ -294,12 +294,12 @@ prend l'exemple.
   tous vers une même sortie. Chaque partie passe par un « VCA » à son nom,
   juste après son instrument : c'est là qu'on la dose à la main, car le
   volume écrit sur les notes y arrive aussi, sur sa prise « Niveau ». Le
-  panoramique et l'envoi vers la réverbération
+  panoramique et les envois vers les effets
   viennent après ce VCA : le baisser baisse la partie entière. Un
   « Vu-mètre » précède chaque entrée câblée de la sortie (« Gauche » et
-  « Droite » dès qu'une partie est placée ou réverbérée) et montre le
+  « Droite » dès qu'une partie est placée ou passe par un effet) et montre le
   niveau de la somme. Juste avant lui, un « Mixeur » reçoit tout ce qui va
-  à cette entrée : chaque partie, et la réverbération, y a son entrée à
+  à cette entrée : chaque partie, et chaque effet commun, y a son entrée à
   son nom et son niveau ; au-delà de 32, un second mixeur prend la suite
   devant le même vu-mètre. Les notes sont calées sur la double croche (ou
   sur une grille plus fine quand la piste a des triolets), les mesures
@@ -324,11 +324,16 @@ prend l'exemple.
   - la molette de modulation (contrôleur 1) et la pression du canal, en
     `:vib` (un demi-ton à fond), avec la vitesse, la profondeur et le retard
     des contrôleurs 76 à 78 ;
-  - la pédale de maintien (contrôleur 64) : les notes relâchées sous elle
-    durent jusqu'à ce qu'elle remonte ;
-  - l'envoi vers la réverbération (contrôleur 91), tel qu'il est à la
-    première note du canal : les canaux qui en ont un alimentent une
-    « Réverbération » commune ;
+  - les pédales : de maintien (contrôleur 64), les notes relâchées sous
+    elle durent jusqu'à ce qu'elle remonte ; sostenuto (66), de même pour
+    les seules notes enfoncées quand elle descend ; douce (67), les notes
+    jouées sous elle perdent 30 % de leur vélocité ;
+  - le portamento (contrôleurs 65, 5 et 84) : chaque note part de la
+    hauteur de la précédente, en `:b`. Le format MIDI ne fixe pas la durée
+    du glissement : Ear compte jusqu'à deux secondes, au carré du réglage ;
+  - les envois vers la réverbération et le chorus (contrôleurs 91 et 93),
+    tels qu'ils sont à la première note du canal : les canaux qui en ont
+    alimentent une « Réverbération » et un « Chorus » communs ;
   - les marqueurs, qui deviennent les sections de la forme.
   Un motif tient au plus 256 mesures et 4 096 notes d'un trait : c'est un
   garde-fou contre un motif qui se déroulerait sans fin, pas une limite du
@@ -336,7 +341,7 @@ prend l'exemple.
   (`partie1`, `partie2`…), coupées là où le moins de notes sont tenues, et
   sa forme les enchaîne : il s'importe en entier, jusqu'à 1 024 mesures.
   Ne sont pas repris : les changements de chiffrage en cours de morceau, la
-  pression de chaque touche, le chorus et les autres contrôleurs, le choix de banque et les messages exclusifs, les paroles et
+  pression de chaque touche, les autres contrôleurs (timbre, trémolo…), le choix de banque et les messages exclusifs, les paroles et
   la tonalité.
 - Le menu « Fichier » gère le projet, c'est-à-dire le patch écrit dans un
   fichier : « Nouveau projet », « Ouvrir… » (⌘O), « Enregistrer » (⌘S, qui

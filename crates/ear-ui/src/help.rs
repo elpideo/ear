@@ -1983,8 +1983,11 @@ pub(crate) fn show_general_help(ui: &mut Ui) {
          Chaque partie sort par un VCA à son nom, pour la doser à la main. Un Mixeur \
          les réunit, chacune sur une entrée à son nom, devant le Vu-mètre qui montre \
          le niveau à chaque entrée de la sortie. \
-         Volume, expression, panoramique, pitch bend et réverbération des canaux sont \
-         repris : en réglages, ou en modules Courbe quand ils bougent. Les marqueurs du \
+         Volume, expression, panoramique, réverbération et chorus des canaux sont repris \
+         en réglages ; ce qui bouge pendant les notes (pitch bend, portamento, molette, \
+         pression, volume, panoramique) est écrit sur elles, en « :b », « :vib », « :vol » \
+         et « :pan ». Les pédales de maintien, sostenuto et douce comptent dans la durée \
+         et la force des notes. Les marqueurs du \
          fichier, ou la longueur d'un morceau trop long pour un seul motif, en font les \
          sections de la forme. Les passages qui reviennent sont écrits une fois dans un \
          module Phrases, et les motifs les appellent. « Annuler » rend le projet d'avant.",

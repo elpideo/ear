@@ -2,9 +2,9 @@
 //! un module « Motif » par piste et par instrument, branché sur un
 //! « Instrument » ou une « Batterie MIDI », les changements de tempo en
 //! programme d'un module « Tempo », et les réglages des canaux (volume,
-//! expression, panoramique, réverbération) en réglages. Ce qui bouge pendant
-//! les notes (pitch bend, molette, pression, volume, panoramique) est écrit
-//! sur elles, dans le texte des motifs. Le chiffrage devient celui du
+//! expression, panoramique, réverbération, chorus) en réglages. Ce qui bouge
+//! pendant les notes (pitch bend, portamento, molette, pression, volume,
+//! panoramique) est écrit sur elles, dans le texte des motifs. Le chiffrage devient celui du
 //! morceau ; les marqueurs, ou la longueur d'un morceau trop long pour un
 //! seul motif, en font la forme.
 
@@ -17,8 +17,8 @@ use crate::pattern::{
 };
 use crate::repeats::{Piece, fold};
 use crate::{
-    ClipNote, INSTRUMENTS, MAX_CYCLES, MAX_SONG_BARS, MIXER_SLOTS, ModuleKind, NodeId, Patch,
-    Phrases, PortRef, TEMPO_RANGE, TimeSignature, VIBRATO_RATE,
+    ClipNote, INSTRUMENTS, MAX_BEND, MAX_CYCLES, MAX_SONG_BARS, MIXER_SLOTS, ModuleKind, NodeId,
+    Patch, Phrases, PortRef, TEMPO_RANGE, TimeSignature, VIBRATO_RATE,
 };
 
 /// Canal des percussions de General MIDI (le dixième).
@@ -39,8 +39,15 @@ const DEFAULT_VOLUME: f32 = 100.0;
 const DEFAULT_BEND_RANGE: f32 = 2.0;
 /// Part du son qu'un canal à l'envoi maximal donne à la réverbération.
 const REVERB_SEND: f32 = 0.35;
-/// Envoi sous lequel un canal ne va pas à la réverbération.
-const REVERB_FLOOR: f32 = 0.02;
+/// De même pour le chorus.
+const CHORUS_SEND: f32 = 0.5;
+/// Envoi sous lequel un canal ne va pas à la réverbération, ou au chorus.
+const SEND_FLOOR: f32 = 0.02;
+/// Part de sa vélocité que garde une note jouée avec la pédale douce.
+const SOFT_PEDAL: f32 = 0.7;
+/// Durée du glissement d'un portamento réglé à fond (contrôleur 5), en
+/// secondes ; elle suit le carré du réglage.
+const LONGEST_GLIDE: f32 = 2.0;
 /// Au-delà, les marqueurs ne sont plus des sections : des repères de
 /// montage, pas la forme d'un morceau.
 const MAX_MARKERS: usize = 64;
@@ -108,8 +115,9 @@ pub struct MidiPart {
     /// qui change d'instrument en cours de piste donne une partie par
     /// instrument.
     pub program: u8,
-    /// Notes triées par début, en temps depuis le début du morceau. La
-    /// pédale de maintien est déjà comptée dans leur longueur.
+    /// Notes triées par début, en temps depuis le début du morceau. Les
+    /// pédales sont déjà comptées : de maintien et sostenuto dans leur
+    /// longueur, douce dans leur vélocité.
     pub notes: Vec<ClipNote>,
 }
 
@@ -143,6 +151,22 @@ pub struct MidiMix {
     pub vibrato_delay: Vec<(f64, f32)>,
     /// Envoi vers la réverbération à la première note, de 0 à 1.
     pub reverb: f32,
+    /// De même pour le chorus (contrôleur 93).
+    pub chorus: f32,
+    /// Notes qui partent d'une autre hauteur (portamento), triées par début.
+    pub glides: Vec<MidiGlide>,
+}
+
+/// Note qui glisse vers sa hauteur depuis celle d'une autre.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct MidiGlide {
+    /// Début de la note, en temps depuis le début du morceau.
+    pub beat: f32,
+    pub note: u8,
+    /// Écart au départ, en demi-tons.
+    pub from: f32,
+    /// Durée du glissement, en secondes.
+    pub seconds: f32,
 }
 
 impl Default for MidiMix {
@@ -156,6 +180,8 @@ impl Default for MidiMix {
             vibrato_depth: vec![(0.0, 1.0)],
             vibrato_delay: vec![(0.0, 0.0)],
             reverb: 0.0,
+            chorus: 0.0,
+            glides: Vec::new(),
         }
     }
 }
@@ -384,37 +410,46 @@ fn read_track(data: &[u8], track: usize, score: &mut Score) -> String {
     name
 }
 
-/// Allonge les notes que la pédale de maintien (contrôleur 64) tenait à
-/// leur relâchement : jusqu'à ce qu'elle remonte, ou que la même note soit
-/// rejouée.
-fn sustain(score: &mut Score) {
+/// Périodes, en tics, où la pédale du contrôleur `number` est enfoncée.
+fn pedal(events: &[(u64, Event)], number: u8, end: u64) -> Vec<(u64, u64)> {
+    let mut held = Vec::new();
+    let mut down = None;
+    for &(tick, event) in events {
+        let pressed = match event {
+            Event::Control(control, value) if control == number => value >= 64,
+            // « Tous les contrôleurs au repos » relâche les pédales.
+            Event::Control(121, _) => false,
+            _ => continue,
+        };
+        match (pressed, down) {
+            (true, None) => down = Some(tick),
+            (false, Some(start)) => {
+                held.push((start, tick));
+                down = None;
+            }
+            _ => {}
+        }
+    }
+    if let Some(start) = down {
+        held.push((start, end));
+    }
+    held
+}
+
+/// Compte les pédales dans les notes : la douce (contrôleur 67) les joue
+/// moins fort ; la sostenuto (66) allonge celles qui sont enfoncées quand
+/// elle descend, et la pédale de maintien (64) toutes celles qu'on relâche
+/// sous elle, jusqu'à ce qu'elle remonte ou que la même note soit rejouée.
+fn pedals(score: &mut Score) {
     for channel in 0..16u8 {
         if channel == DRUM_CHANNEL {
             continue;
         }
-        // Périodes où la pédale est enfoncée.
-        let mut held: Vec<(u64, u64)> = Vec::new();
-        let mut down = None;
-        for &(tick, event) in &score.events[usize::from(channel)] {
-            let pressed = match event {
-                Event::Control(64, value) => value >= 64,
-                // « Tous les contrôleurs au repos » relâche la pédale.
-                Event::Control(121, _) => false,
-                _ => continue,
-            };
-            match (pressed, down) {
-                (true, None) => down = Some(tick),
-                (false, Some(start)) => {
-                    held.push((start, tick));
-                    down = None;
-                }
-                _ => {}
-            }
-        }
-        if let Some(start) = down {
-            held.push((start, score.end));
-        }
-        if held.is_empty() {
+        let events = &score.events[usize::from(channel)];
+        let soft = pedal(events, 67, u64::MAX);
+        let sostenuto = pedal(events, 66, score.end);
+        let damper = pedal(events, 64, score.end);
+        if soft.is_empty() && sostenuto.is_empty() && damper.is_empty() {
             continue;
         }
         let mut notes: Vec<&mut RawNote> = score
@@ -424,22 +459,91 @@ fn sustain(score: &mut Score) {
             .collect();
         notes.sort_by_key(|note| (note.note, note.start));
         for index in 0..notes.len() {
-            let note = *notes[index];
-            let period = held.partition_point(|&(_, up)| up <= note.end);
-            let Some(&(start, up)) = held.get(period) else {
-                continue;
-            };
-            if start > note.end {
-                continue;
+            let mut note = *notes[index];
+            let pressed = soft.partition_point(|&(_, up)| up <= note.start);
+            if soft
+                .get(pressed)
+                .is_some_and(|&(down, _)| down <= note.start)
+            {
+                let softer = (f32::from(note.velocity) * SOFT_PEDAL).round();
+                note.velocity = (softer as u8).max(1);
             }
             // La même note rejouée la reprend.
             let again = notes
                 .get(index + 1)
                 .filter(|next| next.note == note.note && next.start > note.start)
                 .map_or(u64::MAX, |next| next.start);
-            notes[index].end = note.end.max(up.min(again));
+            // Sostenuto : les touches enfoncées à ce moment-là seulement.
+            let released = note.end;
+            for &(down, up) in &sostenuto {
+                if note.start <= down && down < released {
+                    note.end = note.end.max(up.min(again));
+                }
+            }
+            let period = damper.partition_point(|&(_, up)| up <= note.end);
+            if let Some(&(down, up)) = damper.get(period)
+                && down <= note.end
+            {
+                note.end = note.end.max(up.min(again));
+            }
+            *notes[index] = note;
         }
     }
+}
+
+/// Glissements que le portamento donne aux notes d'un canal : activé par le
+/// contrôleur 65, réglé par le 5, chaque note part de la hauteur de la
+/// précédente ; le contrôleur 84 nomme celle d'où part la suivante.
+fn glides(
+    events: &[(u64, Event)],
+    notes: &[RawNote],
+    channel: u8,
+    division: f64,
+) -> Vec<MidiGlide> {
+    if channel == DRUM_CHANNEL {
+        return Vec::new();
+    }
+    let mut notes: Vec<&RawNote> = notes.iter().filter(|n| n.channel == channel).collect();
+    notes.sort_by_key(|note| (note.start, note.note));
+    let mut events = events.iter().peekable();
+    let (mut on, mut time, mut source) = (false, 0u8, None);
+    // Hauteurs frappées ensemble juste avant.
+    let mut before: Vec<u8> = Vec::new();
+    let mut found = Vec::new();
+    for struck in notes.chunk_by(|a, b| a.start == b.start) {
+        let start = struck[0].start;
+        while let Some(&(_, event)) = events.next_if(|&&(tick, _)| tick <= start) {
+            match event {
+                Event::Control(65, value) => on = value >= 64,
+                Event::Control(5, value) => time = value,
+                Event::Control(84, value) => source = Some(value),
+                Event::Control(121, _) => on = false,
+                _ => {}
+            }
+        }
+        let named = source.take();
+        let seconds = LONGEST_GLIDE * (f32::from(time) / 127.0).powi(2);
+        for note in struck {
+            // La plus proche des notes d'avant.
+            let nearest = before
+                .iter()
+                .min_by_key(|&&pitch| pitch.abs_diff(note.note));
+            let Some(from) = named.or(nearest.copied().filter(|_| on)) else {
+                continue;
+            };
+            let from = (f32::from(from) - f32::from(note.note)).clamp(-MAX_BEND, MAX_BEND);
+            if from != 0.0 && seconds > 0.0 {
+                found.push(MidiGlide {
+                    beat: (note.start as f64 / division) as f32,
+                    note: note.note,
+                    from,
+                    seconds,
+                });
+            }
+        }
+        before = struck.iter().map(|note| note.note).collect();
+    }
+    found
 }
 
 /// Donne à chaque note l'instrument de son canal quand elle commence. Les
@@ -497,7 +601,7 @@ fn mix(events: &[(u64, Event)], first_note: u64, division: f64) -> MidiMix {
     let (mut bend, mut range) = (8192.0f32, DEFAULT_BEND_RANGE);
     // Paramètre enregistré choisi : (0, 0) est l'étendue du pitch bend.
     let mut selected = (127u8, 127u8);
-    let mut reverb = 0.0;
+    let (mut reverb, mut chorus) = (0.0, 0.0);
     let (mut levels, mut pans, mut bends) = (Vec::new(), Vec::new(), Vec::new());
     let (mut wheel, mut pressure, mut modulations) = (0u8, 0u8, Vec::new());
     let (mut rates, mut depths, mut delays) = (Vec::new(), Vec::new(), Vec::new());
@@ -526,6 +630,7 @@ fn mix(events: &[(u64, Event)], first_note: u64, division: f64) -> MidiMix {
                 pans.push((tick, round(position, 100.0)));
             }
             Event::Control(91, value) if tick <= first_note => reverb = f32::from(value) / 127.0,
+            Event::Control(93, value) if tick <= first_note => chorus = f32::from(value) / 127.0,
             Event::Control(101, value) => selected.0 = value,
             Event::Control(100, value) => selected.1 = value,
             Event::Control(6, value) if selected == (0, 0) => {
@@ -567,6 +672,8 @@ fn mix(events: &[(u64, Event)], first_note: u64, division: f64) -> MidiMix {
         vibrato_depth: settle(&depths, 1.0, first_note, division),
         vibrato_delay: settle(&delays, 0.0, first_note, division),
         reverb,
+        chorus,
+        glides: Vec::new(),
     }
 }
 
@@ -611,7 +718,7 @@ pub fn read_midi(bytes: &[u8]) -> Result<MidiSong, String> {
         // Tri stable : au même tic, l'ordre du fichier reste.
         events.sort_by_key(|&(tick, _)| tick);
     }
-    sustain(&mut score);
+    pedals(&mut score);
     assign_programs(&mut score);
 
     // Une partie par piste, par canal et par instrument, dans l'ordre des
@@ -674,8 +781,12 @@ pub fn read_midi(bytes: &[u8]) -> Result<MidiSong, String> {
     let mixes = (0..16u8)
         .map(|channel| {
             let notes = score.notes.iter().filter(|note| note.channel == channel);
+            let events = &score.events[usize::from(channel)];
             match notes.map(|note| note.start).min() {
-                Some(first) => mix(&score.events[usize::from(channel)], first, division),
+                Some(first) => MidiMix {
+                    glides: glides(events, &score.notes, channel, division),
+                    ..mix(events, first, division)
+                },
                 None => MidiMix::default(),
             }
         })
@@ -815,10 +926,11 @@ impl Writer<'_> {
         let step = |beat: f32| (f64::from(beat) * grid).round() / grid;
         let marks = shifted
             .iter()
-            .map(|note| {
+            .zip(&notes[first..last])
+            .map(|(note, original)| {
                 let begin = step(note.start);
                 let end = step(note.start + note.length).max(begin + 1.0 / grid);
-                self.marks.of(from + begin, from + end)
+                self.marks.of(from + begin, from + end, original)
             })
             .collect();
         let options = WriteOptions {
@@ -1176,9 +1288,35 @@ struct Strip {
     /// Panoramique par où sortent les parties du canal, quand il ne bouge
     /// pas.
     pan: Option<NodeId>,
-    /// Où envoyer le son pour la réverbération.
-    send: Option<NodeId>,
+    /// Où envoyer le son pour la réverbération et pour le chorus.
+    sends: Vec<NodeId>,
 }
+
+/// Effet que les canaux partagent : un envoi à la mesure de leur contrôleur,
+/// puis l'effet seul.
+struct Shared {
+    kind: ModuleKind,
+    label: &'static str,
+    /// Gain de l'envoi commun.
+    gain: f32,
+    /// Envoi demandé par un canal.
+    amount: fn(&MidiMix) -> f32,
+}
+
+const SHARED: [Shared; 2] = [
+    Shared {
+        kind: ModuleKind::Reverb,
+        label: "Envoi réverbération",
+        gain: REVERB_SEND,
+        amount: |mix| mix.reverb,
+    },
+    Shared {
+        kind: ModuleKind::Chorus,
+        label: "Envoi chorus",
+        gain: CHORUS_SEND,
+        amount: |mix| mix.chorus,
+    },
+];
 
 /// Traduit un fichier MIDI en patch : pour chaque partie, un « Motif » qui
 /// joue un « Instrument » (ou une « Batterie MIDI » pour le canal 10), puis
@@ -1300,15 +1438,18 @@ pub fn patch_from_midi(bytes: &[u8]) -> Result<MidiImport, String> {
     // Plusieurs instruments ensemble : chacun moins fort.
     let level = (1.0 / (played.len() as f32).sqrt()).clamp(0.3, 1.0);
     // Ce que les canaux joués demandent : des panoramiques, une
-    // réverbération.
+    // réverbération, un chorus.
     let mixes: Vec<&MidiMix> = played
         .iter()
         .map(|(part, _)| &song.mixes[usize::from(part.channel)])
         .collect();
     let moves = |points: &[(f64, f32)]| points.len() > 1;
     let panned = |mix: &MidiMix| mix.pan[0].1 != 0.0 || moves(&mix.pan);
-    let reverberated = |mix: &MidiMix| mix.reverb > REVERB_FLOOR;
-    let stereo = mixes.iter().any(|mix| panned(mix) || reverberated(mix));
+    let effects: Vec<&Shared> = SHARED
+        .iter()
+        .filter(|effect| mixes.iter().any(|mix| (effect.amount)(mix) > SEND_FLOOR))
+        .collect();
+    let stereo = !effects.is_empty() || mixes.iter().any(|mix| panned(mix));
     let mut x = SOUND_COLUMN;
     let mut column = |wanted: bool, width: f32| {
         let at = x;
@@ -1320,12 +1461,17 @@ pub fn patch_from_midi(bytes: &[u8]) -> Result<MidiImport, String> {
     let sound_x = column(true, 440.0);
     let fader_x = column(true, FADER_COLUMN);
     let pan_x = column(mixes.iter().any(|mix| panned(mix)), 330.0);
-    // Un envoi presque entier va droit à la réverbération commune.
-    let partial = |mix: &MidiMix| reverberated(mix) && mix.reverb < 0.9;
-    let send_x = column(mixes.iter().any(|mix| partial(mix)), 280.0);
-    let reverb = mixes.iter().any(|mix| reverberated(mix));
-    let reverb_send_x = column(reverb, 370.0);
-    let reverb_x = column(reverb, 380.0);
+    // Un envoi presque entier va droit à l'effet commun.
+    let partial = |amount: f32| amount > SEND_FLOOR && amount < 0.9;
+    let send_x: Vec<f32> = effects
+        .iter()
+        .map(|effect| {
+            let wanted = mixes.iter().any(|mix| partial((effect.amount)(mix)));
+            column(wanted, 280.0)
+        })
+        .collect();
+    let common_x = column(!effects.is_empty(), 370.0);
+    let effect_x = column(!effects.is_empty(), 380.0);
     // Les mixeurs, les vu-mètres et la sortie viennent ensuite : leur place
     // dépend de ce que les mixeurs reçoivent, elle se règle à la fin.
     let mixer_x = x;
@@ -1366,21 +1512,22 @@ pub fn patch_from_midi(bytes: &[u8]) -> Result<MidiImport, String> {
         }
         Ok(())
     };
-    // La réverbération commune : un envoi, puis la réverbération seule.
-    let mut reverb_send = None;
-    if reverb {
-        let send = patch.add_node(ModuleKind::Vca, [reverb_send_x, middle + ROW]);
-        patch.set_param(send, "gain", REVERB_SEND).map_err(failed)?;
+    // La réverbération et le chorus communs : un envoi, puis l'effet seul.
+    let mut common = Vec::new();
+    for (row, effect) in effects.iter().enumerate() {
+        let y = middle + (row + 1) as f32 * ROW;
+        let send = patch.add_node(ModuleKind::Vca, [common_x, y]);
+        patch.set_param(send, "gain", effect.gain).map_err(failed)?;
         patch
-            .set_label(send, Some("Envoi réverbération".to_owned()))
+            .set_label(send, Some(effect.label.to_owned()))
             .map_err(failed)?;
-        let room = patch.add_node(ModuleKind::Reverb, [reverb_x, middle + ROW]);
-        patch.set_param(room, "mix", 1.0).map_err(failed)?;
+        let node = patch.add_node(effect.kind, [effect_x, y]);
+        patch.set_param(node, "mix", 1.0).map_err(failed)?;
         patch
-            .connect(PortRef::new(send, "out"), PortRef::new(room, "in"))
+            .connect(PortRef::new(send, "out"), PortRef::new(node, "in"))
             .map_err(failed)?;
-        to_output(&mut patch, room, "right")?;
-        reverb_send = Some(send);
+        to_output(&mut patch, node, "right")?;
+        common.push(send);
     }
 
     let mut strips = vec![Strip::default(); 16];
@@ -1463,19 +1610,20 @@ pub fn patch_from_midi(bytes: &[u8]) -> Result<MidiImport, String> {
                 to_output(&mut patch, pan, "right")?;
                 strip.pan = Some(pan);
             }
-            strip.send = match reverb_send {
-                Some(send) if partial(mix) => {
+            for ((effect, &send), &x) in effects.iter().zip(&common).zip(&send_x) {
+                let amount = (effect.amount)(mix);
+                if partial(amount) {
                     // Un envoi à part, à la mesure du contrôleur.
-                    let own = patch.add_node(ModuleKind::Vca, [send_x, y]);
-                    patch.set_param(own, "gain", mix.reverb).map_err(failed)?;
+                    let own = patch.add_node(ModuleKind::Vca, [x, y]);
+                    patch.set_param(own, "gain", amount).map_err(failed)?;
                     patch
                         .connect(PortRef::new(own, "out"), PortRef::new(send, "in"))
                         .map_err(failed)?;
-                    Some(own)
+                    strip.sends.push(own);
+                } else if amount > SEND_FLOOR {
+                    strip.sends.push(send);
                 }
-                Some(send) if reverberated(mix) => Some(send),
-                _ => None,
-            };
+            }
         }
         let strip = strips[usize::from(part.channel)].clone();
         // Un panoramique qui bouge suit les notes : chaque partie a le sien.
@@ -1496,7 +1644,7 @@ pub fn patch_from_midi(bytes: &[u8]) -> Result<MidiImport, String> {
                 .map_err(failed)?,
             None => to_output(&mut patch, fader, "out")?,
         }
-        if let Some(send) = strip.send {
+        for send in strip.sends {
             patch
                 .connect(PortRef::new(fader, "out"), PortRef::new(send, "in"))
                 .map_err(failed)?;
@@ -2354,5 +2502,91 @@ mod tests {
         for mixer in [left, right] {
             assert_eq!(wired(patch, faders[2], mixer).len(), 1);
         }
+    }
+
+    #[test]
+    fn the_soft_pedal_lowers_the_notes_struck_under_it() {
+        let mut piano = vec![control(0, 2.0, 67, 127), control(0, 4.0, 67, 0)];
+        for start in [0.0, 2.0, 4.0] {
+            piano.extend(note(0, start, 1.0, 60, 100));
+        }
+        let song = read_midi(&file(&[track(piano)])).unwrap();
+        let velocities: Vec<_> = song.parts[0]
+            .notes
+            .iter()
+            .map(|n| (n.velocity * 127.0).round())
+            .collect();
+        assert_eq!(velocities, [100.0, 70.0, 100.0]);
+    }
+
+    #[test]
+    fn the_sostenuto_pedal_holds_only_the_keys_down_when_pressed() {
+        let mut piano = vec![control(0, 0.5, 66, 127), control(0, 4.0, 66, 0)];
+        piano.extend(note(0, 0.0, 1.0, 60, 100));
+        // Jouée pédale déjà enfoncée : elle n'est pas tenue.
+        piano.extend(note(0, 2.0, 1.0, 64, 100));
+        let song = read_midi(&file(&[track(piano)])).unwrap();
+        let lengths: Vec<_> = song.parts[0].notes.iter().map(|n| n.length).collect();
+        assert_eq!(lengths, [4.0, 1.0]);
+    }
+
+    #[test]
+    fn a_portamento_is_written_as_a_glide_from_the_note_before() {
+        // À 120, réglé à fond : deux secondes, soit quatre temps.
+        let mut events = vec![control(0, 0.0, 5, 127), control(0, 3.0, 65, 127)];
+        events.extend(note(0, 0.0, 4.0, 60, 127));
+        events.extend(note(0, 4.0, 8.0, 67, 127));
+        let (_, text) = marked(events);
+        assert_eq!(
+            text,
+            "<
+c4
+g4:d2:b(-7..0 0)
+~
+>"
+        );
+
+        // Le contrôleur 84 nomme la note de départ, sans la pédale.
+        let mut events = vec![control(0, 0.0, 5, 64), control(0, 0.0, 84, 72)];
+        events.extend(note(0, 0.0, 4.0, 60, 127));
+        events.extend(note(0, 4.0, 4.0, 62, 127));
+        let song = read_midi(&file(&[track(events)])).unwrap();
+        let glides = &song.mixes[0].glides;
+        assert_eq!(glides.len(), 1, "{glides:?}");
+        assert_eq!((glides[0].note, glides[0].from), (60, 12.0));
+        assert!((glides[0].seconds - 0.508).abs() < 0.001);
+        // Sans durée réglée, rien ne glisse.
+        let mut events = vec![control(0, 0.0, 65, 127)];
+        events.extend(note(0, 0.0, 4.0, 60, 127));
+        events.extend(note(0, 4.0, 4.0, 62, 127));
+        assert_eq!(marked(events).1, "<\nc4\nd4\n>");
+    }
+
+    #[test]
+    fn the_chorus_send_of_a_channel_feeds_a_shared_chorus() {
+        let mut both = vec![control(0, 0.0, 91, 127), control(0, 0.0, 93, 64)];
+        both.extend(note(0, 0.0, 4.0, 60, 100));
+        let import = patch_from_midi(&file(&[track(both)])).unwrap();
+        let patch = &import.patch;
+        let chorus = kinds(patch, ModuleKind::Chorus)[0];
+        assert_eq!(chorus.param("mix"), Some(1.0));
+        assert_eq!(kinds(patch, ModuleKind::Reverb).len(), 1);
+        let fader = fader(patch, kinds(patch, ModuleKind::Instrument)[0]);
+        let vca = |label: &str| {
+            let vcas = kinds(patch, ModuleKind::Vca).into_iter();
+            let mut found = vcas.filter(|vca| vca.label.as_deref() == Some(label));
+            found.next().expect(label)
+        };
+        let shared = vca("Envoi chorus");
+        assert_eq!(shared.param("gain"), Some(CHORUS_SEND));
+        // Le canal dose son envoi par un VCA à part.
+        let own = kinds(patch, ModuleKind::Vca)
+            .into_iter()
+            .find(|vca| wired(patch, vca, shared).len() == 1)
+            .expect("un envoi à part");
+        assert!((own.param("gain").unwrap() - 64.0 / 127.0).abs() < 1e-3);
+        assert_eq!(wired(patch, fader, own).len(), 1);
+        assert_eq!(wired(patch, shared, chorus).len(), 1);
+        assert_eq!(wired(patch, fader, vca("Envoi réverbération")).len(), 1);
     }
 }

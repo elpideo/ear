@@ -1,11 +1,12 @@
 //! Ce que les contrôleurs d'un canal MIDI font à chaque note, écrit en
-//! variations du Motif (voir [`crate::Expression`]) : le pitch bend en `:b`,
+//! variations du Motif (voir [`crate::Expression`]) : le pitch bend et le
+//! portamento en `:b`,
 //! le vibrato (ses oscillations, la molette ou la pression) en `:vib`, le
 //! volume en `:vol`, le panoramique en `:pan`. La note les emporte quand on
 //! la déplace.
 
-use crate::VIBRATO_RATE;
 use crate::midi_file::MidiMix;
+use crate::{ClipNote, VIBRATO_RATE};
 
 /// Amplitude du vibrato à molette ou pression à fond, en demi-tons : celle
 /// que General MIDI donne à la molette.
@@ -127,7 +128,34 @@ fn shape(changes: &[(f64, f32)], length: f64, neutral: f32, tolerance: f32) -> O
     if changes.iter().all(|c| (c.1 - neutral).abs() <= tolerance) {
         return None;
     }
-    let points = simplify(&outline(changes, length), tolerance);
+    write_line(&outline(changes, length), neutral, tolerance)
+}
+
+/// Ajoute à une ligne brisée un glissement de `from` à 0 pendant ses `time`
+/// premiers temps.
+fn glided(points: &[(f64, f32)], from: f32, time: f64) -> Vec<(f64, f32)> {
+    let mut points = points.to_vec();
+    // Un point là où le glissement finit, sur la ligne telle qu'elle est.
+    if let Some(after) = points.iter().position(|point| point.0 > time)
+        && after > 0
+        && points[after - 1].0 < time
+    {
+        let (a, b) = (points[after - 1], points[after]);
+        let place = ((time - a.0) / (b.0 - a.0)) as f32;
+        points.insert(after, (time, a.1 + (b.1 - a.1) * place));
+    }
+    for point in &mut points {
+        point.1 += from * (1.0 - point.0 / time).max(0.0) as f32;
+    }
+    points
+}
+
+/// La forme d'une ligne brisée ; `None` quand elle reste à `neutral`.
+fn write_line(line: &[(f64, f32)], neutral: f32, tolerance: f32) -> Option<String> {
+    if line.iter().all(|c| (c.1 - neutral).abs() <= tolerance) {
+        return None;
+    }
+    let points = simplify(line, tolerance);
     // Segments : (valeur de départ, d'arrivée, longueur en centièmes).
     let mut segments: Vec<(String, String, i64)> = Vec::new();
     for pair in points.windows(2) {
@@ -150,7 +178,7 @@ fn shape(changes: &[(f64, f32)], length: f64, neutral: f32, tolerance: f32) -> O
         .iter()
         .fold(0, |unit, segment| gcd(unit, segment.2));
     match segments.as_slice() {
-        [] => changes.first().map(|change| number(change.1)),
+        [] => line.first().map(|point| number(point.1)),
         [(from, to, _)] if from == to => (*to != number(neutral)).then(|| to.clone()),
         [(from, to, _)] => Some(format!("{from}..{to}")),
         _ => {
@@ -314,9 +342,24 @@ impl Marks<'_> {
         f64::from(tempo.max(1.0)) / 60.0
     }
 
+    /// Portamento de `note` : son écart au départ, et la durée du glissement
+    /// en temps.
+    fn glide(&self, note: &ClipNote, length: f64) -> Option<(f32, f64)> {
+        let glides = &self.mix.glides;
+        let from = glides.partition_point(|glide| glide.beat < note.start);
+        let glide = glides[from..]
+            .iter()
+            .take_while(|glide| glide.beat == note.start)
+            .find(|glide| glide.note == note.note)?;
+        let time = f64::from(glide.seconds) * self.second(f64::from(note.start));
+        // Une note plus courte que le glissement arrive quand même.
+        Some((glide.from, time.min(length).max(0.01)))
+    }
+
     /// Variations de la note qui dure de `start` à `end`, en temps du
-    /// morceau ; vide quand rien ne la touche.
-    pub fn of(&self, start: f64, end: f64) -> String {
+    /// morceau, telle que le fichier la joue dans `note` ; vide quand rien ne
+    /// la touche.
+    pub fn of(&self, start: f64, end: f64, note: &ClipNote) -> String {
         let length = end - start;
         let mix = self.mix;
         let mut marks = String::new();
@@ -333,19 +376,24 @@ impl Marks<'_> {
                 .into_iter()
                 .map(|(at, amount)| (at, amount * scale))
                 .collect();
+            // La hauteur : le pitch bend, ou le milieu du vibrato qu'il fait,
+            // et le portamento par-dessus.
+            let mut line = match (&swing, &bent) {
+                (Some(swing), _) => vec![(0.0, swing.center), (length, swing.center)],
+                (None, Some(bent)) => outline(bent, length),
+                (None, None) => vec![(0.0, 0.0), (length, 0.0)],
+            };
+            if let Some((from, time)) = self.glide(note, length) {
+                line = glided(&line, from, time);
+            }
+            if let Some(bend) = write_line(&line, 0.0, BEND_TOLERANCE) {
+                marks += &attribute("b", &bend);
+            }
             match &swing {
                 Some(swing) => {
-                    if swing.center.abs() > BEND_TOLERANCE {
-                        marks += &attribute("b", &number(swing.center));
-                    }
                     marks += &vibrato(&number(swing.depth), swing.rate, swing.delay);
                 }
                 None => {
-                    if let Some(bent) = bent
-                        && let Some(bend) = shape(&bent, length, 0.0, BEND_TOLERANCE)
-                    {
-                        marks += &attribute("b", &bend);
-                    }
                     if let Some(depth) = shape(&modulated, length, 0.0, DEPTH_TOLERANCE) {
                         marks += &vibrato(
                             &depth,
