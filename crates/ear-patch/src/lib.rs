@@ -98,7 +98,15 @@ pub use tracks::{BoxSlot, TrackGroup, TrackKey, TrackStart};
 /// - 20 : modules qui attendent leur départ (motif, percussions, piano roll,
 ///   séquenceur), départs posés dans la frise, ordre de ses pistes, boucle
 ///   sur tout le morceau.
-pub const FORMAT_VERSION: u32 = 21;
+/// - 21 : l'enregistreur rejoue ce qu'il a enregistré.
+/// - 22 : modules « Texte » et « Image ».
+pub const FORMAT_VERSION: u32 = 22;
+
+/// Taille du champ d'un module « Texte » qui n'a pas été étiré.
+pub const TEXT_SIZE: [f32; 2] = [260.0, 70.0];
+
+/// Place prise par un module « Image » qui n'a pas encore d'image.
+pub const IMAGE_SIZE: [f32; 2] = [320.0, 240.0];
 
 /// Identifiant stable d'un nœud : jamais réutilisé au sein d'un patch.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -152,8 +160,15 @@ pub struct Node {
     /// Réglages masqués dans l'éditeur : seuls le titre et les ports restent.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub collapsed: bool,
+    /// Texte d'un module « Texte ».
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    comment: String,
+    /// Chemin du fichier d'un module « Image ».
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
     /// Taille du champ de programme dans l'éditeur (largeur, hauteur, à
-    /// l'échelle 1), quand elle a été étirée.
+    /// l'échelle 1), quand elle a été étirée ; de même pour le champ d'un
+    /// module « Texte » et pour l'image d'un module « Image ».
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub program_size: Option<[f32; 2]>,
     /// Mesures où le départ d'un motif qui l'attend est donné, telles que
@@ -258,6 +273,14 @@ impl Node {
             K::Phrases => [430.0, 200.0],
             K::Noise | K::Microphone | K::Output | K::Vca | K::Lfo => [290.0, 130.0],
             K::SurroundOutput => [290.0, 160.0],
+            // Étirés à la main : la taille choisie, plus la barre de titre.
+            K::Text | K::Image => {
+                let [width, height] = self.program_size.unwrap_or(match self.kind {
+                    K::Text => TEXT_SIZE,
+                    _ => IMAGE_SIZE,
+                });
+                [width + 30.0, height + 50.0]
+            }
             _ => [410.0, 130.0],
         };
         // Un texte de programme a une ligne de champ par ligne écrite ; un
@@ -291,6 +314,8 @@ impl Node {
             folder: None,
             file_name: None,
             collapsed: false,
+            comment: String::new(),
+            image: None,
             program_size: None,
             cues: String::new(),
             muted: false,
@@ -334,6 +359,11 @@ impl Node {
     /// vide pour les autres.
     pub fn program(&self) -> &str {
         &self.program
+    }
+
+    /// Texte d'un module « Texte » ; vide pour les autres.
+    pub fn comment(&self) -> &str {
+        &self.comment
     }
 
     /// Mesures où le départ du module est donné (voir [`Cues`]).
@@ -1723,6 +1753,24 @@ impl Patch {
         size: Option<[f32; 2]>,
     ) -> Result<(), PatchError> {
         self.node_mut(id)?.program_size = size;
+        Ok(())
+    }
+
+    /// Remplace le texte d'un module « Texte ».
+    pub fn set_comment(&mut self, id: NodeId, comment: String) -> Result<(), PatchError> {
+        let node = self.node_mut(id)?;
+        if node.kind == ModuleKind::Text {
+            node.comment = comment;
+        }
+        Ok(())
+    }
+
+    /// Choisit le fichier d'un module « Image » (`None` : aucun).
+    pub fn set_image(&mut self, id: NodeId, path: Option<String>) -> Result<(), PatchError> {
+        let node = self.node_mut(id)?;
+        if node.kind == ModuleKind::Image {
+            node.image = path.filter(|p| !p.trim().is_empty());
+        }
         Ok(())
     }
 

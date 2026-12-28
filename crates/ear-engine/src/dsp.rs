@@ -1133,11 +1133,14 @@ impl Processor {
             // plat : ces modules ne sont jamais exécutés. Un mixeur sans
             // entrée, donc muet, tient leur place. Il tient aussi celle du
             // module « Phrases », qui ne joue rien lui-même : ses phrases
-            // sont déjà dans les motifs qui les appellent.
+            // sont déjà dans les motifs qui les appellent. De même pour les
+            // annotations.
             ModuleKind::SubPatch
             | ModuleKind::SubInput
             | ModuleKind::SubOutput
-            | ModuleKind::Phrases => Processor::Mixer(Mixer::new()),
+            | ModuleKind::Phrases
+            | ModuleKind::Text
+            | ModuleKind::Image => Processor::Mixer(Mixer::new()),
             ModuleKind::Noise => Processor::Noise(Noise::new(voice)),
             ModuleKind::Percussion => Processor::Percussion(Box::new(Percussion::new(scope))),
             ModuleKind::Sampler => Processor::Sampler(Sampler::new(sample)),

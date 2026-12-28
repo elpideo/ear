@@ -151,6 +151,20 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
              l'enveloppe. Il ne joue que pendant la lecture ; branché sur la sortie \
              « Position » d'un module « Tempo », il joue à ce tempo.",
         ),
+        ModuleKind::Text => (
+            "Un commentaire posé dans le patch : ce que fait une partie, un réglage à \
+             essayer, une idée à reprendre. Il n'a ni prise ni effet sur le son.",
+            "Écrivez dans le champ. La poignée en bas à droite l'étire ; un double-clic \
+             dessus lui rend sa taille d'origine.",
+        ),
+        ModuleKind::Image => (
+            "Une image affichée dans le patch : schéma, photo, décor. Elle n'a ni prise \
+             ni effet sur le son, et reste derrière les câbles et les autres modules.",
+            "Choisissez un fichier PNG, JPEG ou BMP (bouton « Choisir… »). La poignée en bas à \
+             droite l'étire sans la déformer. Elle se saisit par sa barre de titre ; \
+             ailleurs, l'image se comporte comme le fond. Le projet retient le chemin \
+             du fichier, pas l'image elle-même.",
+        ),
         ModuleKind::Phrases => (
             "Phrases du morceau : des suites de notes écrites une fois, que les modules \
              « Motif » et « Percussions » appellent par leur nom. Chaque ligne « nom: » \

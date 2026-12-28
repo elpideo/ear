@@ -324,6 +324,13 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   donne le niveau en décibels, avec la crête la plus forte : branchez-y la
   sortie à mesurer, ou intercalez-le dans une chaîne, il ne change rien au
   son.
+- Deux modules de la famille **Annotations** n'agissent pas sur le son. Le
+  module « Texte » porte un commentaire, dans un champ qu'on étire. Le module
+  « Image » affiche un fichier PNG, JPEG ou BMP, qu'on étire à volonté par sa
+  poignée sans le déformer. L'image reste derrière les câbles, les panneaux et
+  les autres modules ; elle se saisit par sa barre de titre, et se comporte
+  ailleurs comme le fond (déplacer la vue, zoomer, ajouter un module). Le
+  projet retient le chemin du fichier, pas l'image elle-même.
 - Le bouton « 4/4 » de la barre de lecture règle le **chiffrage de
   mesure** : les chiffrages courants (2/4, 3/4, 6/8, 7/8…), ou un nombre de
   temps (1 à 32) et la valeur de chacun (ronde, blanche, noire, croche,
@@ -569,7 +576,9 @@ Les types de module sont ceux du format de fichier : `keyboard`,
 `sequencer`, `piano_roll`, `oscillator`, `wavetable`, `noise`, `sampler`,
 `filter`, `envelope`, `lfo`, `vca`, `mixer`, `pan`, `surround_pan`, `math`,
 `distortion`, `compressor`, `chorus`, `phaser`, `delay`, `reverb`, `scope`,
-`recorder`, `surround_recorder`, `output`, `surround_output`. Le périphérique d'une sortie, d'un clavier ou d'un module MIDI s'écrit
+`recorder`, `surround_recorder`, `output`, `surround_output`, `text`, `image`.
+Un commentaire s'écrit `text(text="…")`, une image
+`image(image="/chemin.png", width=640, height=360)`. Le périphérique d'une sortie, d'un clavier ou d'un module MIDI s'écrit
 `device="Nom"`, le dossier d'un enregistreur `folder="/chemin"`.
 
 ## Développement

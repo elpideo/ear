@@ -227,8 +227,11 @@ pub(crate) fn default_title(node: &ear_patch::Node) -> String {
             return (*name).to_owned();
         }
     }
-    if node.kind.plays_sound()
-        && let Some(name) = node.sample.as_deref().map(std::path::Path::new)
+    let file = match node.kind {
+        ModuleKind::Image => node.image.as_deref(),
+        kind => node.sample.as_deref().filter(|_| kind.plays_sound()),
+    };
+    if let Some(name) = file.map(std::path::Path::new)
         && let Some(name) = name.file_stem().map(|name| name.to_string_lossy())
         && !name.trim().is_empty()
     {
@@ -311,7 +314,11 @@ pub(crate) fn has_controls(kind: ModuleKind) -> bool {
     !kind.params().is_empty()
         || matches!(
             kind,
-            ModuleKind::SubPatch | ModuleKind::Meter | ModuleKind::Phrases
+            ModuleKind::SubPatch
+                | ModuleKind::Meter
+                | ModuleKind::Phrases
+                | ModuleKind::Text
+                | ModuleKind::Image
         )
 }
 
@@ -369,6 +376,9 @@ pub(crate) struct Jacks {
     /// De même pour son bouton de contournement, s'il en a un.
     #[cfg(test)]
     bypasses: HashMap<NodeId, Rect>,
+    /// Place de chaque image dessinée.
+    #[cfg(test)]
+    pub pictures: HashMap<NodeId, Rect>,
     /// Place des broches qui ont une bulle d'aide (module, entrée ou non,
     /// rang), notée au dessin de l'image précédente.
     tips: HashMap<(NodeId, bool, usize), Place>,
@@ -926,6 +936,7 @@ pub(crate) struct Viewer<'a> {
     /// Phrase dont l'écoute est à lancer ou à arrêter : son module, son nom.
     pub listen_request: &'a mut Option<(NodeId, String)>,
     /// Modules copiés (voir [`Patch::to_clip`]), s'il y en a.
+    pub pictures: &'a mut crate::picture::Pictures,
     pub clipboard: &'a mut Option<String>,
     /// Geste sur une prise, à faire une fois le dessin terminé.
     pub key_action: &'a mut Option<KeyAction>,
@@ -2984,35 +2995,109 @@ impl Viewer<'_> {
         self.set_cue_grain(id, kind, new_grain);
     }
 
+    /// Texte d'un module « Texte », dans un champ qu'on étire. Il grandit
+    /// avec le texte : un commentaire se lit en entier.
+    fn show_comment(&mut self, id: NodeId, ui: &mut Ui, scale: f32) {
+        let Some(node) = self.patch.node(id) else {
+            return;
+        };
+        let mut text = node.comment().to_owned();
+        let [width, height] = node.program_size.unwrap_or(ear_patch::TEXT_SIZE);
+        let row_height = ui.text_style_height(&egui::TextStyle::Body);
+        // Le champ ajoute 2 points de marge en haut et en bas de son texte.
+        let rows = (((height * scale - 4.0) / row_height).round() as usize).max(1);
+        // Le corps d'un module serre ses widgets : la largeur est imposée.
+        ui.set_min_width(width * scale);
+        let field = ui.add(
+            egui::TextEdit::multiline(&mut text)
+                .id(ui.id().with(("ear-comment", id.0)))
+                .hint_text("Commentaire…")
+                // Les marges du champ : 4 points de chaque côté.
+                .desired_width(width * scale - 8.0)
+                .desired_rows(rows),
+        );
+        if field.changed() {
+            let _ = self.patch.set_comment(id, text);
+        }
+        let response = corner_grip(ui, ("ear-comment-grip", id.0), field.rect, scale);
+        if response.double_clicked() {
+            let _ = self.patch.set_program_size(id, None);
+        } else if response.dragged() {
+            let delta = response.drag_delta() / scale;
+            let [w, h] = self
+                .patch
+                .node(id)
+                .and_then(|n| n.program_size)
+                .unwrap_or(ear_patch::TEXT_SIZE);
+            let size = [
+                (w + delta.x).clamp(120.0, 2000.0),
+                (h + delta.y).clamp(30.0, 2000.0),
+            ];
+            let _ = self.patch.set_program_size(id, Some(size));
+        }
+    }
+
+    /// Image d'un module « Image », à la taille qu'on lui a donnée : sa
+    /// poignée l'étire sans la déformer.
+    fn show_picture(&mut self, id: NodeId, ui: &mut Ui, scale: f32) {
+        let Some(node) = self.patch.node(id) else {
+            return;
+        };
+        let chosen = node.image.clone();
+        let size = node.program_size;
+        let picture = chosen
+            .as_deref()
+            .map(|path| self.pictures.get(ui.ctx(), path));
+        let texture = match picture {
+            Some(Ok(texture)) => texture,
+            other => {
+                if let Some(Err(error)) = other {
+                    ui.colored_label(ui.visuals().warn_fg_color, "Image illisible")
+                        .on_hover_text(error);
+                }
+                if ui.button("Choisir une image…").clicked() {
+                    *self.browse = Some(id);
+                }
+                return;
+            }
+        };
+        let [pixels_wide, pixels_high] = texture.size().map(|side| side.max(1) as f32);
+        let ratio = pixels_high / pixels_wide;
+        // Sans taille donnée, l'image a la sienne, sans dépasser 400 points.
+        let width = size.map_or(pixels_wide.min(400.0), |[width, _]| width);
+        let shown = vec2(width, width * ratio) * scale;
+        let (place, _) = ui.allocate_exact_size(shown, egui::Sense::hover());
+        let whole = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+        ui.painter()
+            .image(texture.id(), place, whole, Color32::WHITE);
+        #[cfg(test)]
+        self.jacks.pictures.insert(id, place);
+        let response = corner_grip(ui, ("ear-image-grip", id.0), place, scale);
+        let mut new_width = None;
+        if response.double_clicked() {
+            new_width = Some(pixels_wide.min(400.0));
+        } else if response.dragged()
+            && let Some(pointer) = response.interact_pointer_pos()
+        {
+            // Le coin suit le pointeur, sur l'axe où il va le plus loin.
+            let reach = pointer - place.min;
+            new_width = Some(reach.x.max(reach.y / ratio) / scale);
+        }
+        // La taille est notée dès la première image affichée : le patch la
+        // connaît ainsi pour ranger les modules.
+        let width = new_width
+            .unwrap_or(width)
+            .clamp(PICTURE_WIDTH.0, PICTURE_WIDTH.1);
+        let kept = [width, width * ratio];
+        if size != Some(kept) {
+            let _ = self.patch.set_program_size(id, Some(kept));
+        }
+    }
+
     /// Poignée du coin inférieur droit du champ de programme : la glisser
     /// étire le champ ; un double-clic lui rend la taille qui suit le texte.
     fn program_grip(&mut self, id: NodeId, ui: &mut Ui, field: egui::Rect, scale: f32) {
-        let size = egui::Vec2::splat(PROGRAM_GRIP) * scale;
-        let rect = egui::Rect::from_min_size(field.max - size, size);
-        let response = ui
-            .interact(
-                rect,
-                ui.id().with(("ear-program-grip", id.0)),
-                egui::Sense::click_and_drag(),
-            )
-            .on_hover_cursor(egui::CursorIcon::ResizeNwSe)
-            .on_hover_text("Glisser : étirer le champ · double-clic : taille automatique");
-        let stroke = if response.hovered() || response.dragged() {
-            ui.visuals().widgets.hovered.fg_stroke
-        } else {
-            ui.visuals().widgets.noninteractive.fg_stroke
-        };
-        // Trois traits en biais, comme la poignée d'une fenêtre.
-        for step in 1..=3 {
-            let offset = rect.width() * step as f32 / 3.5;
-            ui.painter().line_segment(
-                [
-                    egui::pos2(rect.max.x - offset, rect.max.y - 1.0),
-                    egui::pos2(rect.max.x - 1.0, rect.max.y - offset),
-                ],
-                stroke,
-            );
-        }
+        let response = corner_grip(ui, ("ear-program-grip", id.0), field, scale);
         if response.double_clicked() {
             let _ = self.patch.set_program_size(id, None);
         } else if response.dragged() {
@@ -3501,9 +3586,20 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
         {
             *self.removal = Some(node);
         }
+        if kind == ModuleKind::Image
+            && ui
+                .small_button("Choisir…")
+                .on_hover_text("Choisir le fichier de l'image (PNG, JPEG ou BMP)")
+                .clicked()
+        {
+            *self.browse = Some(id);
+        }
         // Les boutons d'un module coupé ou contourné restent bien visibles.
         ui.set_opacity(opacity);
-        self.show_switches(id, ui, scale);
+        // Une annotation n'a rien à couper.
+        if !matches!(kind, ModuleKind::Text | ModuleKind::Image) {
+            self.show_switches(id, ui, scale);
+        }
     }
 
     fn node_frame(
@@ -3794,7 +3890,13 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
                     let level = self.level(id, 0).unwrap_or(0.0);
                     crate::meter::meter(ui, scale, id, level);
                 }
+                ModuleKind::Text => self.show_comment(id, ui, scale),
+                ModuleKind::Image => self.show_picture(id, ui, scale),
                 _ => {}
+            }
+            // Une annotation n'a ni réglages ni prises.
+            if matches!(kind, ModuleKind::Text | ModuleKind::Image) {
+                return;
             }
             // Les réglages viennent en dernier, près de leurs prises.
             if kind.has_program() {
@@ -4239,10 +4341,17 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
         if let Some(background) = background {
             background.draw(viewport, snarl_style, style, painter);
         }
-        // Les panneaux se dessinent ici, sous les modules ; leur place n'est
-        // connue qu'une fois les modules posés.
+    }
+
+    fn is_backdrop(&mut self, node: &NodeId) -> bool {
+        self.kind(*node) == Some(ModuleKind::Image)
+    }
+
+    fn draw_over_backdrop(&mut self, painter: &Painter, scale: f32) {
+        // Les panneaux se dessinent ici, sous les modules et sur les images ;
+        // leur place n'est connue qu'une fois les modules posés.
         let slot = painter.add(egui::Shape::Noop);
-        self.panel_slot = Some((painter.clone(), slot, viewport.scale));
+        self.panel_slot = Some((painter.clone(), slot, scale));
     }
 
     fn drop_wires_on_node(&mut self, node: SnarlId, pins: AnyPins, snarl: &mut Snarl<NodeId>) {
@@ -4317,6 +4426,35 @@ const PROGRAM_WIDTH: f32 = 230.0;
 const PROGRAM_ROWS: usize = 12;
 /// Côté de la poignée d'un champ de programme.
 const PROGRAM_GRIP: f32 = 10.0;
+/// Largeurs qu'une image peut prendre, en points à l'échelle 1.
+const PICTURE_WIDTH: (f32, f32) = (40.0, 8000.0);
+
+/// Poignée au coin bas droit de `field`, pour l'étirer.
+fn corner_grip(ui: &mut Ui, key: (&str, u64), field: Rect, scale: f32) -> egui::Response {
+    let size = egui::Vec2::splat(PROGRAM_GRIP) * scale;
+    let rect = egui::Rect::from_min_size(field.max - size, size);
+    let response = ui
+        .interact(rect, ui.id().with(key), egui::Sense::click_and_drag())
+        .on_hover_cursor(egui::CursorIcon::ResizeNwSe)
+        .on_hover_text("Glisser : étirer · double-clic : taille automatique");
+    let stroke = if response.hovered() || response.dragged() {
+        ui.visuals().widgets.hovered.fg_stroke
+    } else {
+        ui.visuals().widgets.noninteractive.fg_stroke
+    };
+    // Trois traits en biais, comme la poignée d'une fenêtre.
+    for step in 1..=3 {
+        let offset = rect.width() * step as f32 / 3.5;
+        ui.painter().line_segment(
+            [
+                egui::pos2(rect.max.x - offset, rect.max.y - 1.0),
+                egui::pos2(rect.max.x - 1.0, rect.max.y - offset),
+            ],
+            stroke,
+        );
+    }
+    response
+}
 
 /// Aide du langage des programmes.
 const PATTERN_SYNTAX: &str = "Un cycle dure une mesure ; ses pas le partagent à parts égales.\n\

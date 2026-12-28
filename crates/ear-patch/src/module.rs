@@ -18,17 +18,20 @@ pub enum ModuleCategory {
     Processing,
     /// Ce qui écoute, montre ou enregistre, sans rien sortir.
     Output,
+    /// Ce qui n'agit pas sur le son : commentaires et images.
+    Annotation,
 }
 
 impl ModuleCategory {
     /// Toutes les familles, dans l'ordre du menu.
-    pub const ALL: [ModuleCategory; 6] = [
+    pub const ALL: [ModuleCategory; 7] = [
         ModuleCategory::Input,
         ModuleCategory::Notes,
         ModuleCategory::Sound,
         ModuleCategory::Modulation,
         ModuleCategory::Processing,
         ModuleCategory::Output,
+        ModuleCategory::Annotation,
     ];
 
     /// Nom affiché.
@@ -40,6 +43,7 @@ impl ModuleCategory {
             ModuleCategory::Modulation => "Modulation",
             ModuleCategory::Processing => "Filtres et traitements",
             ModuleCategory::Output => "Sorties",
+            ModuleCategory::Annotation => "Annotations",
         }
     }
 
@@ -382,6 +386,10 @@ pub enum ModuleKind {
     /// Valeurs dans le temps, écrites comme un programme : pilote n'importe
     /// quel réglage.
     Curve,
+    /// Commentaire écrit dans le patch. Sans prise ni effet.
+    Text,
+    /// Image affichée derrière les autres modules. Sans prise ni effet.
+    Image,
 }
 
 use Scale::{Linear, Logarithmic};
@@ -1082,7 +1090,7 @@ impl ModuleKind {
     }
 
     /// Tous les modules, dans l'ordre du menu d'ajout.
-    pub const ALL: [ModuleKind; 42] = [
+    pub const ALL: [ModuleKind; 44] = [
         ModuleKind::Tempo,
         ModuleKind::Keyboard,
         ModuleKind::MidiInput,
@@ -1125,10 +1133,12 @@ impl ModuleKind {
         ModuleKind::Output,
         ModuleKind::SurroundOutput,
         ModuleKind::MidiOutput,
+        ModuleKind::Text,
+        ModuleKind::Image,
     ];
 
     /// Tous les types de module, y compris ceux des sous-patchs.
-    pub const EVERY: [ModuleKind; 45] = [
+    pub const EVERY: [ModuleKind; 47] = [
         ModuleKind::Tempo,
         ModuleKind::Keyboard,
         ModuleKind::MidiInput,
@@ -1174,6 +1184,8 @@ impl ModuleKind {
         ModuleKind::SubPatch,
         ModuleKind::SubInput,
         ModuleKind::SubOutput,
+        ModuleKind::Text,
+        ModuleKind::Image,
     ];
 
     /// Identifiant stable du type, celui du format de fichier et des scripts.
@@ -1224,6 +1236,8 @@ impl ModuleKind {
             ModuleKind::Transcriber => "transcriber",
             ModuleKind::Tempo => "tempo",
             ModuleKind::Curve => "curve",
+            ModuleKind::Text => "text",
+            ModuleKind::Image => "image",
         }
     }
 
@@ -1273,6 +1287,7 @@ impl ModuleKind {
             | ModuleKind::Output
             | ModuleKind::SurroundOutput
             | ModuleKind::MidiOutput => ModuleCategory::Output,
+            ModuleKind::Text | ModuleKind::Image => ModuleCategory::Annotation,
             ModuleKind::SubPatch | ModuleKind::SubInput | ModuleKind::SubOutput => return None,
         })
     }
@@ -1330,6 +1345,8 @@ impl ModuleKind {
             ModuleKind::Phrases => "Phrases",
             ModuleKind::Tempo => "Tempo",
             ModuleKind::Curve => "Courbe",
+            ModuleKind::Text => "Texte",
+            ModuleKind::Image => "Image",
         }
     }
 
@@ -1343,6 +1360,8 @@ impl ModuleKind {
             | ModuleKind::Noise
             | ModuleKind::Tempo
             | ModuleKind::Phrases
+            | ModuleKind::Text
+            | ModuleKind::Image
             | ModuleKind::SubPatch
             | ModuleKind::SubInput => &[],
             ModuleKind::SubOutput => BOUNDARY_INPUTS,
@@ -1424,6 +1443,8 @@ impl ModuleKind {
             | ModuleKind::SurroundRecorder
             | ModuleKind::MidiOutput
             | ModuleKind::Phrases
+            | ModuleKind::Text
+            | ModuleKind::Image
             | ModuleKind::SubPatch => &[],
             ModuleKind::SubInput => BOUNDARY_OUTPUTS,
         }
@@ -1466,7 +1487,9 @@ impl ModuleKind {
             ModuleKind::SubPatch
             | ModuleKind::SubInput
             | ModuleKind::SubOutput
-            | ModuleKind::Meter => &[],
+            | ModuleKind::Meter
+            | ModuleKind::Text
+            | ModuleKind::Image => &[],
             ModuleKind::Scope => SCOPE_PARAMS,
             ModuleKind::Recorder => RECORDER_PARAMS,
             ModuleKind::SurroundRecorder => SURROUND_RECORDER_PARAMS,

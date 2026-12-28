@@ -606,6 +606,8 @@ struct Input {
 }
 
 struct DrawNodeResponse {
+    /// Ajout d'Ear : ce par quoi le nœud se saisit, en coordonnées du graphe.
+    grab_rect: Rect,
     node_moved: Option<(NodeId, Vec2)>,
     node_to_top: Option<NodeId>,
     drag_released: bool,
@@ -781,11 +783,6 @@ impl<T> Snarl<T> {
             let wire_frame_size = style.get_wire_frame_size(snarl_state.scale(), ui.style());
             let wire_width = style.get_wire_width(snarl_state.scale(), ui.style());
 
-            let wire_shape_idx = match style.get_wire_layer() {
-                WireLayer::BehindNodes => Some(ui.painter().add(Shape::Noop)),
-                WireLayer::AboveNodes => None,
-            };
-
             // Zooming
             match input.hover_pos {
                 Some(hover_pos)
@@ -828,7 +825,22 @@ impl<T> Snarl<T> {
 
             let mut pin_hovered = None;
 
-            let draw_order = snarl_state.update_draw_order(self);
+            let mut draw_order = snarl_state.update_draw_order(self);
+            // Ajout d'Ear : les nœuds d'arrière-plan d'abord. Les câbles
+            // passent au-dessus d'eux.
+            draw_order.sort_by_key(|&node| !viewer.is_backdrop(&self.nodes[node.0].value));
+            let backdrops = draw_order
+                .iter()
+                .take_while(|&&node| viewer.is_backdrop(&self.nodes[node.0].value))
+                .count();
+            let mut wire_shape_idx = None;
+            let over_backdrop = |viewer: &mut V, ui: &Ui, scale: f32| {
+                viewer.draw_over_backdrop(ui.painter(), scale);
+                match style.get_wire_layer() {
+                    WireLayer::BehindNodes => Some(ui.painter().add(Shape::Noop)),
+                    WireLayer::AboveNodes => None,
+                }
+            };
             let mut drag_released = false;
 
             let mut centers_sum = vec2(0.0, 0.0);
@@ -864,10 +876,15 @@ impl<T> Snarl<T> {
             let mut cut_nodes = Vec::new();
             let mut cut_wires = Vec::new();
 
-            for node_idx in draw_order {
+            let drawn = draw_order.len();
+            for (rank, node_idx) in draw_order.into_iter().enumerate() {
+                if rank == backdrops {
+                    wire_shape_idx = over_backdrop(viewer, ui, snarl_state.scale());
+                }
                 if !self.nodes.contains(node_idx.0) {
                     continue;
                 }
+                let backdrop = rank < backdrops;
 
                 // show_node(node_idx);
                 let response = self.draw_node(
@@ -893,20 +910,25 @@ impl<T> Snarl<T> {
                         pin_hovered = Some(v);
                     }
                     drag_released |= response.drag_released;
-                    if response.frame_hovered {
+                    if response.frame_hovered && !backdrop {
                         node_hovered = Some(node_idx);
                     }
 
                     centers_sum += response.final_rect.center().to_vec2();
                     centers_weight += 1;
 
+                    // Ajout d'Ear : un nœud d'arrière-plan se sélectionne par
+                    // sa barre, et ne cache aucun câble.
                     if snarl_state.is_rect_selection() {
-                        node_rects.push((node_idx, response.final_rect));
+                        node_rects.push((node_idx, response.grab_rect));
                     }
-                    if cut_stroke.is_some() {
+                    if cut_stroke.is_some() && !backdrop {
                         cut_nodes.push(response.final_rect);
                     }
                 }
+            }
+            if backdrops == drawn {
+                wire_shape_idx = over_backdrop(viewer, ui, snarl_state.scale());
             }
 
             let mut hovered_wire = None;
@@ -1750,8 +1772,16 @@ impl<T> Snarl<T> {
             .max(Vec2::ZERO);
 
         // Interact with node frame.
+        // Ajout d'Ear : un nœud d'arrière-plan n'est saisi que par sa barre.
+        let grab_rect = if viewer.is_backdrop(value) {
+            let bar = node_state.header_height() + header_frame.total_margin().bottom;
+            let bottom = (node_rect.min.y + bar).min(node_frame_rect.max.y);
+            Rect::from_min_max(node_frame_rect.min, pos2(node_frame_rect.max.x, bottom))
+        } else {
+            node_frame_rect
+        };
         let r = ui.interact(
-            node_frame_rect,
+            grab_rect,
             node_id.with("frame"),
             Sense::click_and_drag(),
         );
@@ -2349,7 +2379,13 @@ impl<T> Snarl<T> {
         );
 
         node_state.store(ui.ctx());
+        let grab_rect = if viewer.is_backdrop(&self.nodes[node.0].value) {
+            snarl_state.screen_rect_to_graph(grab_rect, viewport)
+        } else {
+            final_rect
+        };
         Some(DrawNodeResponse {
+            grab_rect,
             node_moved,
             node_to_top,
             drag_released,

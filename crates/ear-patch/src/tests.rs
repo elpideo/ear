@@ -1410,3 +1410,42 @@ fn the_phrases_of_a_module_are_played_by_the_patterns_that_call_them() {
         &patch.phrases()
     );
 }
+
+#[test]
+fn annotations_keep_their_content_and_size_in_files_scripts_and_copies() {
+    let mut patch = Patch::new();
+    let text = patch.add_node(ModuleKind::Text, [0.0, 0.0]);
+    let image = patch.add_node(ModuleKind::Image, [400.0, 0.0]);
+    patch
+        .set_comment(text, "Le \"refrain\" :\nplus fort".to_owned())
+        .unwrap();
+    patch
+        .set_image(image, Some("/images/plan de scène.png".to_owned()))
+        .unwrap();
+    patch.set_program_size(image, Some([640.0, 360.5])).unwrap();
+    assert!(ModuleKind::Text.inputs().is_empty() && ModuleKind::Text.outputs().is_empty());
+    assert!(ModuleKind::Image.inputs().is_empty() && ModuleKind::Image.outputs().is_empty());
+
+    assert_eq!(Patch::from_json(&patch.to_json()).unwrap(), patch);
+    let script = to_script(&patch);
+    let read = from_script(&script).unwrap();
+    assert_eq!(to_script(&read), script);
+    assert_eq!(read.nodes()[0].comment(), "Le \"refrain\" :\nplus fort");
+    assert_eq!(
+        read.nodes()[1].image.as_deref(),
+        Some("/images/plan de scène.png")
+    );
+    assert_eq!(read.nodes()[1].program_size, Some([640.0, 360.5]));
+
+    let clip = patch.to_clip(&[text, image]).unwrap();
+    let pasted = patch.paste(&clip, None);
+    assert_eq!(pasted.len(), 2);
+    assert_eq!(
+        patch.node(pasted[0]).unwrap().comment(),
+        "Le \"refrain\" :\nplus fort"
+    );
+    assert_eq!(
+        patch.node(pasted[1]).unwrap().program_size,
+        Some([640.0, 360.5])
+    );
+}

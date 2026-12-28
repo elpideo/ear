@@ -15,7 +15,8 @@
 use std::fmt;
 
 use crate::{
-    ClipNote, MACRO_COUNT, MUTE_PORT, ModuleKind, NodeId, PARAM_PORT_PREFIX, Param, Patch, PortRef,
+    ClipNote, IMAGE_SIZE, MACRO_COUNT, MUTE_PORT, ModuleKind, NodeId, PARAM_PORT_PREFIX, Param,
+    Patch, PortRef, TEXT_SIZE,
 };
 
 /// Erreur de lecture d'un script, avec la ligne fautive.
@@ -444,6 +445,31 @@ impl Parser {
                     .set_notes(id, notes)
                     .or_else(|e| error(line, e.to_string()));
             }
+            (ModuleKind::Text, "text") => {
+                let Some(Token::Text(text)) = self.next() else {
+                    return error(line, "« text » s'écrit entre guillemets");
+                };
+                let _ = patch.set_comment(id, text);
+                return Ok(());
+            }
+            (ModuleKind::Image, "image") => {
+                let Some(Token::Text(path)) = self.next() else {
+                    return error(line, "le fichier d'une image s'écrit entre guillemets");
+                };
+                let _ = patch.set_image(id, Some(path));
+                return Ok(());
+            }
+            (ModuleKind::Text | ModuleKind::Image, "width" | "height") => {
+                let value = self.number("une taille")?.max(1.0);
+                let size = patch.node(id).and_then(|node| node.program_size);
+                let mut size = size.unwrap_or(match kind {
+                    ModuleKind::Text => TEXT_SIZE,
+                    _ => IMAGE_SIZE,
+                });
+                size[usize::from(name == "height")] = value;
+                let _ = patch.set_program_size(id, Some(size));
+                return Ok(());
+            }
             (_, "label") => {
                 let Some(Token::Text(text)) = self.next() else {
                     return error(line, "« label » s'écrit entre guillemets");
@@ -770,6 +796,19 @@ fn write_level(patch: &Patch, indent: usize, out: &mut String) {
             }
             if let Some(name) = &node.file_name {
                 settings.push(format!("file={}", quote(name)));
+            }
+            if !node.comment().is_empty() {
+                settings.push(format!("text={}", quote(node.comment())));
+            }
+            if let Some(image) = &node.image {
+                settings.push(format!("image={}", quote(image)));
+            }
+            // La taille d'un commentaire ou d'une image fait partie du
+            // dessin du patch, comme les positions.
+            if matches!(node.kind, ModuleKind::Text | ModuleKind::Image)
+                && let Some([width, height]) = node.program_size
+            {
+                settings.push(format!("width={width}, height={height}"));
             }
             if !node.notes().is_empty() {
                 let notes: Vec<String> = node

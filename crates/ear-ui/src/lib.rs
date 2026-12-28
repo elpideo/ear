@@ -13,6 +13,7 @@ mod launch;
 mod meter;
 mod motif;
 mod phrase;
+mod picture;
 mod presets;
 mod ribbon;
 mod roll;
@@ -164,6 +165,8 @@ pub struct PatchEditor {
     group_rename: Option<(u32, String, bool)>,
     /// Modules copiés, tels que [`Patch::to_clip`] les écrit.
     clipboard: Option<String>,
+    /// Images des modules « Image », déjà lues.
+    pictures: picture::Pictures,
     /// Module que le plan de travail doit montrer : son niveau, puis lui.
     focus: Option<(Vec<NodeId>, NodeId)>,
     /// Motifs déjà déroulés sur la forme du morceau.
@@ -331,6 +334,8 @@ enum DialogPurpose {
     OpenPatch,
     /// Fichier MIDI dont le contenu remplace le patch courant.
     ImportMidi,
+    /// Fichier du module « Image » `node`, atteint par `path`.
+    Image { path: Vec<NodeId>, node: NodeId },
     /// Fichier son de la bande son `node`, atteinte par `path`.
     Sound { path: Vec<NodeId>, node: NodeId },
     /// Fichier où écrire le patch courant.
@@ -478,6 +483,7 @@ impl PatchEditor {
             timeline_menu: None,
             group_rename: None,
             clipboard: None,
+            pictures: Default::default(),
             focus: None,
             patterns: timeline::PatternCache::default(),
             signature: ear_patch::TimeSignature::default(),
@@ -880,6 +886,10 @@ impl PatchEditor {
                     .set_title("Choisir un échantillon")
                     .add_filter("Fichiers WAV", &["wav", "wave"])
                     .pick_file(),
+                DialogPurpose::Image { .. } => rfd::FileDialog::new()
+                    .set_title("Choisir une image")
+                    .add_filter("Images", &["png", "jpg", "jpeg", "bmp"])
+                    .pick_file(),
                 DialogPurpose::Sound { .. } => rfd::FileDialog::new()
                     .set_title("Choisir un fichier son")
                     .add_filter("Fichiers son", ear_sound::EXTENSIONS)
@@ -966,6 +976,14 @@ impl PatchEditor {
                     .is_some_and(|level| level.set_sample(node, Some(file)).is_ok());
                 if set {
                     return vec![Change::Structure];
+                }
+            }
+            DialogPurpose::Image { path, node } => {
+                let file = file.to_string_lossy().into_owned();
+                // Choisie de nouveau, elle est relue : elle a pu changer.
+                self.pictures.forget(&file);
+                if let Some(level) = patch.subpatch_mut(&path) {
+                    let _ = level.set_image(node, Some(file));
                 }
             }
             DialogPurpose::Sound { path, node } => {
@@ -2350,6 +2368,7 @@ impl PatchEditor {
                 key_action: &mut key_action,
                 listen,
                 listen_request: &mut listen_request,
+                pictures: &mut self.pictures,
                 clipboard: &mut self.clipboard,
                 ribbons: &ribbons,
                 mixers: HashMap::new(),
@@ -2432,6 +2451,7 @@ impl PatchEditor {
                 .and_then(|level| level.node(node))
                 .map(|node| node.kind);
             self.open_dialog(match kind {
+                Some(ModuleKind::Image) => DialogPurpose::Image { path, node },
                 Some(ModuleKind::Soundtrack | ModuleKind::Sound) => {
                     DialogPurpose::Sound { path, node }
                 }

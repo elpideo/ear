@@ -99,6 +99,7 @@ fn act(
         key_action: &mut None,
         listen: None,
         listen_request: &mut None,
+        pictures: &mut editor.pictures,
         clipboard: &mut None,
         sounds: &crate::sound::Sounds::default(),
         sound_action: &mut None,
@@ -4157,4 +4158,191 @@ fn the_notes_of_a_phrase_are_dragged_from_a_motif_and_from_their_module() {
         note: 73,
     };
     assert!(changes.contains(&heard), "{changes:?}");
+}
+
+/// Clic, puis glisser de `from` à `to`, et relâche.
+fn slide(
+    ctx: &egui::Context,
+    editor: &mut PatchEditor,
+    patch: &mut Patch,
+    from: egui::Pos2,
+    to: egui::Pos2,
+) -> Seen {
+    let none = Modifiers::NONE;
+    let down = vec![egui::Event::PointerMoved(from), button(from, true, none)];
+    frame_seen(ctx, editor, patch, none, down);
+    let half = from + (to - from) * 0.5;
+    frame_seen(
+        ctx,
+        editor,
+        patch,
+        none,
+        vec![egui::Event::PointerMoved(half)],
+    );
+    frame_seen(
+        ctx,
+        editor,
+        patch,
+        none,
+        vec![egui::Event::PointerMoved(to)],
+    );
+    frame_seen(ctx, editor, patch, none, vec![button(to, false, none)]);
+    // Le temps que ce clic ne compte pas avec le suivant.
+    for _ in 0..60 {
+        frame_seen(ctx, editor, patch, none, Vec::new());
+    }
+    frame_seen(ctx, editor, patch, none, Vec::new())
+}
+
+#[test]
+fn an_image_stretches_without_distortion_and_stays_behind_everything() {
+    let file = std::env::temp_dir().join(format!("ear-ui-image-{}.png", std::process::id()));
+    image::RgbaImage::from_pixel(200, 100, image::Rgba([200, 40, 40, 255]))
+        .save(&file)
+        .unwrap();
+    let mut patch = Patch::new();
+    // Le module posé d'abord, l'image ensuite et par-dessus : elle passe
+    // pourtant dessous.
+    let lfo = patch.add_node(ModuleKind::Lfo, [300.0, 200.0]);
+    let image = patch.add_node(ModuleKind::Image, [0.0, 0.0]);
+    patch
+        .set_image(image, Some(file.to_string_lossy().into_owned()))
+        .unwrap();
+    patch.set_program_size(image, Some([800.0, 400.0])).unwrap();
+    let mut editor = editor(&patch);
+    let ctx = egui::Context::default();
+    let none = Modifiers::NONE;
+    let mut seen = frame_seen(&ctx, &mut editor, &mut patch, none, Vec::new());
+    for _ in 0..3 {
+        seen = frame_seen(&ctx, &mut editor, &mut patch, none, Vec::new());
+    }
+    assert_eq!(
+        patch.node(image).unwrap().program_size,
+        Some([800.0, 400.0])
+    );
+    // Ce qu'on saisit de l'image : sa barre seule, pas son dessin.
+    let bar = seen.frames[&image];
+    let module = seen.frames[&lfo];
+    assert!(bar.height() < 60.0, "{bar:?}");
+    assert!(bar.contains_rect(egui::Rect::from_min_size(bar.min, egui::vec2(100.0, 20.0))));
+
+    // Glisser le dessin de l'image la laisse en place : c'est le fond.
+    let body = bar.left_bottom() + egui::vec2(60.0, 60.0);
+    assert!(!module.contains(body));
+    let before = patch.node(image).unwrap().position;
+    seen = slide(
+        &ctx,
+        &mut editor,
+        &mut patch,
+        body,
+        body + egui::vec2(40.0, 30.0),
+    );
+    assert_eq!(patch.node(image).unwrap().position, before);
+    assert!(
+        seen.frames[&image].min.distance(bar.min) > 20.0,
+        "la vue a suivi"
+    );
+
+    // Le module posé sur l'image reçoit ses clics.
+    let module = seen.frames[&lfo];
+    let grabbed = module.center_top() + egui::vec2(0.0, 6.0);
+    let before = patch.node(lfo).unwrap().position;
+    seen = slide(
+        &ctx,
+        &mut editor,
+        &mut patch,
+        grabbed,
+        grabbed + egui::vec2(30.0, 0.0),
+    );
+    assert!(patch.node(lfo).unwrap().position[0] > before[0]);
+    assert_eq!(seen.selected, [lfo]);
+
+    // Par sa barre, l'image se déplace.
+    let bar = seen.frames[&image];
+    let held = bar.left_top() + egui::vec2(bar.width() * 0.75, 4.0);
+    let before = patch.node(image).unwrap().position;
+    seen = slide(
+        &ctx,
+        &mut editor,
+        &mut patch,
+        held,
+        held + egui::vec2(0.0, 30.0),
+    );
+    assert!(patch.node(image).unwrap().position[1] > before[1]);
+    assert_eq!(seen.selected, [image]);
+
+    // Un clic droit sur son dessin ouvre le menu du fond, pour y poser un
+    // module, et non le sien.
+    let over = editor.jacks.pictures[&image].left_bottom() + egui::vec2(60.0, -60.0);
+    for pressed in [true, false] {
+        let event = egui::Event::PointerButton {
+            pos: over,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: none,
+        };
+        let events = vec![egui::Event::PointerMoved(over), event];
+        frame_seen(&ctx, &mut editor, &mut patch, none, events);
+    }
+    let menu = frame_seen(&ctx, &mut editor, &mut patch, none, Vec::new());
+    assert!(
+        menu.texts
+            .iter()
+            .any(|(said, ..)| said == "Ajouter un module")
+    );
+    // Un clic à côté le referme.
+    let away = egui::pos2(2300.0, 1500.0);
+    for pressed in [true, false] {
+        let events = vec![egui::Event::PointerMoved(away), button(away, pressed, none)];
+        frame_seen(&ctx, &mut editor, &mut patch, none, events);
+    }
+    for _ in 0..60 {
+        frame_seen(&ctx, &mut editor, &mut patch, none, Vec::new());
+    }
+
+    // Sa poignée l'étire, dans ses proportions.
+    let shown = editor.jacks.pictures[&image];
+    assert!(
+        (shown.width() / shown.height() - 2.0).abs() < 0.01,
+        "{shown:?}"
+    );
+    let grip = shown.max - egui::vec2(4.0, 4.0);
+    slide(
+        &ctx,
+        &mut editor,
+        &mut patch,
+        grip,
+        grip + egui::vec2(200.0, 0.0),
+    );
+    let [width, height] = patch.node(image).unwrap().program_size.unwrap();
+    assert!(width > 900.0, "{width}");
+    assert!((height - width / 2.0).abs() < 0.01, "{width} x {height}");
+    let _ = std::fs::remove_file(file);
+}
+
+#[test]
+fn annotations_have_no_jack_and_their_text_is_typed_on_the_module() {
+    let mut patch = Patch::new();
+    let text = patch.add_node(ModuleKind::Text, [0.0, 0.0]);
+    let mut editor = editor(&patch);
+    let ctx = egui::Context::default();
+    let none = Modifiers::NONE;
+    let mut seen = frame_seen(&ctx, &mut editor, &mut patch, none, Vec::new());
+    for _ in 0..3 {
+        seen = frame_seen(&ctx, &mut editor, &mut patch, none, Vec::new());
+    }
+    assert!(editor.jacks.speaker(text).is_none());
+    let (_, at, _) = seen
+        .texts
+        .iter()
+        .find(|(said, ..)| said == "Commentaire…")
+        .unwrap();
+    let at = *at + egui::vec2(4.0, 4.0);
+    for pressed in [true, false] {
+        let events = vec![egui::Event::PointerMoved(at), button(at, pressed, none)];
+        frame_seen(&ctx, &mut editor, &mut patch, none, events);
+    }
+    let typed = vec![egui::Event::Text("Partie A".to_owned())];
+    frame_seen(&ctx, &mut editor, &mut patch, none, typed);
+    assert_eq!(patch.node(text).unwrap().comment(), "Partie A");
 }

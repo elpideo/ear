@@ -207,6 +207,22 @@ pub trait SnarlViewer<T> {
         let _ = (node, ui_rect, graph_rect, ui, scale, snarl);
     }
 
+    /// Ajout d'Ear : un nœud d'arrière-plan est dessiné sous les câbles et
+    /// les autres nœuds. Seule sa barre de titre le saisit : ailleurs, il
+    /// laisse au fond les clics, les glissers et la molette.
+    #[inline]
+    fn is_backdrop(&mut self, node: &T) -> bool {
+        let _ = node;
+        false
+    }
+
+    /// Ajout d'Ear : appelé à chaque image, entre les nœuds d'arrière-plan et
+    /// le reste, pour ce qui se dessine par-dessus eux.
+    #[inline]
+    fn draw_over_backdrop(&mut self, painter: &Painter, scale: f32) {
+        let _ = (painter, scale);
+    }
+
     /// Checks if node has something to show in on-hover popup.
     #[inline]
     fn has_on_hover_popup(&mut self, node: &T) -> bool {

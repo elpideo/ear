@@ -11,6 +11,7 @@ repository = "https://github.com/elpideo/ear"
 publish = false
 
 [workspace.dependencies]
+image = { version = "0.25", default-features = false, features = ["bmp", "jpeg", "png"] }
 ear-bank = { path = "crates/ear-bank" }
 ear-patch = { path = "crates/ear-patch" }
 ear-engine = { path = "crates/ear-engine" }

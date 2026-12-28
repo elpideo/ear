@@ -4,7 +4,7 @@ Copie de [egui-snarl](https://github.com/zakarumych/egui-snarl) 0.7.1
 (MIT ou Apache-2.0, voir les fichiers de licence), branchée par
 `[patch.crates-io]` dans le `Cargo.toml` du workspace.
 
-Dix retouches, marquées « Ajout d'Ear » dans le code.
+Onze retouches, marquées « Ajout d'Ear » dans le code.
 
 `PinWireInfo::direction`. Une broche peut imposer la
 direction dans laquelle ses câbles la quittent (vers le bas, par exemple,
@@ -44,3 +44,8 @@ lâche. Par défaut, le câble disparaît, comme avant.
 
 `Snarl::set_selected_nodes` choisit les nœuds sélectionnés d'une vue : Ear
 sélectionne ainsi les modules qu'il vient de coller.
+
+`SnarlViewer::is_backdrop` met un nœud à l'arrière-plan : dessiné sous les
+câbles et les autres nœuds, il n'est saisi que par sa barre de titre et
+laisse ailleurs la main au fond. `draw_over_backdrop` dessine ce qui passe
+par-dessus : Ear y place ses panneaux. Il s'en sert pour le module « Image ».

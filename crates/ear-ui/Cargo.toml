@@ -13,6 +13,7 @@ egui.workspace = true
 egui-snarl.workspace = true
 ear-patch.workspace = true
 ear-sound.workspace = true
+image.workspace = true
 rfd.workspace = true
 
 [lints]
