@@ -319,6 +319,31 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   réécrit le fichier du projet) et « Enregistrer sous… » (⇧⌘S). Le nom du
   projet s'affiche dans la barre du haut et le titre de la fenêtre, suivi
   de « • » tant qu'il reste des modifications à enregistrer.
+- **Liens de fichiers.** Un patch ne contient ni ses sons ni ses images : il
+  retient où les trouver. Le menu « Lien » de la barre de titre d'un module
+  choisit comment :
+  - « Relatif au projet » : le chemin part du dossier du fichier du projet
+    (`sounds/pluie.wav`, `../boucles/pluie.wav`). C'est d'office le cas d'un
+    fichier choisi dans ce dossier, une fois le projet enregistré ;
+  - « Absolu » : le chemin complet, d'office pour les autres fichiers ;
+  - la **bibliothèque de sons**, rangée avec les presets (`Ear/Sons`, à côté
+    de `Ear/Presets` et `Ear/Modules`) : « Garder dans la bibliothèque » y
+    copie le son du module, et « Sons de la bibliothèque » en reprend un dans
+    n'importe quel projet. Le patch l'écrit `sons:nom.wav`.
+
+  Ce qui s'écrit hors du projet (presets, « Mes modules », groupes exportés,
+  copier-coller) reçoit des chemins complets.
+- **Version autonome.** « Fichier › Créer une version autonome… » demande un
+  nom et une place, et crée un dossier à ce nom : le patch, ses sons (ceux de
+  la bibliothèque compris) dans `sounds`, ses images dans `resources`, et des
+  liens relatifs. Le dossier se déplace ou se copie d'un seul bloc. L'éditeur
+  passe sur cette version ; le projet d'avant et ses fichiers ne changent
+  pas. Les dossiers des enregistreurs qui en avaient un deviennent `sounds`.
+  Un fichier introuvable garde son chemin complet, et il est signalé.
+  « Enregistrer sous… » fait de même dès qu'un lien du patch est relatif, car
+  il ne mènerait plus nulle part depuis une autre place.
+- « Fichier › Créer une archive (.zip)… » met cette version autonome dans un
+  seul fichier, à envoyer ou à ranger, sans toucher au projet ouvert.
 - Les câbles s'éclairent selon le niveau du signal qu'ils portent, et le
   module « Oscilloscope » en montre la forme. Le module « Vu-mètre » en
   donne le niveau en décibels, avec la crête la plus forte : branchez-y la
@@ -330,7 +355,8 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
   poignée sans le déformer. L'image reste derrière les câbles, les panneaux et
   les autres modules ; elle se saisit par sa barre de titre, et se comporte
   ailleurs comme le fond (déplacer la vue, zoomer, ajouter un module). Le
-  projet retient le chemin du fichier, pas l'image elle-même.
+  projet retient le chemin du fichier, pas l'image elle-même (voir les
+  liens de fichiers).
 - Le bouton « 4/4 » de la barre de lecture règle le **chiffrage de
   mesure** : les chiffrages courants (2/4, 3/4, 6/8, 7/8…), ou un nombre de
   temps (1 à 32) et la valeur de chacun (ronde, blanche, noire, croche,

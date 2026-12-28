@@ -163,7 +163,8 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
             "Choisissez un fichier PNG, JPEG ou BMP (bouton « Choisir… »). La poignée en bas à \
              droite l'étire sans la déformer. Elle se saisit par sa barre de titre ; \
              ailleurs, l'image se comporte comme le fond. Le projet retient le chemin \
-             du fichier, pas l'image elle-même.",
+             du fichier, pas l'image elle-même : le menu « Lien » le rend relatif au \
+             projet ou absolu.",
         ),
         ModuleKind::Phrases => (
             "Phrases du morceau : des suites de notes écrites une fois, que les modules \
@@ -346,8 +347,9 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
         ModuleKind::Sampler => (
             "Lit un fichier WAV à chaque déclenchement, transposé selon la hauteur.",
             "« Gate » depuis un clavier ou un séquenceur, « Hauteur » depuis la même \
-             source. Choisissez le fichier avec « Parcourir… ». La note de référence est \
-             le do central : le fichier y est lu à sa hauteur d'origine.",
+             source. Choisissez le fichier avec « Parcourir… », ou dans la bibliothèque par \
+             le menu « Lien » de sa barre de titre. La note de référence est le do central : \
+             le fichier y est lu à sa hauteur d'origine.",
         ),
         ModuleKind::Soundtrack => (
             "Joue un fichier son (WAV, MP3, Ogg Vorbis, FLAC) calé sur le morceau : une \
@@ -1725,8 +1727,9 @@ fn script_texts(kind: ModuleKind) -> Vec<(&'static str, &'static str)> {
     match kind {
         ModuleKind::Sampler | ModuleKind::Soundtrack | ModuleKind::Sound => texts.push((
             "sample",
-            "chemin complet du fichier son (WAV, MP3, Ogg Vorbis, FLAC pour la bande son), \
-             par exemple sample=\"/Users/moi/Sons/pluie.mp3\".",
+            "fichier son (WAV, MP3, Ogg Vorbis, FLAC pour la bande son) : chemin complet, \
+             chemin relatif au dossier du projet, ou sons:nom pour un son de la \
+             bibliothèque. Par exemple sample=\"/Users/moi/Sons/pluie.mp3\".",
         )),
         ModuleKind::Recorder | ModuleKind::SurroundRecorder => {
             texts.push(("folder", "dossier où écrire les fichiers ; sans lui, Musique/Ear."));

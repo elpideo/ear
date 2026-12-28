@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use ear_bank::Instrument;
-use ear_patch::{ModuleKind, Node, Patch};
+use ear_patch::{Links, ModuleKind, Node, Patch};
 
 pub use crate::effects::SampleData;
 
@@ -45,6 +45,8 @@ pub struct SampleCache {
     instruments: HashMap<Sound, Arc<Instrument>>,
     /// Attendre que les instruments soient entièrement décompressés.
     complete: bool,
+    /// Dossiers dont partent les liens du patch.
+    links: Links,
 }
 
 /// Son de la banque que joue un module.
@@ -75,6 +77,20 @@ impl SampleCache {
         }
     }
 
+    /// Dit d'où partent les liens : les fichiers lus jusque-là sont
+    /// oubliés, un même lien pouvant en désigner d'autres.
+    pub fn set_links(&mut self, links: &Links) {
+        if self.links != *links {
+            self.links = links.clone();
+            self.loaded.clear();
+            self.sounds.clear();
+        }
+    }
+
+    pub fn links(&self) -> &Links {
+        &self.links
+    }
+
     /// Instrument d'un module « Instrument », ou batterie d'un module
     /// « Batterie MIDI » ; `None` pour les autres.
     pub fn instrument(&mut self, node: &Node) -> Option<Arc<Instrument>> {
@@ -97,7 +113,7 @@ impl SampleCache {
         if let Some(data) = self.loaded.get(path) {
             return Some(data.clone());
         }
-        let data = Arc::new(load_wav(Path::new(path)).ok()?);
+        let data = Arc::new(load_wav(&self.links.resolve(path)).ok()?);
         self.loaded.insert(path.to_owned(), data.clone());
         Some(data)
     }
@@ -108,7 +124,7 @@ impl SampleCache {
         if let Some(sound) = self.sounds.get(path) {
             return Some(sound.clone());
         }
-        let sound = ear_sound::load(Path::new(path)).ok()?;
+        let sound = ear_sound::load(&self.links.resolve(path)).ok()?;
         self.sounds.insert(path.to_owned(), sound.clone());
         Some(sound)
     }
@@ -187,5 +203,27 @@ mod tests {
 
         cache.retain_used_by(&Patch::new());
         assert!(cache.get(&name).is_none(), "oublié, donc relu sans succès");
+    }
+
+    #[test]
+    fn a_relative_sample_is_read_from_the_project_folder() {
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 48_000,
+            bits_per_sample: 32,
+            sample_format: hound::SampleFormat::Float,
+        };
+        let path = temp_wav("relative", spec, |writer| {
+            writer.write_sample(0.5f32).unwrap()
+        });
+        let name = path.file_name().unwrap().to_str().unwrap().to_owned();
+        let mut cache = SampleCache::default();
+        assert!(cache.get(&name).is_none());
+        cache.set_links(&Links {
+            project: Some(std::env::temp_dir()),
+            library: None,
+        });
+        assert!(cache.get(&name).is_some());
+        std::fs::remove_file(&path).unwrap();
     }
 }

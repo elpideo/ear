@@ -11,11 +11,12 @@
 #![allow(semicolon_in_expressions_from_non_local_macros)]
 
 use std::num::NonZeroU32;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use ear_engine::{Engine, EngineHandle, MidiMessage, compile, engine};
 use ear_host::{forward_changes, read_meters};
-use ear_patch::{MACRO_COUNT, MacroTarget, Patch};
+use ear_patch::{Links, MACRO_COUNT, MacroTarget, Patch};
 use ear_ui::PatchEditor;
 use nih_plug::prelude::*;
 use nih_plug_egui::resizable_window::ResizableWindow;
@@ -39,6 +40,10 @@ pub struct EarParams {
     /// thread audio, qui ne voit que des graphes compilés.
     #[persist = "patch"]
     pub patch: Arc<Mutex<Patch>>,
+    /// Dossier du fichier de projet ouvert dans le plugin : d'où partent les
+    /// liens relatifs du patch.
+    #[persist = "project-folder"]
+    pub project_folder: Arc<Mutex<Option<PathBuf>>>,
     /// Taille de la fenêtre de l'éditeur.
     #[persist = "editor-state"]
     editor_state: Arc<EguiState>,
@@ -59,6 +64,7 @@ impl Default for EarParams {
     fn default() -> Self {
         Self {
             patch: Arc::new(Mutex::new(Patch::default_synth())),
+            project_folder: Arc::default(),
             editor_state: EguiState::from_size(1280, 720),
             macros: std::array::from_fn(|index| MacroParam {
                 value: FloatParam::new(
@@ -83,8 +89,17 @@ impl Default for Ear {
     }
 }
 
+/// Dossiers dont partent les liens de fichiers d'un patch du projet de
+/// dossier `project`.
+fn links(project: Option<PathBuf>) -> Links {
+    Links {
+        project,
+        library: Some(presets_dir().with_file_name("Sons")),
+    }
+}
+
 /// Dossier des presets de l'utilisateur.
-fn presets_dir() -> std::path::PathBuf {
+fn presets_dir() -> PathBuf {
     dirs::data_dir()
         .unwrap_or_else(std::env::temp_dir)
         .join("Ear")
@@ -215,9 +230,13 @@ impl Plugin for Ear {
                     // À l'ouverture, l'hôte fait foi : rien à lui reporter.
                     session.reported = macro_states(&patch);
                 }
-                let editor = session
-                    .editor
-                    .get_or_insert_with(|| PatchEditor::new(&patch, presets_dir()));
+                let mut folder = params.project_folder.lock();
+                let editor = session.editor.get_or_insert_with(|| {
+                    let mut editor = PatchEditor::new(&patch, presets_dir());
+                    editor.set_project_folder(folder.clone());
+                    handle.lock().set_links(editor.links());
+                    editor
+                });
                 read_meters(&handle.lock(), &patch, editor);
                 editor.set_macro_values(std::array::from_fn(|index| {
                     params.macros[index].value.unmodulated_normalized_value()
@@ -228,6 +247,14 @@ impl Plugin for Ear {
                     .min_size([640.0, 400.0])
                     .show(ctx, &params.editor_state, |ui| editor.show(ui, &mut patch))
                     .inner;
+                // Un projet ouvert ou enregistré ailleurs : les liens
+                // relatifs désignent d'autres fichiers.
+                if editor.links().project != *folder {
+                    folder.clone_from(&editor.links().project);
+                    handle.lock().set_links(editor.links());
+                    session.resync = true;
+                }
+                drop(folder);
                 forward_changes(&mut handle.lock(), &patch, &changes, &mut session.resync);
                 // Les niveaux bougent sans que rien ne soit touché : l'éditeur
                 // se redessine en continu.
@@ -254,7 +281,9 @@ impl Plugin for Ear {
         // restauré l'état : c'est ici que le patch sauvegardé est compilé.
         self.engine.set_sample_rate(buffer_config.sample_rate);
         let patch = self.params.patch.lock().clone();
-        match compile(&patch) {
+        let links = links(self.params.project_folder.lock().clone());
+        self.handle.lock().set_links(&links);
+        match compile(&patch.resolved(&links)) {
             Ok(graph) => {
                 self.engine.discard_messages();
                 self.engine.install(graph);

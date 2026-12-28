@@ -5,6 +5,7 @@
 //! répercuter sur le moteur audio.
 
 mod capture;
+mod collect;
 mod help;
 mod history;
 mod keys;
@@ -27,7 +28,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
-use ear_patch::{MACRO_COUNT, ModuleKind, NodeId, Patch, PortRef};
+use ear_patch::{LinkKind, Links, MACRO_COUNT, ModuleKind, NodeId, Patch, PortRef, link_kind};
 use egui::{Key, KeyboardShortcut, Modifiers, Ui};
 use egui_snarl::ui::{PinPlacement, SnarlStyle};
 use egui_snarl::{NodeId as SnarlId, Snarl};
@@ -165,6 +166,11 @@ pub struct PatchEditor {
     group_rename: Option<(u32, String, bool)>,
     /// Modules copiés, tels que [`Patch::to_clip`] les écrit.
     clipboard: Option<String>,
+    /// Dossiers dont partent les liens de fichiers : celui du projet, et la
+    /// bibliothèque de sons.
+    links: Links,
+    /// Archive en cours d'écriture : ce qu'il en sera dit.
+    archiving: Option<Arc<OnceLock<String>>>,
     /// Images des modules « Image », déjà lues.
     pictures: picture::Pictures,
     /// Module que le plan de travail doit montrer : son niveau, puis lui.
@@ -340,6 +346,10 @@ enum DialogPurpose {
     Sound { path: Vec<NodeId>, node: NodeId },
     /// Fichier où écrire le patch courant.
     SavePatch,
+    /// Nom et place d'une version autonome du patch.
+    Autonomous,
+    /// Archive zip à écrire.
+    Archive,
     /// Fichier où écrire le morceau : en stéréo, ou en 5.1 (WAV seulement).
     Export { surround: bool, format: SongFormat },
 }
@@ -377,6 +387,40 @@ impl SongFormat {
 pub fn typing(ctx: &egui::Context) -> bool {
     ctx.memory(|memory| memory.focused())
         .is_some_and(|id| egui::TextEdit::load_state(ctx, id).is_some())
+}
+
+/// Le fichier choisi pour une archive, finissant par « .zip ». Les autres
+/// points du nom en font partie (« morceau v1.2 »).
+fn zip_name(file: PathBuf) -> PathBuf {
+    if file
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
+    {
+        return file;
+    }
+    let mut name = file.into_os_string();
+    name.push(".zip");
+    name.into()
+}
+
+/// « 1 fichier copié », « 3 fichiers copiés ».
+fn counted(count: usize, one: &str, many: &str) -> String {
+    format!("{count} {}", if count > 1 { many } else { one })
+}
+
+/// Ce qu'on dit des fichiers qui n'ont pas été trouvés.
+fn missing_note(missing: &[PathBuf]) -> String {
+    match missing {
+        [] => String::new(),
+        [first, rest @ ..] => {
+            let others = match rest.len() {
+                0 => String::new(),
+                1 => " et un autre".to_owned(),
+                count => format!(" et {count} autres"),
+            };
+            format!(" Introuvable, resté en lien : {}{others}.", first.display())
+        }
+    }
 }
 
 /// Le patch, ou l'un de ses groupes, a un module « Sortie 5.1 ».
@@ -442,7 +486,15 @@ impl PatchEditor {
     /// `presets_dir`.
     pub fn new(patch: &Patch, presets_dir: impl Into<PathBuf>) -> Self {
         let presets_dir = presets_dir.into();
+        let links = Links {
+            project: None,
+            library: Some(presets_dir.with_file_name("Sons")),
+        };
+        let mut sounds = sound::Sounds::default();
+        sounds.set_links(&links);
         Self {
+            links,
+            archiving: None,
             path: Vec::new(),
             levels: HashMap::new(),
             scopes: HashMap::new(),
@@ -498,7 +550,7 @@ impl PatchEditor {
             audition_playhead: None,
             audition_available: false,
             audition_dirty: false,
-            sounds: sound::Sounds::default(),
+            sounds,
             sound_window: None,
             pattern_positions: HashMap::new(),
             curve_segments: HashMap::new(),
@@ -537,7 +589,8 @@ impl PatchEditor {
             let records = level
                 .node(key.1)
                 .is_some_and(|n| n.kind.records_its_sound());
-            if records && level.set_sample(key.1, Some(file.clone())).is_ok() {
+            let link = self.links.link_for(Path::new(file));
+            if records && level.set_sample(key.1, Some(link)).is_ok() {
                 // Les réglages de la prise précédente ne valent plus.
                 for param in ["offset", "length", "fade_in", "fade_out"] {
                     let _ = level.set_param(key.1, param, 0.0);
@@ -805,7 +858,34 @@ impl PatchEditor {
     /// Rattache l'éditeur au fichier `file`, où le patch est écrit tel que
     /// `saved` (session reprise au lancement, par exemple).
     pub fn set_project(&mut self, file: PathBuf, saved: Patch) {
+        self.links.project = file.parent().map(Path::to_owned);
         self.project = Some(Project { file, saved });
+    }
+
+    /// Dossiers dont partent les liens de fichiers du patch : à donner au
+    /// moteur et aux enregistreurs.
+    pub fn links(&self) -> &Links {
+        &self.links
+    }
+
+    /// Dit où est le projet sans son fichier : un plugin, dont l'hôte garde
+    /// le patch, retient ainsi d'où partent ses liens.
+    pub fn set_project_folder(&mut self, folder: Option<PathBuf>) {
+        self.links.project = folder;
+    }
+
+    /// Le patch passe d'un projet à un autre, dans le dossier `folder` : les
+    /// liens gardés pour « Annuler » continuent de mener au même endroit.
+    fn move_to(&mut self, folder: Option<PathBuf>, patch: &mut Patch) {
+        if self.links.project == folder {
+            return;
+        }
+        self.history.commit(patch);
+        let old = self.links.clone();
+        self.history
+            .rewrite(|state| state.with_absolute_links(&old));
+        *patch = patch.with_absolute_links(&old);
+        self.links.project = folder;
     }
 
     /// Nom du projet : celui de son fichier, ou « Sans titre ».
@@ -843,6 +923,12 @@ impl PatchEditor {
         }
         self.status = Some(match std::fs::write(&file, patch.to_json()) {
             Ok(()) => {
+                let folder = file.parent().map(Path::to_owned);
+                if folder != self.links.project {
+                    let old = self.links.clone();
+                    self.history
+                        .rewrite(|state| state.with_absolute_links(&old));
+                }
                 let message = format!("Projet enregistré dans {}.", file.display());
                 self.set_project(file, patch.clone());
                 message
@@ -851,9 +937,73 @@ impl PatchEditor {
         });
     }
 
+    /// « Enregistrer sous » : un patch dont un lien est relatif au projet
+    /// ne le garderait pas en changeant de place ; sa copie est autonome.
+    fn save_as(&mut self, mut file: PathBuf, patch: &mut Patch) -> Vec<Change> {
+        if file.extension().is_none() {
+            file.set_extension(PATCH_EXTENSION);
+        }
+        let moves = self.project_file() != Some(file.as_path());
+        if moves && self.links.project.is_some() && patch.has_relative_link() {
+            return self.make_autonomous(&file, patch);
+        }
+        self.write_project(file, patch);
+        Vec::new()
+    }
+
+    /// Écrit une version autonome du patch : un dossier au nom de `chosen`,
+    /// ses fichiers rassemblés dedans, et des liens relatifs. L'éditeur
+    /// passe sur cette version ; le projet d'avant n'est pas touché.
+    fn make_autonomous(&mut self, chosen: &Path, patch: &mut Patch) -> Vec<Change> {
+        let file = collect::autonomous_file(chosen, self.project_file());
+        let gathered = collect::gather(patch, &self.links, file.parent());
+        if let Err(error) = collect::write_folder(&gathered, &file) {
+            self.status = Some(format!("Version autonome impossible : {error}."));
+            return Vec::new();
+        }
+        self.history.commit(patch);
+        let old = self.links.clone();
+        self.history
+            .rewrite(|state| collect::relocate(state, &old, &gathered.copies));
+        *patch = gathered.patch.clone();
+        self.set_project(file.clone(), patch.clone());
+        self.history.commit(patch);
+        self.mirror = patch.clone();
+        let folder = file.parent().unwrap_or(Path::new("")).display();
+        self.status = Some(format!(
+            "Version autonome dans {folder} : {}.{}",
+            counted(gathered.copies.len(), "fichier copié", "fichiers copiés"),
+            missing_note(&gathered.missing)
+        ));
+        vec![Change::Structure]
+    }
+
+    /// Écrit une archive zip d'une version autonome du patch, sans toucher
+    /// au projet. Les gros sons prennent du temps : hors du fil de
+    /// l'interface.
+    fn archive(&mut self, file: PathBuf, patch: &Patch) {
+        let gathered = collect::gather(patch, &self.links, None);
+        let done = Arc::new(OnceLock::new());
+        let sender = done.clone();
+        self.status = Some(format!("Archive en cours : {}…", file.display()));
+        self.archiving = Some(done);
+        std::thread::spawn(move || {
+            let message = match collect::write_zip(&gathered, &file) {
+                Ok(()) => format!(
+                    "Archive écrite : {}.{}",
+                    file.display(),
+                    missing_note(&gathered.missing)
+                ),
+                Err(error) => format!("Archive impossible : {error}."),
+            };
+            let _ = sender.set(message);
+        });
+    }
+
     /// Commence un nouveau projet, sans fichier ; l'opération est
     /// annulable.
     pub fn new_project(&mut self, patch: &mut Patch) -> Vec<Change> {
+        self.move_to(None, patch);
         self.project = None;
         self.status = Some("Nouveau projet.".to_owned());
         self.choosing_preset = true;
@@ -914,6 +1064,15 @@ impl PatchEditor {
                     .set_title("Importer un fichier MIDI")
                     .add_filter("Fichiers MIDI", &["mid", "midi", "kar", "rmi"])
                     .pick_file(),
+                DialogPurpose::Autonomous => rfd::FileDialog::new()
+                    .set_title("Version autonome : nom du dossier à créer")
+                    .set_file_name(export_name)
+                    .save_file(),
+                DialogPurpose::Archive => rfd::FileDialog::new()
+                    .set_title("Archiver le projet")
+                    .add_filter("Archives zip", &["zip"])
+                    .set_file_name(format!("{export_name}.zip"))
+                    .save_file(),
                 DialogPurpose::SavePatch => rfd::FileDialog::new()
                     .set_title("Enregistrer le projet")
                     .add_filter(projects, &[PATCH_EXTENSION])
@@ -970,28 +1129,28 @@ impl PatchEditor {
             DialogPurpose::Sample { path, node } => {
                 // Le patch a pu changer pendant le choix : le module peut
                 // avoir disparu, et le fichier est alors ignoré.
-                let file = file.to_string_lossy().into_owned();
+                let link = self.links.link_for(&file);
                 let set = patch
                     .subpatch_mut(&path)
-                    .is_some_and(|level| level.set_sample(node, Some(file)).is_ok());
+                    .is_some_and(|level| level.set_sample(node, Some(link)).is_ok());
                 if set {
                     return vec![Change::Structure];
                 }
             }
             DialogPurpose::Image { path, node } => {
-                let file = file.to_string_lossy().into_owned();
                 // Choisie de nouveau, elle est relue : elle a pu changer.
-                self.pictures.forget(&file);
+                self.pictures.forget(&file.to_string_lossy());
+                let link = self.links.link_for(&file);
                 if let Some(level) = patch.subpatch_mut(&path) {
-                    let _ = level.set_image(node, Some(file));
+                    let _ = level.set_image(node, Some(link));
                 }
             }
             DialogPurpose::Sound { path, node } => {
                 // Un autre fichier : la bande le joue en entier, depuis son
                 // début, jusqu'à ce qu'on en décide autrement.
-                let file = file.to_string_lossy().into_owned();
+                let link = self.links.link_for(&file);
                 let set = patch.subpatch_mut(&path).is_some_and(|level| {
-                    let set = level.set_sample(node, Some(file)).is_ok();
+                    let set = level.set_sample(node, Some(link)).is_ok();
                     let _ = level.set_param(node, "offset", 0.0);
                     let _ = level.set_param(node, "length", 0.0);
                     set
@@ -1001,7 +1160,7 @@ impl PatchEditor {
                 }
             }
             DialogPurpose::RecordFolder { path, node } => {
-                let folder = file.to_string_lossy().into_owned();
+                let folder = self.links.link_for(&file);
                 if let Some(level) = patch.subpatch_mut(&path) {
                     let _ = level.set_folder(node, Some(folder));
                 }
@@ -1037,13 +1196,16 @@ impl PatchEditor {
             DialogPurpose::OpenPatch => match read(&file) {
                 Ok(new) => {
                     self.status = Some(format!("Projet « {} » ouvert.", name.unwrap_or_default()));
+                    self.move_to(file.parent().map(Path::to_owned), patch);
                     self.set_project(file, new.clone());
                     return self.load_patch(new, patch);
                 }
                 Err(error) => self.status = Some(format!("Ouverture impossible : {error}.")),
             },
             DialogPurpose::ImportMidi => return self.import_midi(&file, patch),
-            DialogPurpose::SavePatch => self.write_project(file, patch),
+            DialogPurpose::SavePatch => return self.save_as(file, patch),
+            DialogPurpose::Autonomous => return self.make_autonomous(&file, patch),
+            DialogPurpose::Archive => self.archive(zip_name(file), patch),
             DialogPurpose::Export { surround, format } => {
                 let file = file.with_extension(format.extension());
                 self.status = Some(format!("Export vers {}…", file.display()));
@@ -1102,6 +1264,7 @@ impl PatchEditor {
                     status.push_str(" Le morceau est trop long : tout n'est pas importé.");
                 }
                 self.status = Some(status);
+                self.move_to(None, patch);
                 self.project = None;
                 self.path.clear();
                 self.load_patch(import.patch, patch)
@@ -1256,6 +1419,14 @@ impl PatchEditor {
             return Vec::new();
         };
         let posed = level.paste(clip, position);
+        // Un fichier du dossier du projet reprend un lien relatif.
+        for &id in &posed {
+            level.for_each_link_of(id, &mut |_, link| {
+                if link_kind(link) == LinkKind::Absolute {
+                    *link = self.links.link_for(Path::new(link));
+                }
+            });
+        }
         if !posed.is_empty() {
             self.rebuild(patch);
             self.selected = self
@@ -1775,7 +1946,8 @@ impl PatchEditor {
     }
 
     pub fn save_preset(&mut self, name: &str, patch: &Patch) -> Result<(), PresetError> {
-        self.presets.save(name, patch)
+        self.presets
+            .save(name, &patch.with_absolute_links(&self.links))
     }
 
     /// Charge un preset à la place du patch ; l'opération est annulable.
@@ -1961,6 +2133,24 @@ impl PatchEditor {
                     self.open_dialog(DialogPurpose::SavePatch);
                     ui.close_menu();
                 }
+                ui.separator();
+                let autonomous = ui.button("Créer une version autonome…").on_hover_text(
+                    "Dans un dossier au nom du patch : ses sons dans « sounds », ses \
+                     images dans « resources », et des liens relatifs. Le dossier se \
+                     déplace d'un seul bloc ; le projet d'avant reste tel quel.",
+                );
+                if autonomous.clicked() {
+                    self.open_dialog(DialogPurpose::Autonomous);
+                    ui.close_menu();
+                }
+                let archive = ui.button("Créer une archive (.zip)…").on_hover_text(
+                    "La version autonome, dans un seul fichier à envoyer ou à ranger. \
+                     Le projet ouvert ne change pas.",
+                );
+                if archive.clicked() {
+                    self.open_dialog(DialogPurpose::Archive);
+                    ui.close_menu();
+                }
                 // L'export passe par l'hôte : l'application autonome.
                 if self.recorders.is_some() {
                     ui.separator();
@@ -2074,6 +2264,7 @@ impl PatchEditor {
         }
         // Les fichiers des bandes son arrivent en arrière-plan : une bande
         // prend alors la durée de son fichier.
+        self.sounds.set_links(&self.links);
         self.sounds.follow(patch, ui.ctx());
         if self.adopt_takes(patch) | self.adopt_sound_lengths(patch) {
             self.mirror = patch.clone();
@@ -2154,7 +2345,7 @@ impl PatchEditor {
             if copy
                 && let Some(clip) = patch
                     .subpatch(&self.path)
-                    .and_then(|level| level.to_clip(&selected))
+                    .and_then(|level| level.with_absolute_links(&self.links).to_clip(&selected))
             {
                 ui.ctx().copy_text(clip.clone());
                 self.clipboard = Some(clip);
@@ -2370,6 +2561,7 @@ impl PatchEditor {
                 listen_request: &mut listen_request,
                 pictures: &mut self.pictures,
                 clipboard: &mut self.clipboard,
+                links: &self.links,
                 ribbons: &ribbons,
                 mixers: HashMap::new(),
                 panel_slot: None,
@@ -2523,12 +2715,20 @@ impl PatchEditor {
                     .and_then(|level| level.node(id))
                     .and_then(|node| node.inner().cloned());
                 if let Some(inner) = inner {
+                    let inner = inner.with_absolute_links(&self.links);
                     self.open_dialog(DialogPurpose::ExportGroup(Box::new(inner)));
                 }
             }
             None => {}
         }
         changes.extend(self.receive_dialog(patch));
+        if let Some(message) = self.archiving.as_ref().and_then(|done| done.get()) {
+            self.status = Some(message.clone());
+            self.archiving = None;
+        } else if self.archiving.is_some() {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(100));
+        }
         // L'écoute d'une phrase : lancée ou arrêtée d'un clic, tenue à jour
         // quand le patch change, et, sans boucle, arrêtée une demi-mesure
         // après sa fin, le temps que les dernières notes s'éteignent.

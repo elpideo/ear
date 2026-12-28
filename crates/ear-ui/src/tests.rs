@@ -100,6 +100,7 @@ fn act(
         listen: None,
         listen_request: &mut None,
         pictures: &mut editor.pictures,
+        links: &editor.links,
         clipboard: &mut None,
         sounds: &crate::sound::Sounds::default(),
         sound_action: &mut None,
@@ -4345,4 +4346,65 @@ fn annotations_have_no_jack_and_their_text_is_typed_on_the_module() {
     let typed = vec![egui::Event::Text("Partie A".to_owned())];
     frame_seen(&ctx, &mut editor, &mut patch, none, typed);
     assert_eq!(patch.node(text).unwrap().comment(), "Partie A");
+}
+
+/// « Version autonome » : les fichiers rejoignent le dossier du patch, les
+/// liens deviennent relatifs, et « Annuler » continue de les trouver.
+#[test]
+fn an_autonomous_version_moves_the_editor_beside_its_files() {
+    let root = std::env::temp_dir().join(format!("ear-autonome-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("boucles")).unwrap();
+    let sound = root.join("boucles/pluie.wav");
+    std::fs::write(&sound, "son").unwrap();
+    let link = sound.to_string_lossy().into_owned();
+
+    let mut patch = Patch::new();
+    let node = patch.add_node(ModuleKind::Sampler, [0.0, 0.0]);
+    patch.set_sample(node, Some(link.clone())).unwrap();
+    let mut editor = PatchEditor::new(&patch, root.join("Presets"));
+    let original = root.join("morceau.ear");
+    editor.write_project(original.clone(), &patch);
+    let saved = std::fs::read_to_string(&original).unwrap();
+
+    let changes = editor.make_autonomous(&root.join("envoi"), &mut patch);
+    assert_eq!(changes, [Change::Structure]);
+    let folder = root.join("envoi");
+    assert_eq!(
+        editor.project_file(),
+        Some(folder.join("envoi.ear").as_path())
+    );
+    assert_eq!(editor.links().project.as_deref(), Some(folder.as_path()));
+    assert_eq!(
+        patch.node(node).unwrap().sample.as_deref(),
+        Some("sounds/pluie.wav")
+    );
+    assert!(!editor.is_modified(&patch));
+    assert!(folder.join("sounds/pluie.wav").is_file());
+    // Rien d'autre ne change.
+    assert_eq!(std::fs::read_to_string(&original).unwrap(), saved);
+
+    // Enregistré sous un autre nom, il reste autonome.
+    let changes = editor.save_as(root.join("autre.ear"), &mut patch);
+    assert_eq!(changes, [Change::Structure]);
+    assert!(root.join("autre/sounds/pluie.wav").is_file());
+    assert_eq!(
+        patch.node(node).unwrap().sample.as_deref(),
+        Some("sounds/pluie.wav")
+    );
+
+    // Un nouveau projet n'a plus de dossier : ce qu'on annule reste trouvé.
+    editor.new_project(&mut patch);
+    assert_eq!(editor.links().project, None);
+    let before = editor.history.undo().unwrap().clone();
+    let link = before.node(node).unwrap().sample.clone().unwrap();
+    assert!(editor.links().resolve(&link).is_file(), "{link}");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn an_archive_name_keeps_its_other_dots() {
+    let named = |name: &str| crate::zip_name(name.into()).to_string_lossy().into_owned();
+    assert_eq!(named("morceau v1.2"), "morceau v1.2.zip");
+    assert_eq!(named("morceau.ZIP"), "morceau.ZIP");
 }

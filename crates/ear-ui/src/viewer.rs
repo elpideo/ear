@@ -2,9 +2,10 @@
 //! appliqué au patch, qui peut le refuser.
 
 use ear_patch::{
-    Cable, KEYBOARD_OCTAVE_CENTER, MACRO_COUNT, MIXER_SLOTS, MUTE_PORT, MacroTarget,
-    ModuleCategory, ModuleKind, NodeId, PIANO_ROLL_BARS, Param, Patch, PortInfo, PortRef,
-    SEQUENCER_FIRST_STEP_PARAM, SEQUENCER_STEPS, SignalKind, ValueKind, read_program,
+    Cable, KEYBOARD_OCTAVE_CENTER, LIBRARY_PREFIX, LinkKind, MACRO_COUNT, MIXER_SLOTS, MUTE_PORT,
+    MacroTarget, ModuleCategory, ModuleKind, NodeId, PIANO_ROLL_BARS, Param, Patch, PortInfo,
+    PortRef, SEQUENCER_FIRST_STEP_PARAM, SEQUENCER_STEPS, SignalKind, ValueKind, link_kind,
+    read_program,
 };
 use egui::{Align, Color32, Layout, Painter, Pos2, Rect, Style, Ui, Vec2, pos2, vec2};
 use egui_snarl::ui::{
@@ -231,6 +232,7 @@ pub(crate) fn default_title(node: &ear_patch::Node) -> String {
         ModuleKind::Image => node.image.as_deref(),
         kind => node.sample.as_deref().filter(|_| kind.plays_sound()),
     };
+    let file = file.map(|f| f.strip_prefix(ear_patch::LIBRARY_PREFIX).unwrap_or(f));
     if let Some(name) = file.map(std::path::Path::new)
         && let Some(name) = name.file_stem().map(|name| name.to_string_lossy())
         && !name.trim().is_empty()
@@ -937,6 +939,8 @@ pub(crate) struct Viewer<'a> {
     pub listen_request: &'a mut Option<(NodeId, String)>,
     /// Modules copiés (voir [`Patch::to_clip`]), s'il y en a.
     pub pictures: &'a mut crate::picture::Pictures,
+    /// Dossiers dont partent les liens de fichiers.
+    pub links: &'a ear_patch::Links,
     pub clipboard: &'a mut Option<String>,
     /// Geste sur une prise, à faire une fois le dessin terminé.
     pub key_action: &'a mut Option<KeyAction>,
@@ -1847,10 +1851,15 @@ impl Viewer<'_> {
                 .clicked()
                 && let Some(inner) = self.patch.node(id).and_then(|n| n.inner())
             {
-                *self.status = Some(match self.modules.save(&current, inner) {
-                    Ok(()) => format!("Module « {current} » enregistré."),
-                    Err(error) => format!("Enregistrement impossible : {error}."),
-                });
+                *self.status = Some(
+                    match self
+                        .modules
+                        .save(&current, &inner.with_absolute_links(self.links))
+                    {
+                        Ok(()) => format!("Module « {current} » enregistré."),
+                        Err(error) => format!("Enregistrement impossible : {error}."),
+                    },
+                );
             }
         });
         // En bas, les entrées de contrôle du groupe, comme des prises de
@@ -2043,9 +2052,11 @@ impl Viewer<'_> {
         let mut forget = false;
         ui.horizontal(|ui| {
             let shown = match (&file, records) {
-                (Some(file), _) => std::path::Path::new(file)
-                    .file_name()
-                    .map_or(file.clone(), |name| name.to_string_lossy().into_owned()),
+                (Some(file), _) => std::path::Path::new(
+                    file.strip_prefix(LIBRARY_PREFIX).unwrap_or(file),
+                )
+                .file_name()
+                .map_or(file.clone(), |name| name.to_string_lossy().into_owned()),
                 (None, false) => "Aucun fichier".to_owned(),
                 (None, true) if opens => "Aucun son".to_owned(),
                 (None, true) => "Rien d'enregistré".to_owned(),
@@ -3045,9 +3056,10 @@ impl Viewer<'_> {
         };
         let chosen = node.image.clone();
         let size = node.program_size;
-        let picture = chosen
-            .as_deref()
-            .map(|path| self.pictures.get(ui.ctx(), path));
+        let picture = chosen.as_deref().map(|link| {
+            let path = self.links.resolve(link);
+            self.pictures.get(ui.ctx(), &path.to_string_lossy())
+        });
         let texture = match picture {
             Some(Ok(texture)) => texture,
             other => {
@@ -3151,8 +3163,119 @@ impl Viewer<'_> {
         } else if response.has_focus() {
             ui.data_mut(|d| d.insert_temp(memory, text));
         }
-        if !current.is_empty() && !std::path::Path::new(&current).is_file() {
+        if !current.is_empty() && !self.links.resolve(&current).is_file() {
             ui.colored_label(ui.visuals().warn_fg_color, "Fichier introuvable");
+        }
+    }
+
+    /// Menu « Lien » d'un module qui désigne un fichier : relatif ou absolu,
+    /// et, pour un son, la bibliothèque.
+    fn show_link_menu(&mut self, id: NodeId, ui: &mut Ui) {
+        let Some(node) = self.patch.node(id) else {
+            return;
+        };
+        let kind = node.kind;
+        let image = kind == ModuleKind::Image;
+        if !(image || kind == ModuleKind::Sampler || kind.plays_sound()) {
+            return;
+        }
+        let link = match image {
+            true => node.image.clone(),
+            false => node.sample.clone(),
+        };
+        // Un micro et un enregistreur jouent leur prise, et rien d'autre.
+        let picks = !image && (!kind.records_its_sound() || kind == ModuleKind::Sound);
+        if link.is_none() && !picks {
+            return;
+        }
+        let mut chosen = None;
+        let mut keep = None;
+        let mut picked = false;
+        ui.menu_button("Lien", |ui| {
+            if let Some(link) = &link {
+                ui.weak(link);
+                let file = self.links.resolve(link);
+                let now = link_kind(link);
+                let relative = self.links.relative(&file);
+                let choice = egui::RadioButton::new(now == LinkKind::Relative, "Relatif au projet");
+                if ui
+                    .add_enabled(relative.is_some(), choice)
+                    .on_hover_text("Le chemin part du dossier du fichier du projet.")
+                    .on_disabled_hover_text("Enregistrez d'abord le projet.")
+                    .clicked()
+                {
+                    chosen = relative;
+                    ui.close_menu();
+                }
+                if ui
+                    .radio(now == LinkKind::Absolute, "Absolu")
+                    .on_hover_text("Le chemin complet du fichier.")
+                    .clicked()
+                {
+                    chosen = Some(file.to_string_lossy().into_owned());
+                    ui.close_menu();
+                }
+                let kept = egui::Button::new("Garder dans la bibliothèque");
+                if !image
+                    && ui
+                        .add_enabled(now != LinkKind::Library && file.is_file(), kept)
+                        .on_hover_text(
+                            "Copie ce son avec les presets, et le module prend cette copie.",
+                        )
+                        .clicked()
+                {
+                    keep = Some(file);
+                    ui.close_menu();
+                }
+            } else {
+                ui.weak("Aucun fichier");
+            }
+            if picks && let Some(library) = &self.links.library {
+                ui.separator();
+                ui.menu_button("Sons de la bibliothèque", |ui| {
+                    let wav_only = kind == ModuleKind::Sampler;
+                    let names = crate::collect::library_sounds(library, wav_only);
+                    if names.is_empty() {
+                        ui.weak("Aucun son");
+                    }
+                    for name in names {
+                        if ui.button(&name).clicked() {
+                            chosen = Some(format!("{LIBRARY_PREFIX}{name}"));
+                            picked = true;
+                            ui.close_menu();
+                        }
+                    }
+                })
+                .response
+                .on_hover_text(format!("Dossier : {}", library.display()));
+            }
+        });
+        if let Some(file) = keep
+            && let Some(library) = &self.links.library
+        {
+            match crate::collect::keep_in_library(&file, library) {
+                Ok(link) => {
+                    *self.status = Some("Son gardé dans la bibliothèque.".to_owned());
+                    chosen = Some(link);
+                }
+                Err(error) => *self.status = Some(format!("Bibliothèque : {error}.")),
+            }
+        }
+        let Some(link) = chosen else {
+            return;
+        };
+        let set = match image {
+            true => self.patch.set_image(id, Some(link)),
+            false => self.patch.set_sample(id, Some(link)),
+        };
+        // Un autre son est joué en entier, depuis son début.
+        if picked && kind.plays_sound() {
+            for param in ["offset", "length"] {
+                let _ = self.patch.set_param(id, param, 0.0);
+            }
+        }
+        if set.is_ok() && !image {
+            self.changes.push(Change::Structure);
         }
     }
 
@@ -3320,6 +3443,7 @@ impl Viewer<'_> {
             if (save.clicked() || entered) && !name.trim().is_empty() {
                 let saved = self
                     .patch
+                    .with_absolute_links(self.links)
                     .node_preset(id)
                     .map_err(crate::PresetError::Patch)
                     .and_then(|preset| self.node_presets.save(&name, &preset));
@@ -3594,6 +3718,7 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
         {
             *self.browse = Some(id);
         }
+        self.show_link_menu(id, ui);
         // Les boutons d'un module coupé ou contourné restent bien visibles.
         ui.set_opacity(opacity);
         // Une annotation n'a rien à couper.
@@ -4269,7 +4394,7 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
             )
             .clicked()
         {
-            if let Some(clip) = self.patch.to_clip(&ids) {
+            if let Some(clip) = self.patch.with_absolute_links(self.links).to_clip(&ids) {
                 ui.ctx().copy_text(clip.clone());
                 *self.clipboard = Some(clip);
             }

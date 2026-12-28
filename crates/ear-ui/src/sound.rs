@@ -2,10 +2,11 @@
 //! seule et la fenêtre où l'on règle son début, sa fin et ses fondus.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use ear_patch::{Audition, AuditionSound, ModuleKind, Node, NodeId, Patch, PortRef, SoundRegion};
+use ear_patch::{
+    Audition, AuditionSound, Links, ModuleKind, Node, NodeId, Patch, PortRef, SoundRegion,
+};
 use egui::{Align2, Color32, FontId, Rect, Sense, Stroke, Ui, pos2, vec2};
 
 use crate::theme::INK;
@@ -23,6 +24,8 @@ pub(crate) struct Sounds {
     asked: HashSet<String>,
     /// Ce que les lectures finies ont rendu.
     arrived: Arc<Mutex<Vec<(String, SoundFile)>>>,
+    /// Dossiers dont partent les liens.
+    links: Links,
 }
 
 /// Fichiers des bandes son de `patch` et de ses groupes.
@@ -40,6 +43,17 @@ fn files(patch: &Patch, out: &mut HashSet<String>) {
 }
 
 impl Sounds {
+    /// Dit d'où partent les liens : ce qui a été lu est oublié, un même
+    /// lien pouvant désigner un autre fichier.
+    pub fn set_links(&mut self, links: &Links) {
+        if self.links != *links {
+            *self = Self {
+                links: links.clone(),
+                ..Self::default()
+            };
+        }
+    }
+
     /// Demande la lecture des fichiers que le patch utilise, oublie les
     /// autres et range ceux qui sont arrivés. Renvoie `true` s'il en est
     /// arrivé.
@@ -64,8 +78,9 @@ impl Sounds {
                 continue;
             }
             let (arrived, ctx) = (self.arrived.clone(), ctx.clone());
+            let path = self.links.resolve(&file);
             std::thread::spawn(move || {
-                let sound = ear_sound::load(&PathBuf::from(&file));
+                let sound = ear_sound::load(&path);
                 arrived
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())

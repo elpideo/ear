@@ -8,7 +8,7 @@ mod recorder;
 use std::collections::{HashMap, HashSet};
 
 use ear_engine::{EngineHandle, MeterLayout, flat_id_at, meter_layout};
-use ear_patch::{ModuleKind, NodeId, Patch};
+use ear_patch::{Links, ModuleKind, NodeId, Patch};
 use ear_ui::{Change, PatchEditor};
 
 pub use recorder::{Recorders, default_folder};
@@ -73,6 +73,11 @@ impl Auditioner {
             run: None,
             stale: None,
         }
+    }
+
+    /// Dit d'où partent les liens de fichiers des patchs à écouter.
+    pub fn set_links(&mut self, links: &Links) {
+        self.handle.set_links(links);
     }
 
     /// Suit ce que demande l'éditeur : lance l'écoute, la met à jour quand

@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use ear_patch::{MACRO_COUNT, MAX_VOICES, NodeId, Patch, PatchError};
+use ear_patch::{Links, MACRO_COUNT, MAX_VOICES, NodeId, Patch, PatchError};
 use rtrb::{Consumer, Producer, RingBuffer};
 
 use crate::dsp::{MAX_BLOCK, Voice};
@@ -254,7 +254,15 @@ impl EngineHandle {
     /// pour un moteur qui joue aussitôt un passage court, dont les premières
     /// notes ne doivent pas manquer.
     pub fn wait_for_instruments(&mut self) {
+        let links = self.samples.links().clone();
         self.samples = SampleCache::complete();
+        self.samples.set_links(&links);
+    }
+
+    /// Dit d'où partent les liens de fichiers des patchs à venir. À faire
+    /// suivre d'un [`EngineHandle::set_patch`].
+    pub fn set_links(&mut self, links: &Links) {
+        self.samples.set_links(links);
     }
 
     /// Change un paramètre sans recompiler. `param` est le rang du paramètre

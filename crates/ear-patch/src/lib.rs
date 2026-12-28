@@ -11,6 +11,7 @@ mod factory;
 mod form;
 mod group;
 mod instrument;
+mod links;
 mod midi_file;
 mod mixer;
 mod module;
@@ -36,6 +37,7 @@ pub use error::PatchError;
 pub use factory::factory_presets;
 pub use form::{DEFAULT_SECTION_BARS, Form, FormPart, MAX_SONG_BARS, TimeSignature, parse_form};
 pub use instrument::{INSTRUMENT_FAMILIES, INSTRUMENTS, PHRASE_SOUNDS, instrument_family};
+pub use links::{FileUse, LIBRARY_PREFIX, LinkKind, Links, link_kind};
 pub use midi_file::{MidiImport, MidiPart, MidiSong, patch_from_midi, read_midi};
 pub use mixer::MixerFace;
 pub use module::{
@@ -348,6 +350,10 @@ impl Node {
     /// Contenu d'un sous-patch ; `None` pour les autres modules.
     pub fn inner(&self) -> Option<&Patch> {
         self.inner.as_deref()
+    }
+
+    pub(crate) fn inner_mut(&mut self) -> Option<&mut Patch> {
+        self.inner.as_deref_mut()
     }
 
     /// Notes d'un piano roll, triées par début.
@@ -1171,6 +1177,10 @@ impl Patch {
 
     pub fn node(&self, id: NodeId) -> Option<&Node> {
         self.nodes.iter().find(|n| n.id == id)
+    }
+
+    pub(crate) fn nodes_mut(&mut self) -> impl Iterator<Item = &mut Node> {
+        self.nodes.iter_mut()
     }
 
     fn node_mut(&mut self, id: NodeId) -> Result<&mut Node, PatchError> {

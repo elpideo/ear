@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use ear_engine::{EngineHandle, engine};
 use ear_host::{Auditioner, Recorders, forward_changes, read_meters};
-use ear_patch::{ModuleKind, Node, Patch, PlaybackLoop, TEMPO_RANGE};
+use ear_patch::{Links, ModuleKind, Node, Patch, PlaybackLoop, TEMPO_RANGE};
 use ear_ui::{Devices, PatchEditor};
 use eframe::egui;
 use parking_lot::Mutex;
@@ -328,6 +328,9 @@ struct EarApp {
     changed_at: Option<Instant>,
     /// Écriture des enregistrements.
     recorders: Recorders,
+    /// Dossiers des liens de fichiers, tels que le moteur, l'écoute et les
+    /// enregistreurs les connaissent.
+    sent_links: Option<Links>,
     /// Ce qu'Ear a dit du dernier export, pour l'assistant qui l'a demandé.
     last_export: Option<String>,
     /// Titre donné à la fenêtre, et fichier du projet retenu.
@@ -358,6 +361,8 @@ impl EarApp {
         });
         // Moteur muet tant qu'aucune sortie n'est ouverte.
         let (handle, _) = engine(48_000.0);
+        let recorders = Recorders::new();
+        recorders.set_links(editor.links());
         Self {
             editor,
             title: String::new(),
@@ -396,7 +401,8 @@ impl EarApp {
                 remote::listen(&socket_path())
             },
             changed_at: None,
-            recorders: Recorders::new(),
+            recorders,
+            sent_links: None,
             last_export: None,
         }
     }
@@ -432,8 +438,10 @@ impl EarApp {
         self.audition = None;
         self.editor.stop_audition();
         self.opened_for = Some(wanted.clone());
-        let opened = match audio::open_output(wanted.as_deref(), surround, &self.patch, &self.feed)
-        {
+        // Le moteur neuf reçoit des chemins complets, puis, à la fin de
+        // l'image, les liens du projet.
+        let patch = self.patch.resolved(self.editor.links());
+        let opened = match audio::open_output(wanted.as_deref(), surround, &patch, &self.feed) {
             Ok(opened) => {
                 self.audio_problem = None;
                 Ok(opened)
@@ -441,7 +449,7 @@ impl EarApp {
             Err(error) if wanted.is_some() => {
                 // Sortie absente : celle du système, en le signalant.
                 self.audio_problem = Some(format!("{error} : sortie du système utilisée"));
-                audio::open_output(None, surround, &self.patch, &self.feed)
+                audio::open_output(None, surround, &patch, &self.feed)
             }
             Err(error) => Err(error),
         };
@@ -461,6 +469,7 @@ impl EarApp {
                 self.sent_loop = None;
                 self.sent_end = None;
                 self.sent_metronome = None;
+                self.sent_links = None;
                 self.output = Some(output);
             }
             Err(error) => self.audio_problem = Some(format!("Pas de son : {error}.")),
@@ -1108,6 +1117,27 @@ impl EarApp {
     }
 }
 
+impl EarApp {
+    /// Les liens de fichiers partent du dossier du projet : quand il change,
+    /// le moteur, l'écoute et les enregistreurs l'apprennent, et le patch est
+    /// recompilé avec les fichiers désignés.
+    fn follow_links(&mut self, changes: &mut Vec<ear_ui::Change>) {
+        if self.sent_links.as_ref() == Some(self.editor.links()) {
+            return;
+        }
+        let links = self.editor.links().clone();
+        self.handle.lock().set_links(&links);
+        if let Some(audition) = &mut self.audition {
+            audition.set_links(&links);
+        }
+        self.recorders.set_links(&links);
+        self.sent_links = Some(links);
+        if !changes.contains(&ear_ui::Change::Structure) {
+            changes.push(ear_ui::Change::Structure);
+        }
+    }
+}
+
 impl eframe::App for EarApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.update_devices();
@@ -1178,6 +1208,7 @@ impl eframe::App for EarApp {
                 .show(ctx, |ui| self.editor.show(ui, &mut self.patch))
                 .inner,
         );
+        self.follow_links(&mut changes);
         forward_changes(
             &mut self.handle.lock(),
             &self.patch,

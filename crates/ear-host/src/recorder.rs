@@ -17,7 +17,7 @@ use ear_engine::{
 };
 
 use crate::encode::write_sound;
-use ear_patch::Patch;
+use ear_patch::{Links, Patch};
 use ear_ui::{RecorderKey, RecorderRequest, RecorderStatus};
 
 /// Intervalle entre deux relevés : bien moins que ce que l'anneau contient.
@@ -74,6 +74,8 @@ struct Shared {
     /// Un export du morceau est en cours, et ce qu'il y a à en dire.
     exporting: bool,
     export_message: Option<String>,
+    /// Dossiers dont partent les liens de fichiers du patch.
+    links: Links,
     quit: bool,
 }
 
@@ -183,6 +185,11 @@ impl Recorders {
         shared.sample_rate = sample_rate;
     }
 
+    /// Dit d'où partent les liens de fichiers du patch.
+    pub fn set_links(&self, links: &Links) {
+        self.lock().links = links.clone();
+    }
+
     /// État de chaque enregistreur, pour l'éditeur.
     pub fn status(&self) -> HashMap<RecorderKey, RecorderStatus> {
         self.lock().status.clone()
@@ -219,16 +226,19 @@ impl Recorders {
     }
 
     /// Dossier de l'enregistreur `key`, créé au besoin.
-    fn folder(key: &RecorderKey, patch: &Patch) -> Result<PathBuf, String> {
+    fn folder(key: &RecorderKey, patch: &Patch, links: &Links) -> Result<PathBuf, String> {
         let (path, node) = key;
         let node = patch
             .subpatch(path)
             .and_then(|level| level.node(*node))
             .ok_or("enregistreur introuvable")?;
+        // Un dossier relatif sans projet ne mène nulle part de connu.
         let folder = node
             .folder
             .as_ref()
-            .map_or_else(default_folder, PathBuf::from);
+            .map(|folder| links.resolve(folder))
+            .filter(|folder| folder.is_absolute())
+            .unwrap_or_else(default_folder);
         std::fs::create_dir_all(&folder).map_err(|e| format!("dossier inaccessible : {e}"))?;
         Ok(folder)
     }
@@ -256,7 +266,11 @@ impl Recorders {
                 .and_then(|node| node.kind.recorded_channels())
                 .ok_or("enregistreur introuvable")?;
             let name = Self::file_name(&key, patch);
-            let file = free_file(&Self::folder(&key, patch)?, name.as_deref(), "prise");
+            let file = free_file(
+                &Self::folder(&key, patch, &shared.links)?,
+                name.as_deref(),
+                "prise",
+            );
             let spec = hound::WavSpec {
                 channels: channels as u16,
                 sample_rate: shared.sample_rate,
@@ -310,9 +324,9 @@ impl Recorders {
         }
         shared.exporting = true;
         let sample_rate = shared.sample_rate;
+        let patch = patch.resolved(&shared.links);
         drop(shared);
         let end = patch.song_bars().map(|bars| bars as f64 * patch.bar());
-        let patch = patch.clone();
         let shared = self.shared.clone();
         // Le rendu peut prendre plusieurs secondes : hors du fil de
         // l'interface.
@@ -330,8 +344,8 @@ impl Recorders {
     }
 
     fn render(&self, key: RecorderKey, patch: &Patch, tempo: f64) {
-        let folder = Self::folder(&key, patch);
         let mut shared = self.lock();
+        let folder = Self::folder(&key, patch, &shared.links);
         let sample_rate = shared.sample_rate;
         let status = shared.status.entry(key.clone()).or_default();
         if status.rendering {
@@ -357,8 +371,8 @@ impl Recorders {
             None => format!("Rendu de {duration} s en cours…"),
         });
         let name = Self::file_name(&key, patch);
+        let patch = patch.resolved(&shared.links);
         drop(shared);
-        let patch = patch.clone();
         let shared = self.shared.clone();
         // Le rendu peut prendre plusieurs secondes : hors du fil de
         // l'interface.

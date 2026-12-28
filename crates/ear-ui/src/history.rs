@@ -38,6 +38,15 @@ impl History {
         true
     }
 
+    /// Récrit tous les états gardés : quand le projet change de dossier,
+    /// leurs liens de fichiers doivent continuer de mener au même endroit.
+    pub fn rewrite(&mut self, change: impl Fn(&Patch) -> Patch) {
+        self.current = change(&self.current);
+        for patch in self.undo.iter_mut().chain(&mut self.redo) {
+            *patch = change(patch);
+        }
+    }
+
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }
