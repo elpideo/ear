@@ -55,10 +55,12 @@ Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
 - Glisser le fond déplace le plan de travail ; la molette sur le fond le
   grossit ou le réduit autour du pointeur (aussi : Ctrl + molette, ou
   pincer).
-- Clic droit sur un module, « Copier » (ou ⌘C / Ctrl+C quand il est seul
-  sélectionné) : le module est copié avec ses réglages, son texte, ses
-  notes, le contenu d'un groupe. « Coller » : clic droit sur le fond, ou
-  ⌘V / Ctrl+V. La copie n'a pas de câbles.
+- Clic droit sur un module, « Copier » (ou ⌘C / Ctrl+C) : les modules
+  sélectionnés sont copiés avec leurs réglages, leurs textes, leurs notes, le
+  contenu des groupes et les câbles qui les relient entre eux. « Coller » :
+  clic droit sur le fond, ou ⌘V / Ctrl+V. Les copies arrivent sélectionnées,
+  sans câble vers le reste du patch ; les panneaux et les macros ne suivent
+  pas.
 - Glisser un potentiomètre, ou tourner la molette dessus, pour le régler
   (Maj : réglage fin, double-clic : valeur par défaut). Un double-clic sur la valeur affichée dessous permet
   de la saisir au clavier (« 2k » ou « 2 kHz » pour 2 000 Hz) ; Entrée

@@ -680,4 +680,13 @@ impl<T> Snarl<T> {
                 .0
         })
     }
+
+    /// Ajout d'Ear : sélectionne ces nœuds, et eux seuls, dans la vue
+    /// dessinée dans `ui` sous `id_salt`, à partir du prochain
+    /// [`Snarl::show`].
+    pub fn set_selected_nodes(id_salt: impl Hash, ui: &mut Ui, nodes: Vec<NodeId>) {
+        let snarl_id = ui.id().with(id_salt);
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(snarl_id, SelectedNodes(nodes)));
+    }
 }

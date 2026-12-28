@@ -1798,9 +1798,10 @@ pub(crate) fn show_general_help(ui: &mut Ui) {
         "Clic droit sur le fond : ajouter un module.",
         "Glisser le fond : déplacer le plan de travail. Molette sur le fond : le grossir ou \
          le réduire autour du pointeur (aussi : Ctrl + molette, ou pincer).",
-        "Clic droit sur un module, « Copier » (ou ⌘C, Ctrl+C, quand il est seul \
-         sélectionné) : le copier avec ses réglages, son texte, ses notes. « Coller » : \
-         clic droit sur le fond, ou ⌘V (Ctrl+V). La copie n'a pas de câbles.",
+        "Clic droit sur un module, « Copier » (ou ⌘C, Ctrl+C) : copier les modules \
+         sélectionnés avec leurs réglages, leurs textes, leurs notes et les câbles qui les \
+         relient. « Coller » : clic droit sur le fond, ou ⌘V (Ctrl+V). Les copies ne sont \
+         pas câblées au reste.",
         "Glisser d'une sortie (à droite d'un module) vers une entrée (à gauche) : câbler.",
         "La hauteur d'un clavier, d'un motif, d'un séquenceur, d'un piano roll ou d'un \
          transcripteur, \

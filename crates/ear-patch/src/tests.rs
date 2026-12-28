@@ -853,9 +853,11 @@ fn a_copied_module_is_pasted_with_its_settings_and_without_its_cables() {
     patch.set_param(pattern, "transpose", 7.0).unwrap();
     patch.set_param(pattern, "cued", 1.0).unwrap();
     patch.set_cues(pattern, "2 4-5").unwrap();
-    let clip = patch.node(pattern).unwrap().to_clip();
+    let clip = patch.to_clip(&[pattern]).unwrap();
     let cables = patch.cables().len();
-    let copy = patch.paste(&clip, Some([50.0, 60.0])).unwrap();
+    let [copy] = patch.paste(&clip, Some([50.0, 60.0]))[..] else {
+        panic!("un module posé");
+    };
     assert_ne!(copy, pattern);
     let (original, pasted) = (patch.node(pattern).unwrap(), patch.node(copy).unwrap());
     assert_eq!(pasted.position, [50.0, 60.0]);
@@ -865,15 +867,58 @@ fn a_copied_module_is_pasted_with_its_settings_and_without_its_cables() {
     assert_eq!(patch.cables().len(), cables);
     assert!(patch.validate().is_ok());
     // Sans position : à côté de l'original.
-    let beside = patch.paste(&clip, None).unwrap();
+    let beside = patch.paste(&clip, None)[0];
     assert_eq!(patch.node(beside).unwrap().position, [50.0, 60.0]);
     // Un autre texte, ou un module qui ne se lit pas : rien n'est posé.
     let nodes = patch.nodes().len();
-    for text in ["c3 e3", "{}", r#"{"ear-node": {"id": 1, "kind": "rien"}}"#] {
-        assert_eq!(patch.paste(text, None), None, "{text}");
+    let broken = r#"{"ear-modules": {"nodes": [{"id": 1, "kind": "rien"}], "cables": []}}"#;
+    for text in ["c3 e3", "{}", broken] {
+        assert_eq!(patch.paste(text, None), [], "{text}");
     }
     assert_eq!(patch.nodes().len(), nodes);
     assert_eq!(Patch::from_json(&patch.to_json()).unwrap(), patch);
+}
+
+#[test]
+fn modules_copied_together_are_pasted_with_the_cables_between_them() {
+    let mut patch = Patch::default_synth();
+    let cable = patch.cables()[0].clone();
+    let both = [cable.from.node, cable.to.node];
+    let between = |patch: &Patch, nodes: &[NodeId]| {
+        let of = |port: &PortRef| nodes.iter().position(|&n| n == port.node);
+        patch
+            .cables()
+            .iter()
+            .filter_map(|c| {
+                let (from, to) = (of(&c.from)?, of(&c.to)?);
+                Some((from, c.from.port.clone(), to, c.to.port.clone()))
+            })
+            .collect::<Vec<_>>()
+    };
+    // Dans l'ordre du patch, qui est celui des copies.
+    let originals: Vec<NodeId> = patch
+        .nodes()
+        .iter()
+        .map(|n| n.id)
+        .filter(|id| both.contains(id))
+        .collect();
+    let wired = between(&patch, &originals);
+    assert!(!wired.is_empty());
+    let clip = patch.to_clip(&both).unwrap();
+    let (nodes, cables) = (patch.nodes().len(), patch.cables().len());
+    let copies = patch.paste(&clip, Some([1000.0, 500.0]));
+    assert_eq!(patch.nodes().len(), nodes + 2);
+    // Les câbles qui les reliaient, et aucun vers le reste.
+    assert_eq!(patch.cables().len(), cables + wired.len());
+    assert_eq!(between(&patch, &copies), wired);
+    // La disposition est gardée, le coin haut gauche à l'endroit donné.
+    let place = |patch: &Patch, id: NodeId| patch.node(id).unwrap().position;
+    let [a, b] = [place(&patch, originals[0]), place(&patch, originals[1])];
+    let [c, d] = [place(&patch, copies[0]), place(&patch, copies[1])];
+    assert_eq!([d[0] - c[0], d[1] - c[1]], [b[0] - a[0], b[1] - a[1]]);
+    assert_eq!([c[0].min(d[0]), c[1].min(d[1])], [1000.0, 500.0]);
+    assert!(patch.validate().is_ok());
+    assert_eq!(patch.to_clip(&[]), None);
 }
 
 #[test]

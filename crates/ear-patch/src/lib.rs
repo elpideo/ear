@@ -315,13 +315,6 @@ impl Node {
         }
     }
 
-    /// Texte du module pour le presse-papiers : lui, ses réglages, son
-    /// programme, ses notes, le contenu d'un groupe. [`Patch::paste`] le
-    /// relit.
-    pub fn to_clip(&self) -> String {
-        serde_json::json!({ CLIP_MARK: self }).to_string()
-    }
-
     /// Valeur d'un paramètre ; `None` si le module n'a pas ce paramètre.
     pub fn param(&self, id: &str) -> Option<f32> {
         self.params.get(id).copied()
@@ -517,10 +510,17 @@ pub struct Cable {
     pub to: PortRef,
 }
 
-/// Clé sous laquelle un module copié s'écrit dans le presse-papiers.
-const CLIP_MARK: &str = "ear-node";
+/// Clé sous laquelle des modules copiés s'écrivent dans le presse-papiers.
+const CLIP_MARK: &str = "ear-modules";
 /// Décalage d'un module collé sans position, pour ne pas couvrir l'original.
 const PASTE_SHIFT: f32 = 40.0;
+
+/// Ce qui passe par le presse-papiers : des modules et les câbles entre eux.
+#[derive(Serialize, Deserialize)]
+struct Clip {
+    nodes: Vec<Node>,
+    cables: Vec<Cable>,
+}
 
 /// Le graphe complet. Toute instance obtenue par les méthodes publiques ou
 /// par désérialisation est valide au sens de [`Patch::validate`].
@@ -1158,26 +1158,74 @@ impl Patch {
         id
     }
 
-    /// Pose à `position` une copie du module écrit par [`Node::to_clip`],
-    /// sans ses câbles ; sans position, un peu en dessous de là où il a été
-    /// copié. `None` si `clip` n'est pas un module, ou n'en est pas un
-    /// valide.
-    pub fn paste(&mut self, clip: &str, position: Option<[f32; 2]>) -> Option<NodeId> {
+    /// Texte de ces modules pour le presse-papiers : eux, leurs réglages,
+    /// leurs programmes, leurs notes, le contenu des groupes, et les câbles
+    /// qui les relient entre eux. [`Patch::paste`] le relit. `None` si aucun
+    /// n'est dans ce patch.
+    pub fn to_clip(&self, ids: &[NodeId]) -> Option<String> {
+        let copied = |id: NodeId| ids.contains(&id);
+        let clip = Clip {
+            nodes: self
+                .nodes
+                .iter()
+                .filter(|n| copied(n.id))
+                .cloned()
+                .collect(),
+            cables: self
+                .cables
+                .iter()
+                .filter(|c| copied(c.from.node) && copied(c.to.node))
+                .cloned()
+                .collect(),
+        };
+        (!clip.nodes.is_empty()).then(|| serde_json::json!({ CLIP_MARK: clip }).to_string())
+    }
+
+    /// Pose une copie des modules écrits par [`Patch::to_clip`], câblés entre
+    /// eux comme l'étaient les originaux, et rien avec le reste du patch.
+    /// Leur coin haut gauche va à `position`, leur disposition gardée ; sans
+    /// position, un peu en dessous de là où ils ont été copiés. Renvoie les
+    /// modules posés ; aucun, et le patch ne change pas, si `clip` n'est pas
+    /// une telle copie ou n'en est pas une valide.
+    pub fn paste(&mut self, clip: &str, position: Option<[f32; 2]>) -> Vec<NodeId> {
+        self.pasted(clip, position).unwrap_or_default()
+    }
+
+    fn pasted(&mut self, clip: &str, position: Option<[f32; 2]>) -> Option<Vec<NodeId>> {
         let mut value: serde_json::Value = serde_json::from_str(clip).ok()?;
-        let mut node: Node = serde_json::from_value(value.get_mut(CLIP_MARK)?.take()).ok()?;
-        let id = NodeId(self.next_id);
-        node.id = id;
-        let [x, y] = node.position;
-        node.position = position.unwrap_or([x + PASTE_SHIFT, y + PASTE_SHIFT]);
-        node.fill_defaults();
-        self.next_id += 1;
-        self.nodes.push(node);
-        if self.validate().is_err() {
-            self.nodes.pop();
-            self.next_id -= 1;
-            return None;
+        let clip: Clip = serde_json::from_value(value.get_mut(CLIP_MARK)?.take()).ok()?;
+        let corner = |axis: usize| {
+            let places = clip.nodes.iter().map(|node| node.position[axis]);
+            places.fold(f32::MAX, f32::min)
+        };
+        let shift = match position {
+            Some([x, y]) => [x - corner(0), y - corner(1)],
+            None => [PASTE_SHIFT; 2],
+        };
+        let mut patch = self.clone();
+        // Ancien identifiant, et celui de la copie.
+        let mut renamed: Vec<(NodeId, NodeId)> = Vec::with_capacity(clip.nodes.len());
+        for mut node in clip.nodes {
+            if renamed.iter().any(|&(old, _)| old == node.id) {
+                return None;
+            }
+            let id = NodeId(patch.next_id);
+            patch.next_id += 1;
+            renamed.push((node.id, id));
+            node.id = id;
+            node.position = [node.position[0] + shift[0], node.position[1] + shift[1]];
+            node.fill_defaults();
+            patch.nodes.push(node);
         }
-        Some(id)
+        for mut cable in clip.cables {
+            for end in [&mut cable.from, &mut cable.to] {
+                end.node = renamed.iter().find(|&&(old, _)| old == end.node)?.1;
+            }
+            patch.cables.push(cable);
+        }
+        patch.validate().ok()?;
+        *self = patch;
+        Some(renamed.into_iter().map(|(_, new)| new).collect())
     }
 
     /// Supprime un module et tous les câbles qui y sont branchés.

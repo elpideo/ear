@@ -292,7 +292,7 @@ fn a_copied_module_is_pasted_by_the_keyboard_and_can_be_undone() {
     patch.set_param(pattern, "transpose", 5.0).unwrap();
     let mut editor = editor(&patch);
     frame(&ctx, &mut editor, &mut patch);
-    let clip = patch.node(pattern).unwrap().to_clip();
+    let clip = patch.to_clip(&[pattern]).unwrap();
     // Coller : l'événement du système porte le texte du presse-papiers.
     let paste = |ctx: &egui::Context, editor: &mut PatchEditor, patch: &mut Patch, text: &str| {
         let input = egui::RawInput {
@@ -320,6 +320,47 @@ fn a_copied_module_is_pasted_by_the_keyboard_and_can_be_undone() {
     frame(&ctx, &mut editor, &mut patch);
     editor.undo(&mut patch);
     assert_eq!(patch.nodes().len(), 1);
+}
+
+#[test]
+fn a_selection_is_copied_and_pasted_with_its_cables_and_stays_selected() {
+    let mut patch = Patch::new();
+    let lfo = patch.add_node(ModuleKind::Lfo, [0.0, 0.0]);
+    let oscillator = patch.add_node(ModuleKind::Oscillator, [400.0, 0.0]);
+    patch
+        .connect(PortRef::new(lfo, "out"), PortRef::new(oscillator, "fm"))
+        .unwrap();
+    let mut editor = editor(&patch);
+    let ctx = egui::Context::default();
+    let (none, shift, command) = (Modifiers::NONE, Modifiers::SHIFT, Modifiers::COMMAND);
+    let mut seen = frame_seen(&ctx, &mut editor, &mut patch, none, Vec::new());
+    for _ in 0..2 {
+        seen = frame_seen(&ctx, &mut editor, &mut patch, none, Vec::new());
+    }
+    for node in [lfo, oscillator] {
+        let at = seen.frames[&node].min + egui::vec2(4.0, 4.0);
+        let down = vec![egui::Event::PointerMoved(at), button(at, true, shift)];
+        frame_seen(&ctx, &mut editor, &mut patch, shift, down);
+        let up = vec![button(at, false, shift)];
+        frame_seen(&ctx, &mut editor, &mut patch, shift, up);
+    }
+    let copy = vec![egui::Event::Copy];
+    frame_seen(&ctx, &mut editor, &mut patch, command, copy);
+    assert_eq!(editor.status.as_deref(), Some("2 modules copiés."));
+
+    let paste = vec![egui::Event::Paste(editor.clipboard.clone().unwrap())];
+    frame_seen(&ctx, &mut editor, &mut patch, command, paste);
+    assert_eq!(patch.nodes().len(), 4);
+    assert_eq!(patch.cables().len(), 2);
+    assert_eq!(editor.snarl.wires().count(), 2);
+    // Les copies sont sélectionnées à la place des originaux.
+    let copies: Vec<NodeId> = patch.nodes()[2..].iter().map(|n| n.id).collect();
+    let after = frame_seen(&ctx, &mut editor, &mut patch, none, Vec::new());
+    assert_eq!(after.selected, copies);
+    // Le tout s'annule d'un coup.
+    editor.undo(&mut patch);
+    assert_eq!(patch.nodes().len(), 2);
+    assert_eq!(patch.cables().len(), 1);
 }
 
 #[test]
@@ -1766,6 +1807,61 @@ fn a_click_on_another_module_drops_the_selection() {
     // Sur un autre, il la défait : ce module reste seul sélectionné.
     seen = click(nodes[2], Modifiers::NONE, &seen);
     assert_eq!(seen.selected, nodes[2..]);
+}
+
+#[test]
+fn a_module_clicked_on_its_title_is_copied_by_the_keyboard() {
+    let mut patch = Patch::new();
+    let lfo = patch.add_node(ModuleKind::Lfo, [0.0, 0.0]);
+    let mut editor = editor(&patch);
+    let ctx = egui::Context::default();
+    let none = Modifiers::NONE;
+    let mut seen = frame_seen(&ctx, &mut editor, &mut patch, none, Vec::new());
+    for _ in 0..2 {
+        seen = frame_seen(&ctx, &mut editor, &mut patch, none, Vec::new());
+    }
+    // Le titre du module, puis le libellé d'un réglage.
+    for said in [ModuleKind::Lfo.label(), "Vitesse"] {
+        let frame = seen.frames[&lfo];
+        let (_, at, _) = seen
+            .texts
+            .iter()
+            .find(|(text, at, _)| text == said && frame.contains(*at))
+            .unwrap();
+        let at = *at + egui::vec2(3.0, 5.0);
+        // Un clic sur le fond défait la sélection précédente.
+        let away = egui::pos2(2300.0, 1500.0);
+        let command = Modifiers::COMMAND;
+        for (pos, modifiers) in [(away, command), (at, none)] {
+            let down = vec![egui::Event::PointerMoved(pos), button(pos, true, modifiers)];
+            frame_seen(&ctx, &mut editor, &mut patch, modifiers, down);
+            let up = vec![button(pos, false, modifiers)];
+            frame_seen(&ctx, &mut editor, &mut patch, modifiers, up);
+        }
+        editor.status = None;
+        let copy = vec![egui::Event::Copy];
+        seen = frame_seen(&ctx, &mut editor, &mut patch, command, copy);
+        assert_eq!(seen.selected, [lfo], "{said}");
+        assert_eq!(editor.status.as_deref(), Some("Module copié."), "{said}");
+    }
+    // Le titre se renomme toujours d'un double-clic (une seconde plus tard,
+    // pour qu'il ne compte pas avec les clics d'avant).
+    for _ in 0..60 {
+        frame_seen(&ctx, &mut editor, &mut patch, none, Vec::new());
+    }
+    let frame = seen.frames[&lfo];
+    let (_, at, _) = seen
+        .texts
+        .iter()
+        .find(|(text, at, _)| text == ModuleKind::Lfo.label() && frame.contains(*at))
+        .unwrap();
+    let at = *at + egui::vec2(3.0, 5.0);
+    for pressed in [true, false, true, false] {
+        let events = vec![egui::Event::PointerMoved(at), button(at, pressed, none)];
+        frame_seen(&ctx, &mut editor, &mut patch, none, events);
+    }
+    frame_seen(&ctx, &mut editor, &mut patch, none, Vec::new());
+    assert!(typing(&ctx));
 }
 
 #[test]

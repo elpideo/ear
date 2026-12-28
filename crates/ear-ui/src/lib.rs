@@ -162,7 +162,7 @@ pub struct PatchEditor {
     /// Groupe de pistes qu'on renomme : son numéro, le nom en cours de
     /// frappe, et si le champ vient de s'ouvrir.
     group_rename: Option<(u32, String, bool)>,
-    /// Module copié, tel que [`ear_patch::Node::to_clip`] l'écrit.
+    /// Modules copiés, tels que [`Patch::to_clip`] les écrit.
     clipboard: Option<String>,
     /// Module que le plan de travail doit montrer : son niveau, puis lui.
     focus: Option<(Vec<NodeId>, NodeId)>,
@@ -1224,6 +1224,33 @@ impl PatchEditor {
         self.snarl = build_snarl(patch.subpatch(&self.path).unwrap_or(patch), &self.selected);
     }
 
+    /// Colle au niveau affiché les modules copiés `clip` (voir
+    /// [`Patch::paste`]) et les sélectionne, pour qu'on les déplace ensemble.
+    /// Renvoie les modules posés.
+    fn paste(
+        &mut self,
+        clip: &str,
+        position: Option<[f32; 2]>,
+        patch: &mut Patch,
+        ui: &mut Ui,
+    ) -> Vec<NodeId> {
+        let Some(level) = patch.subpatch_mut(&self.path) else {
+            return Vec::new();
+        };
+        let posed = level.paste(clip, position);
+        if !posed.is_empty() {
+            self.rebuild(patch);
+            self.selected = self
+                .snarl
+                .node_ids()
+                .filter(|(_, node)| posed.contains(node))
+                .map(|(id, _)| id)
+                .collect();
+            Snarl::<NodeId>::set_selected_nodes(self.view_id(), ui, self.selected.clone());
+        }
+        posed
+    }
+
     /// Entre dans le sous-patch `id` du niveau affiché.
     pub fn open_subpatch(&mut self, id: NodeId, patch: &Patch) {
         self.path.push(id);
@@ -2073,7 +2100,7 @@ impl PatchEditor {
         } else if ui.input_mut(|i| i.consume_shortcut(&OPEN)) {
             self.open_dialog(DialogPurpose::OpenPatch);
         }
-        let selected: Vec<NodeId> = Snarl::<NodeId>::get_selected_nodes(self.view_id(), ui)
+        let mut selected: Vec<NodeId> = Snarl::<NodeId>::get_selected_nodes(self.view_id(), ui)
             .into_iter()
             .filter_map(|id| self.snarl.get_node(id).copied())
             .collect();
@@ -2092,7 +2119,7 @@ impl PatchEditor {
             });
             self.toggle_group(&selected, patch);
         }
-        // Copier le module sélectionné, coller le module copié : les
+        // Copier les modules sélectionnés, coller les modules copiés : les
         // raccourcis du système, hors d'un champ de texte.
         if !typing {
             let (copy, pasted) = ui.input(|i| {
@@ -2106,23 +2133,25 @@ impl PatchEditor {
                 });
                 (copy, pasted)
             });
-            let level = patch.subpatch(&self.path);
             if copy
-                && let [one] = selected[..]
-                && let Some(node) = level.and_then(|level| level.node(one))
+                && let Some(clip) = patch
+                    .subpatch(&self.path)
+                    .and_then(|level| level.to_clip(&selected))
             {
-                let clip = node.to_clip();
                 ui.ctx().copy_text(clip.clone());
                 self.clipboard = Some(clip);
-                self.status = Some("Module copié.".to_owned());
+                self.status = Some(match selected.len() {
+                    1 => "Module copié.".to_owned(),
+                    count => format!("{count} modules copiés."),
+                });
             }
-            if let Some(clip) = pasted
-                && let Some(level) = patch.subpatch_mut(&self.path)
-                && level.paste(&clip, None).is_some()
-            {
-                self.clipboard = Some(clip);
-                self.rebuild(patch);
-                changes.push(Change::Structure);
+            if let Some(clip) = pasted {
+                let posed = self.paste(&clip, None, patch, ui);
+                if !posed.is_empty() {
+                    self.clipboard = Some(clip);
+                    selected = posed;
+                    changes.push(Change::Structure);
+                }
             }
         }
         // Les lignes d'outils dans leur propre cadre : plus larges que le
@@ -2353,7 +2382,13 @@ impl PatchEditor {
             let corner = ui.cursor().min;
             canvas = ui.available_rect_before_wrap();
             viewer.jacks.start_frame();
+            // Les libellés d'un module ne se sélectionnent pas : sinon ils
+            // prennent le clic, et cliquer sur un titre ne sélectionne pas le
+            // module, que ⌘C ne peut alors pas copier.
+            let selectable = ui.style().interaction.selectable_labels;
+            ui.style_mut().interaction.selectable_labels = false;
             self.snarl.show(&mut viewer, &style, &view, ui);
+            ui.style_mut().interaction.selectable_labels = selectable;
             viewer.draw_panels();
             // La cible, par-dessus le coin du plan de travail : la vue
             // revient sur l'ensemble des modules.
@@ -2453,6 +2488,14 @@ impl PatchEditor {
         }
         match group_action {
             Some(viewer::GroupAction::Group(ids)) => changes.extend(self.group(&ids, patch)),
+            Some(viewer::GroupAction::Paste(position)) => {
+                let clip = self.clipboard.clone().unwrap_or_default();
+                if self.paste(&clip, Some(position), patch, ui).is_empty() {
+                    self.status = Some("Ces modules ne peuvent pas être collés ici.".to_owned());
+                } else {
+                    changes.push(Change::Structure);
+                }
+            }
             Some(viewer::GroupAction::Ungroup(id)) => changes.extend(self.ungroup(id, patch)),
             Some(viewer::GroupAction::Export(id)) => {
                 let inner = patch

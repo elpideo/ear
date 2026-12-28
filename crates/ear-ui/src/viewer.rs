@@ -925,7 +925,7 @@ pub(crate) struct Viewer<'a> {
     pub listen: Option<Option<Listened>>,
     /// Phrase dont l'écoute est à lancer ou à arrêter : son module, son nom.
     pub listen_request: &'a mut Option<(NodeId, String)>,
-    /// Module copié (voir [`ear_patch::Node::to_clip`]), s'il y en a un.
+    /// Modules copiés (voir [`Patch::to_clip`]), s'il y en a.
     pub clipboard: &'a mut Option<String>,
     /// Geste sur une prise, à faire une fois le dessin terminé.
     pub key_action: &'a mut Option<KeyAction>,
@@ -1026,6 +1026,8 @@ pub(crate) enum GroupAction {
     Ungroup(NodeId),
     /// Écrire son contenu dans un fichier.
     Export(NodeId),
+    /// Coller les modules copiés à cet endroit du plan de travail.
+    Paste([f32; 2]),
 }
 
 /// Geste sur la prise au clavier.
@@ -1636,10 +1638,14 @@ impl Viewer<'_> {
         let memory = ui.id().with(("ear-title", id.0));
         let editing = ui.data(|d| d.get_temp::<String>(memory));
         let Some(mut text) = editing else {
+            // Le titre ne prend pas le clic, qui revient au module pour le
+            // sélectionner et le déplacer : seul le double-clic est lu ici.
             let response = ui
-                .add(egui::Label::new(&title).sense(egui::Sense::click()))
+                .add(egui::Label::new(&title).sense(egui::Sense::hover()))
                 .on_hover_text("Double-clic : renommer");
-            if response.double_clicked() {
+            let primary = egui::PointerButton::Primary;
+            if response.contains_pointer() && ui.input(|i| i.pointer.button_double_clicked(primary))
+            {
                 ui.data_mut(|d| d.insert_temp(memory, title));
             }
             return;
@@ -3865,19 +3871,14 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
         }
         let paste = ui
             .add_enabled(self.clipboard.is_some(), egui::Button::new("Coller"))
-            .on_hover_text("Pose ici le module copié, avec ses réglages et sans ses câbles.")
+            .on_hover_text(
+                "Pose ici les modules copiés, avec leurs réglages et les câbles qui les relient.",
+            )
             .on_disabled_hover_text(
                 "Rien à coller : copiez d'abord un module, par son menu (clic droit).",
             );
         if paste.clicked() {
-            let clip = self.clipboard.clone().unwrap_or_default();
-            match self.patch.paste(&clip, Some([pos.x, pos.y])) {
-                Some(id) => {
-                    snarl.insert_node(pos, id);
-                    self.changes.push(Change::Structure);
-                }
-                None => *self.status = Some("Ce module ne peut pas être collé ici.".to_owned()),
-            }
+            *self.group_action = Some(GroupAction::Paste([pos.x, pos.y]));
             ui.close_menu();
         }
         ui.separator();
@@ -4154,16 +4155,19 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
         ui.separator();
         self.show_panel_menu(id, &ids, ui);
         ui.separator();
+        let label = match ids.len() {
+            1 => "Copier".to_owned(),
+            count => format!("Copier ({count} modules)"),
+        };
         if ui
-            .button("Copier")
+            .button(label)
             .on_hover_text(
-                "Copie ce module avec ses réglages. « Coller » : clic droit sur le fond, ou \
-                 Ctrl+V (⌘V).",
+                "Copie ces modules avec leurs réglages et les câbles qui les relient. \
+                 « Coller » : clic droit sur le fond, ou Ctrl+V (⌘V).",
             )
             .clicked()
         {
-            if let Some(node) = self.patch.node(id) {
-                let clip = node.to_clip();
+            if let Some(clip) = self.patch.to_clip(&ids) {
                 ui.ctx().copy_text(clip.clone());
                 *self.clipboard = Some(clip);
             }

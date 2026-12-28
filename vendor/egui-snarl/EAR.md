@@ -4,7 +4,7 @@ Copie de [egui-snarl](https://github.com/zakarumych/egui-snarl) 0.7.1
 (MIT ou Apache-2.0, voir les fichiers de licence), branchée par
 `[patch.crates-io]` dans le `Cargo.toml` du workspace.
 
-Neuf retouches, marquées « Ajout d'Ear » dans le code.
+Dix retouches, marquées « Ajout d'Ear » dans le code.
 
 `PinWireInfo::direction`. Une broche peut imposer la
 direction dans laquelle ses câbles la quittent (vers le bas, par exemple,
@@ -41,3 +41,6 @@ sélection se déplace ensemble.
 `SnarlViewer::drop_wires_on_node`. Un câble lâché sur un nœud, hors de ses
 broches, est remis au viewer : Ear ouvre ainsi le groupe sur lequel on le
 lâche. Par défaut, le câble disparaît, comme avant.
+
+`Snarl::set_selected_nodes` choisit les nœuds sélectionnés d'une vue : Ear
+sélectionne ainsi les modules qu'il vient de coller.
