@@ -6,6 +6,7 @@
 
 mod capture;
 mod collect;
+mod engrave;
 mod help;
 mod history;
 mod keys;
@@ -19,6 +20,7 @@ mod presets;
 mod ribbon;
 mod roll;
 mod scope;
+mod solfege;
 mod sound;
 mod theme;
 mod timeline;
@@ -314,6 +316,8 @@ enum HelpTopic {
     /// Gestes de l'éditeur et couleurs des broches.
     General,
     Module(ModuleKind),
+    /// Lire une partition pour l'écrire en motif.
+    Solfege,
 }
 
 /// Boîte de dialogue de fichier en cours : elle tourne dans son propre fil,
@@ -1980,17 +1984,28 @@ impl PatchEditor {
         let title = match topic {
             HelpTopic::General => "Aide".to_owned(),
             HelpTopic::Module(kind) => format!("Aide : {}", kind.label()),
+            HelpTopic::Solfege => "Aide : Solfège".to_owned(),
+        };
+        // La page de solfège, plus grande, garde sa propre taille.
+        let (id, size) = match topic {
+            HelpTopic::Solfege => ("ear-solfege", [680.0, 560.0]),
+            _ => ("ear-help", [420.0, 480.0]),
         };
         let mut open = true;
         egui::Window::new(title)
-            .id(egui::Id::new("ear-help"))
+            .id(egui::Id::new(id))
             .open(&mut open)
-            .default_size([420.0, 480.0])
+            .default_size(size)
             .resizable(true)
             .show(ui.ctx(), |ui| {
+                if topic == HelpTopic::Solfege {
+                    // Son sommaire reste en haut : elle défile elle-même.
+                    solfege::show(ui);
+                    return;
+                }
                 egui::ScrollArea::vertical().show(ui, |ui| match topic {
-                    HelpTopic::General => help::show_general_help(ui),
                     HelpTopic::Module(kind) => help::show_module_help(ui, kind),
+                    _ => help::show_general_help(ui),
                 });
             });
         if !open {
@@ -2236,16 +2251,30 @@ impl PatchEditor {
                     }),
                 };
             }
-            if ui
-                .selectable_label(self.help == Some(HelpTopic::General), "Aide")
-                .on_hover_text("Gestes de l'éditeur et couleurs des broches.")
-                .clicked()
-            {
-                self.help = match self.help {
-                    Some(HelpTopic::General) => None,
-                    _ => Some(HelpTopic::General),
-                };
-            }
+            ui.menu_button("Aide", |ui| {
+                for (topic, name, hint) in [
+                    (
+                        HelpTopic::General,
+                        "Gestes et broches",
+                        "Gestes de l'éditeur et couleurs des broches.",
+                    ),
+                    (
+                        HelpTopic::Solfege,
+                        "Solfège",
+                        "Lire une partition : chaque signe, et comment l'écrire dans un motif.",
+                    ),
+                ] {
+                    let shown = self.help == Some(topic);
+                    if ui
+                        .selectable_label(shown, name)
+                        .on_hover_text(hint)
+                        .clicked()
+                    {
+                        self.help = (!shown).then_some(topic);
+                        ui.close_menu();
+                    }
+                }
+            });
             ui.separator();
             match &self.status {
                 Some(status) => ui.label(status),

@@ -9,8 +9,17 @@ une application autonome, et un plugin CLAP / VST3 pour les DAW.
 
 ## Utilisation
 
-Le bouton « Aide » rappelle les gestes et la couleur des broches ; le bouton
-« ? » de chaque module ouvre son aide (rôle, branchement, réglages).
+Le menu « Aide » ouvre « Gestes et broches » (les gestes de l'éditeur et la
+couleur des broches) et « Solfège » ; le bouton « ? » de chaque module ouvre son
+aide (rôle, branchement, réglages).
+
+La page « Solfège » aide à recopier une partition dans des modules « Motif » :
+chaque signe est dessiné, expliqué et accompagné de ce qu'on écrit pour lui —
+clés et noms des notes, armure et altérations, durées et silences, mesure et
+tempo, accords et voix, nuances (de *ppp*, `:v0.15`, à *fff*, `:v1`), liaisons et
+articulations, ornements, « Retenir » ou « Pressez » (module « Tempo »),
+reprises et renvois. Le sommaire du haut mène à chaque partie, et « Copier »
+prend l'exemple.
 
 - Couleur des broches : claire pour l'audio, bleu pâle pour le contrôle
   (hauteur, gate, enveloppe, LFO). Une sortie claire peut alimenter une
