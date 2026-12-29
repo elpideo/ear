@@ -293,8 +293,12 @@ autonome »).
   le régler
 - [ ] Départs : un bouton pour un seul départ ; l'ordre des pistes dans le
   script ; copier plusieurs modules avec leurs câbles
-- [ ] Tonalité et grille d'accords partagées : notes en degrés, accords
-  nommés, transposition du morceau
+- [x] Tonalité et grille d'accords partagées : la tonalité dans la barre de
+  lecture, la grille dans la frise ; dans un Motif, degrés de la tonalité
+  (`I`, `V`) et de l'accord du moment (`°1`, `°5`, `°`) ; changer la
+  tonalité transpose ce qui est écrit en degrés
+- [ ] Récrire en degrés les notes et les accords écrits par leur nom, pour
+  transposer un morceau qui n'a pas été écrit ainsi
 - [x] Chiffrage de mesure du morceau (3/4, 6/8, 7/8…), réglé dans la barre
   de lecture et gardé avec le projet
 - [ ] Changements de chiffrage en cours de morceau

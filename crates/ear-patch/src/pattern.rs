@@ -39,6 +39,10 @@
 //!   suivent la note pendant qu'elle sonne, hauteur (en demi-tons),
 //!   vibrato, volume et panoramique (voir [`crate::Expression`]) ; sur un
 //!   groupe, `[c3 e3]:vol(0..1)`, la forme le couvre d'un bout à l'autre ;
+//! - `I`, `V`, `bVII` : un degré de la tonalité du morceau, en chiffres
+//!   romains (voir [`crate::harmony`]) ; `V-12` : une octave plus bas ;
+//! - `°1`, `°3`, `°5` : la fondamentale, la tierce, la quinte de l'accord
+//!   que la grille donne à cet endroit ; `°` seul : l'accord entier ;
 //! - `$theme` : la phrase « theme » d'un module « Phrases » (voir
 //!   [`crate::phrases`]), jouée comme un groupe écrit à cet endroit ;
 //!   `$theme+12` : transposée de douze demi-tons vers le haut. Dans une
@@ -73,7 +77,8 @@ use std::sync::Arc;
 use crate::ClipNote;
 use crate::cues::CueText;
 use crate::expression::{self, Attribute, Contour, Expression, Gesture, Vibrato, WrittenVibrato};
-use crate::form::{Form, is_name_char};
+use crate::form::{Form, MAX_SONG_BARS, is_name_char};
+use crate::harmony::{Harmony, Key};
 use crate::phrases::Phrases;
 use crate::program::{BEATS_PER_BAR, ProgramError};
 
@@ -237,6 +242,145 @@ impl Pattern {
     }
 }
 
+/// Note que donne l'accord de la grille : elle n'est connue qu'une fois le
+/// motif placé dans le morceau.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Tone {
+    /// Degré de l'accord, compté depuis sa fondamentale (1) ; `None` :
+    /// l'accord entier.
+    degree: Option<u8>,
+    /// Demi-tons en plus ou en moins.
+    shift: i32,
+}
+
+/// Plus grand degré d'un accord qu'un motif peut demander : deux octaves.
+const MAX_TONE: u64 = 15;
+
+/// Motif déroulé dont des notes attendent encore leur accord.
+#[derive(Clone, Debug, Default)]
+struct Draft {
+    pattern: Pattern,
+    /// Pour chaque note du motif, l'accord qu'elle attend.
+    tones: Vec<Option<Tone>>,
+}
+
+impl Draft {
+    fn waits(&self) -> bool {
+        self.tones.iter().any(Option::is_some)
+    }
+
+    /// Ajoute à `out` la note de rang `rank`, jouée à `at` temps du début
+    /// du morceau : telle quelle, ou celles que lui donne l'accord qui y
+    /// sonne. Elle se tait où la grille écrit qu'il n'y a pas d'accord.
+    fn settle(&self, rank: usize, at: f64, harmony: &Harmony, out: &mut Vec<PatternNote>) {
+        let note = &self.pattern.notes[rank];
+        let Some(tone) = self.tones[rank] else {
+            out.push(note.clone());
+            return;
+        };
+        let Some(chord) = harmony.chord_at(at) else {
+            return;
+        };
+        let pitches = match tone.degree {
+            Some(degree) => vec![chord.degree(degree)],
+            None => chord.notes(),
+        };
+        for pitch in pitches {
+            if let Ok(pitch @ 0..=127) = u8::try_from(pitch + tone.shift) {
+                out.push(PatternNote {
+                    note: pitch,
+                    ..note.clone()
+                });
+            }
+        }
+    }
+
+    /// Le motif joué une fois, depuis `origin` temps du début du morceau.
+    fn fixed(self, harmony: &Harmony, origin: f64) -> Pattern {
+        if !self.waits() {
+            return self.pattern;
+        }
+        let mut notes = Vec::with_capacity(self.pattern.notes.len());
+        for (rank, note) in self.pattern.notes.iter().enumerate() {
+            self.settle(rank, origin + note.start, harmony, &mut notes);
+        }
+        sort(&mut notes);
+        Pattern {
+            notes,
+            ..self.pattern
+        }
+    }
+
+    /// Le motif qui tourne en boucle depuis le début du morceau : s'il suit
+    /// la grille, il se déroule jusqu'au bout du morceau de forme `form`,
+    /// ou, sans forme, jusqu'à ce que sa boucle et celle de la grille
+    /// retombent ensemble.
+    fn looped(self, harmony: &Harmony, form: Option<&Form>) -> Result<Pattern, ProgramError> {
+        if !self.waits() {
+            return Ok(self.pattern);
+        }
+        let form = form.filter(|form| !form.is_empty());
+        let cycles = match form {
+            Some(form) => form.bars(),
+            None if harmony.has_grid() => lcm(self.pattern.cycles, harmony.bars()),
+            None => self.pattern.cycles,
+        };
+        if cycles > form.map_or(MAX_CYCLES, |_| MAX_SONG_BARS) {
+            let span = self
+                .pattern
+                .notes
+                .first()
+                .map_or(0..0, |note| note.span.clone());
+            return Err(ProgramError {
+                span,
+                message: format!(
+                    "motif et grille ne retombent ensemble qu'au bout de plus de {MAX_CYCLES} mesures"
+                ),
+            });
+        }
+        let (bar, length) = (self.pattern.bar, self.pattern.length());
+        let end = cycles as f64 * bar;
+        let mut notes = Vec::new();
+        let mut turn = 0.0;
+        'song: while turn < end - EPSILON {
+            for (rank, note) in self.pattern.notes.iter().enumerate() {
+                let at = turn + note.start;
+                if at >= end - EPSILON {
+                    break;
+                }
+                if notes.len() >= MAX_SONG_NOTES {
+                    break 'song;
+                }
+                let from = notes.len();
+                self.settle(rank, at, harmony, &mut notes);
+                for placed in &mut notes[from..] {
+                    placed.start = at;
+                    placed.length = placed.length.min(end - at);
+                }
+            }
+            turn += length;
+        }
+        sort(&mut notes);
+        Ok(Pattern { notes, cycles, bar })
+    }
+}
+
+/// Range des notes par début, puis de la plus grave à la plus aiguë.
+fn sort(notes: &mut [PatternNote]) {
+    notes.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.note.cmp(&b.note)));
+}
+
+/// Ce qu'il faut du morceau pour lire un motif.
+#[derive(Clone, Copy)]
+struct Song<'a> {
+    /// Longueur d'une mesure, en temps.
+    bar: f64,
+    /// Phrases du morceau ; `None` : les appels `$nom` restent muets.
+    phrases: Option<&'a Phrases>,
+    /// Tonalité du morceau : celle des degrés `I`, `V`…
+    key: Key,
+}
+
 /// Nombre de cycles sur lesquels se déroule un motif qui contient du
 /// hasard : le tirage se répète ensuite.
 pub const RANDOM_CYCLES: u64 = 16;
@@ -349,19 +493,18 @@ fn parse_span(
     span: Range<usize>,
     seed: u64,
     drums: bool,
-    bar: f64,
-    phrases: Option<&Phrases>,
-) -> Result<Pattern, ProgramError> {
+    song: Song,
+) -> Result<Draft, ProgramError> {
     let shift = |range: Range<usize>| range.start + span.start..range.end + span.start;
-    let parsed = parse(&text[span.clone()], seed, drums, bar, phrases);
-    let mut pattern = parsed.map_err(|error| ProgramError {
+    let parsed = parse(&text[span.clone()], seed, drums, song);
+    let mut draft = parsed.map_err(|error| ProgramError {
         span: shift(error.span),
         message: error.message,
     })?;
-    for note in &mut pattern.notes {
+    for note in &mut draft.pattern.notes {
         note.span = shift(note.span.clone());
     }
-    Ok(pattern)
+    Ok(draft)
 }
 
 /// Lit un motif, par sections s'il en a. Sans forme, un motif à sections
@@ -385,22 +528,20 @@ fn arrange_with(
     form: Option<&Form>,
     phrases: Option<&Phrases>,
 ) -> Result<Pattern, ProgramError> {
-    // Un cycle dure une mesure du morceau.
-    let bar = form.map_or(f64::from(BEATS_PER_BAR), Form::bar);
+    let song = Song::of(form, phrases);
+    let bar = song.bar;
+    let none = Harmony::default();
+    let harmony = form.map_or(&none, |form| &form.harmony);
     let Some(Blocks {
         sections,
         common,
-        mut blocks,
-    }) = parse_blocks(text, seed, drums, bar, phrases)?
+        blocks,
+    }) = parse_blocks(text, seed, drums, song)?
     else {
-        return parse(text, seed, drums, bar, phrases);
+        return parse(text, seed, drums, song)?.looped(harmony, form);
     };
     let Some(form) = form.filter(|form| !form.is_empty()) else {
-        return Ok(if common.notes.is_empty() {
-            blocks.swap_remove(0)
-        } else {
-            common
-        });
+        return unsectioned(common, blocks).looped(harmony, None);
     };
     let mut notes = Vec::new();
     'song: for part in &form.parts {
@@ -412,24 +553,28 @@ fn arrange_with(
         let (start, end) = form.span(part);
         // Le texte de la section tourne jusqu'à la fin du passage.
         let mut turn = start;
-        while turn < end - EPSILON && !block.notes.is_empty() {
-            for note in &block.notes {
+        while turn < end - EPSILON && !block.pattern.notes.is_empty() {
+            for (rank, note) in block.pattern.notes.iter().enumerate() {
                 let at = turn + note.start;
                 if at >= end - EPSILON {
                     break;
                 }
-                if notes.len() == MAX_SONG_NOTES {
+                if notes.len() >= MAX_SONG_NOTES {
                     break 'song;
                 }
-                notes.push(PatternNote {
-                    start: at,
+                let from = notes.len();
+                block.settle(rank, at, harmony, &mut notes);
+                for placed in &mut notes[from..] {
+                    placed.start = at;
                     // Une note ne déborde pas sur la section suivante.
-                    length: note.length.min(end - at),
-                    ..note.clone()
-                });
+                    placed.length = placed.length.min(end - at);
+                }
             }
-            turn += block.length();
+            turn += block.pattern.length();
         }
+    }
+    if common.waits() || blocks.iter().any(Draft::waits) {
+        sort(&mut notes);
     }
     Ok(Pattern {
         notes,
@@ -438,13 +583,36 @@ fn arrange_with(
     })
 }
 
+/// Ce que joue, sans forme, un motif écrit par sections : ce qui précède la
+/// première, ou à défaut la première.
+fn unsectioned(common: Draft, mut blocks: Vec<Draft>) -> Draft {
+    if common.pattern.notes.is_empty() {
+        blocks.swap_remove(0)
+    } else {
+        common
+    }
+}
+
+impl<'a> Song<'a> {
+    /// Ce qu'on retient du morceau de forme `form` ; sans morceau, des
+    /// mesures de quatre temps en do majeur.
+    fn of(form: Option<&Form>, phrases: Option<&'a Phrases>) -> Self {
+        Self {
+            // Un cycle dure une mesure du morceau.
+            bar: form.map_or(f64::from(BEATS_PER_BAR), Form::bar),
+            phrases,
+            key: form.map_or_else(Key::default, |form| form.harmony.key()),
+        }
+    }
+}
+
 /// Textes d'un motif écrit par sections.
 struct Blocks {
     sections: Sections,
     /// Ce qui précède la première section.
-    common: Pattern,
+    common: Draft,
     /// Le texte de chaque section, dans l'ordre de `sections.blocks`.
-    blocks: Vec<Pattern>,
+    blocks: Vec<Draft>,
 }
 
 /// Lit les textes d'un motif écrit par sections ; `None` s'il n'en a pas.
@@ -452,10 +620,9 @@ fn parse_blocks(
     text: &str,
     seed: u64,
     drums: bool,
-    bar: f64,
-    phrases: Option<&Phrases>,
+    song: Song,
 ) -> Result<Option<Blocks>, ProgramError> {
-    let parse_span = |span: Range<usize>| parse_span(text, span, seed, drums, bar, phrases);
+    let parse_span = |span: Range<usize>| parse_span(text, span, seed, drums, song);
     let sections = pattern_sections(text);
     if sections.blocks.is_empty() {
         return Ok(None);
@@ -494,24 +661,37 @@ pub(crate) fn parse_cued(
 ) -> Result<(Pattern, Vec<CueText>), ProgramError> {
     let bar = form.bar();
     let phrases = with_phrases.then_some(&form.phrases);
-    let blocks = match form.is_empty() {
-        true => None,
-        false => parse_blocks(text, seed, drums, bar, phrases)?,
-    };
+    let song = Song::of(Some(form), phrases);
+    let harmony = &form.harmony;
     let Some(Blocks {
         sections,
         common,
         blocks,
-    }) = blocks
+    }) = parse_blocks(text, seed, drums, song)?
     else {
-        let pattern = arrange_with(text, seed, drums, Some(form), phrases)?;
+        // Lancé par un départ, le motif joue une fois : il lit la grille
+        // depuis son début.
+        let pattern = parse(text, seed, drums, song)?.fixed(harmony, 0.0);
         return Ok((pattern, Vec::new()));
     };
+    if form.is_empty() {
+        let pattern = unsectioned(common, blocks).fixed(harmony, 0.0);
+        return Ok((pattern, Vec::new()));
+    }
     let mut notes = Vec::new();
     let mut cycles = 0;
     // Début et longueur de chaque texte, en cycles : le commun d'abord.
     let mut places = Vec::with_capacity(blocks.len() + 1);
-    for block in std::iter::once(&common).chain(&blocks) {
+    let names = sections.blocks.iter().map(|block| Some(&block.names));
+    for (block, names) in std::iter::once(common)
+        .chain(blocks)
+        .zip(std::iter::once(None).chain(names))
+    {
+        // Le texte d'une section lit la grille comme à son premier passage.
+        let part =
+            names.and_then(|names| form.parts.iter().find(|part| names.contains(&part.name)));
+        let origin = part.map_or(0.0, |part| form.span(part).0);
+        let block = block.fixed(harmony, origin);
         let offset = cycles as f64 * bar;
         notes.extend(block.notes.iter().map(|note| PatternNote {
             start: note.start + offset,
@@ -562,18 +742,27 @@ pub fn parse_percussion(text: &str, seed: u64) -> Result<Pattern, ProgramError> 
 /// Vérifie que `text` se lit comme une phrase, de notes ou de percussions ;
 /// les phrases qu'elle appelle ne sont pas suivies.
 pub(crate) fn check_phrase(text: &str, drums: bool) -> Result<(), ProgramError> {
-    parse(text, 0, drums, f64::from(BEATS_PER_BAR), None).map(|_| ())
+    parse(text, 0, drums, Song::of(None, None)).map(|_| ())
 }
 
 /// Déroule le texte d'une phrase jouée seule, les phrases qu'elle appelle
-/// étant suivies : ce qu'en montre l'aperçu de son module.
+/// étant suivies : ce qu'en montre l'aperçu de son module. Elle est écrite
+/// en `key`, et ses notes prises à l'accord de la grille le sont à celui de
+/// cette tonalité.
 pub(crate) fn unfold_phrase(
     text: &str,
     drums: bool,
     bar: f64,
+    key: Key,
     phrases: &Phrases,
 ) -> Result<Pattern, ProgramError> {
-    parse(text, 0, drums, bar, Some(phrases))
+    let song = Song {
+        bar,
+        phrases: Some(phrases),
+        key,
+    };
+    let harmony = Harmony::new(key, "", &[], bar);
+    Ok(parse(text, 0, drums, song)?.fixed(&harmony, 0.0))
 }
 
 /// Lit un motif et trouve ses notes, en cycles, sur le nombre de cycles au
@@ -584,6 +773,7 @@ fn unfold(
     seed: u64,
     drums: bool,
     phrases: Option<&Phrases>,
+    key: Key,
 ) -> Result<Option<(Vec<Event>, u64)>, ProgramError> {
     let mut parser = Parser {
         text,
@@ -592,6 +782,7 @@ fn unfold(
         draws: 0,
         drums,
         phrases,
+        key,
         calls: 0,
         chain: Vec::new(),
         unknown: false,
@@ -638,32 +829,30 @@ fn unfold(
 
 /// Lit et déroule un motif. Avec `phrases`, les appels `$nom` jouent leur
 /// phrase, et un nom inconnu est une erreur ; sans, ils restent muets.
-fn parse(
-    text: &str,
-    seed: u64,
-    drums: bool,
-    bar: f64,
-    phrases: Option<&Phrases>,
-) -> Result<Pattern, ProgramError> {
+fn parse(text: &str, seed: u64, drums: bool, song: Song) -> Result<Draft, ProgramError> {
+    let bar = song.bar;
     let silent = Pattern {
         notes: Vec::new(),
         cycles: 1,
         bar,
     };
-    let Some((events, cycles)) = unfold(text, seed, drums, phrases)? else {
-        return Ok(silent);
+    let Some((events, cycles)) = unfold(text, seed, drums, song.phrases, song.key)? else {
+        return Ok(Draft {
+            pattern: silent,
+            tones: Vec::new(),
+        });
     };
     let beats = bar;
     // Une note longue (`:d` au-delà de 1) s'arrête à la fin de la boucle.
     let loop_end = cycles as f64;
-    let mut notes: Vec<PatternNote> = events
+    let mut notes: Vec<(PatternNote, Option<Tone>)> = events
         .into_iter()
         .map(|e| {
             let duration = e.shape.duration.unwrap_or(1.0);
             // Un coup garde la longueur de son pas.
             let end = e.start + (e.end - e.start) * if drums { 1.0 } else { duration };
             let expression = expression(&e, end, beats);
-            PatternNote {
+            let note = PatternNote {
                 start: e.start * beats,
                 length: (end.min(loop_end) - e.start) * beats,
                 note: e.note,
@@ -675,12 +864,15 @@ fn parse(
                 },
                 expression,
                 span: e.span,
-            }
+            };
+            (note, e.tone)
         })
-        .filter(|n| n.length > EPSILON)
+        .filter(|(n, _)| n.length > EPSILON)
         .collect();
-    notes.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.note.cmp(&b.note)));
-    Ok(Pattern { notes, cycles, bar })
+    notes.sort_by(|(a, _), (b, _)| a.start.total_cmp(&b.start).then(a.note.cmp(&b.note)));
+    let (notes, tones) = notes.into_iter().unzip();
+    let pattern = Pattern { notes, cycles, bar };
+    Ok(Draft { pattern, tones })
 }
 
 /// Variations de la note `event`, qui sonne jusqu'à `end` (en cycles), dans
@@ -783,6 +975,8 @@ struct Event {
     start: f64,
     end: f64,
     note: u8,
+    /// La note est celle d'un accord de la grille : `note` ne dit rien.
+    tone: Option<Tone>,
     shape: Shape,
     /// Portion, en cycles, que couvre chaque variation de `shape`, dans
     /// l'ordre de [`Shape::varies`].
@@ -825,6 +1019,8 @@ enum Term {
     /// Une note, la place de son mot et, venue d'une phrase appelée, où
     /// elle y est écrite.
     Note(u8, Range<usize>, Option<Arc<PhraseOrigin>>),
+    /// Une note de l'accord de la grille, de même.
+    Tone(Tone, Range<usize>, Option<Arc<PhraseOrigin>>),
     Rest,
     /// Pas joués l'un après l'autre dans le cycle, avec leur poids.
     Sequence(Vec<(Term, f64)>),
@@ -839,6 +1035,30 @@ enum Term {
     Choice(Vec<Term>, u64),
     /// Mise en forme de ses notes qui n'ont pas la leur.
     Shape(Box<Term>, Shape),
+}
+
+/// Retient qu'une note écrite à `at` vient de la phrase `name`, appelée à
+/// `span` et transposée de `shift` demi-tons : elle prend la place de l'appel.
+fn called(
+    origin: &mut Option<Arc<PhraseOrigin>>,
+    at: &mut Range<usize>,
+    span: &Range<usize>,
+    shift: i32,
+    name: &str,
+) {
+    // Une note d'une phrase appelée par celle-ci garde sa première origine.
+    *origin = Some(Arc::new(match origin.take() {
+        Some(inner) => PhraseOrigin {
+            shift: inner.shift + shift,
+            ..(*inner).clone()
+        },
+        None => PhraseOrigin {
+            phrase: name.to_owned(),
+            span: at.clone(),
+            shift,
+        },
+    }));
+    *at = span.clone();
 }
 
 fn gcd(a: u64, b: u64) -> u64 {
@@ -885,7 +1105,7 @@ impl Term {
     /// part.
     fn period(&self) -> u64 {
         match self {
-            Term::Note(..) | Term::Rest => 1,
+            Term::Note(..) | Term::Tone(..) | Term::Rest => 1,
             Term::Sequence(steps) => steps.iter().map(|(t, _)| t.period()).fold(1, lcm),
             Term::Stack(terms) | Term::Choice(terms, _) => {
                 terms.iter().map(Term::period).fold(1, lcm)
@@ -903,7 +1123,7 @@ impl Term {
     /// L'élément contient du hasard.
     fn is_random(&self) -> bool {
         match self {
-            Term::Note(..) | Term::Rest => false,
+            Term::Note(..) | Term::Tone(..) | Term::Rest => false,
             Term::Degrade(..) | Term::Choice(..) => true,
             Term::Sequence(steps) => steps.iter().any(|(t, _)| t.is_random()),
             Term::Stack(terms) => terms.iter().any(Term::is_random),
@@ -919,23 +1139,15 @@ impl Term {
         match self {
             Term::Rest => true,
             Term::Note(note, at, origin) => {
-                // Une note d'une phrase appelée par celle-ci garde sa
-                // première origine.
-                *origin = Some(Arc::new(match origin.take() {
-                    Some(inner) => PhraseOrigin {
-                        shift: inner.shift + shift,
-                        ..(*inner).clone()
-                    },
-                    None => PhraseOrigin {
-                        phrase: name.to_owned(),
-                        span: at.clone(),
-                        shift,
-                    },
-                }));
-                *at = span.clone();
+                called(origin, at, span, shift, name);
                 let moved = i32::from(*note) + shift;
                 *note = moved.clamp(0, 127) as u8;
                 (0..=127).contains(&moved)
+            }
+            Term::Tone(tone, at, origin) => {
+                called(origin, at, span, shift, name);
+                tone.shift += shift;
+                true
             }
             Term::Sequence(steps) => steps.iter_mut().all(|(t, _)| t.relocate(span, shift, name)),
             Term::Stack(terms) | Term::Choice(terms, _) => {
@@ -953,7 +1165,12 @@ impl Term {
         let cycles = (begin.floor() as i64)..(end.ceil() as i64);
         match self {
             Term::Rest => true,
-            Term::Note(note, span, origin) => {
+            Term::Note(_, span, origin) | Term::Tone(_, span, origin) => {
+                let (note, tone) = match self {
+                    Term::Tone(tone, ..) => (0, Some(*tone)),
+                    Term::Note(note, ..) => (*note, None),
+                    _ => (0, None),
+                };
                 for cycle in cycles {
                     let at = cycle as f64;
                     if at >= begin - EPSILON && at < end - EPSILON {
@@ -963,7 +1180,8 @@ impl Term {
                         query.out.push(Event {
                             start: at,
                             end: at + 1.0,
-                            note: *note,
+                            note,
+                            tone,
                             shape: Shape::default(),
                             extents: [(0.0, 0.0); 4],
                             span: span.clone(),
@@ -1087,6 +1305,8 @@ struct Parser<'a> {
     drums: bool,
     /// Phrases du morceau ; `None` : les appels `$nom` restent muets.
     phrases: Option<&'a Phrases>,
+    /// Tonalité du morceau.
+    key: Key,
     /// Nombre d'appels de phrases déjà suivis.
     calls: usize,
     /// Phrases en cours de lecture, de la première appelée à celle-ci.
@@ -1475,6 +1695,8 @@ impl<'a> Parser<'a> {
             }
             Some('$') => self.phrase(),
             Some(c) if self.drums && c.is_ascii_alphanumeric() => self.drum(),
+            Some('°') if !self.drums => self.tone(),
+            Some(_) if !self.drums && written_degree(self.rest()) => self.degree(),
             Some(c) if c.is_ascii_digit() => {
                 let note = self.integer(0, 127)?;
                 Ok(Term::Note(note as u8, at..self.position, None))
@@ -1506,15 +1728,7 @@ impl<'a> Parser<'a> {
         }
         let name = &text[self.position..self.position + length];
         self.position += length;
-        let mut shift = 0;
-        let sign = self.peek().filter(|c| matches!(c, '+' | '-'));
-        if let Some(sign) = sign
-            && self.rest()[1..].starts_with(|c: char| c.is_ascii_digit())
-        {
-            self.position += 1;
-            let amount = self.integer(0, 127)? as i32;
-            shift = if sign == '-' { -amount } else { amount };
-        }
+        let shift = self.shift()?;
         let span = at..self.position;
         if shift != 0 && self.drums {
             return Err(self.error(span, "une percussion ne se transpose pas"));
@@ -1542,6 +1756,7 @@ impl<'a> Parser<'a> {
             draws: self.draws,
             drums: self.drums,
             phrases: self.phrases,
+            key: self.key,
             calls: self.calls + 1,
             chain,
             unknown: false,
@@ -1560,6 +1775,80 @@ impl<'a> Parser<'a> {
             return Err(self.error(span, message));
         }
         Ok(term)
+    }
+
+    /// Transposition écrite derrière un mot, `+12` ou `-5` : ses demi-tons,
+    /// ou 0 s'il n'y en a pas.
+    fn shift(&mut self) -> Result<i32, ProgramError> {
+        let sign = self.peek().filter(|c| matches!(c, '+' | '-'));
+        match sign {
+            Some(sign) if self.rest()[1..].starts_with(|c: char| c.is_ascii_digit()) => {
+                self.position += 1;
+                let amount = self.integer(0, 127)? as i32;
+                Ok(if sign == '-' { -amount } else { amount })
+            }
+            _ => Ok(0),
+        }
+    }
+
+    /// Le mot qui finit ici n'est pas collé à des lettres ou des chiffres :
+    /// sinon ce n'est pas celui qu'on a cru lire.
+    fn ends(&self) -> bool {
+        !self
+            .rest()
+            .starts_with(|c: char| c.is_alphanumeric() || c == '#' || c == '°')
+    }
+
+    /// Degré de la tonalité, en chiffres romains : `I`, `bVII`, `V-12`.
+    /// C'est une note de sa gamme, la tonique dans l'octave 3.
+    fn degree(&mut self) -> Result<Term, ProgramError> {
+        let (at, word) = (self.position, self.word());
+        let read = crate::harmony::key_degree(self.rest());
+        if let Some((_, _, _, length)) = read {
+            self.position += length;
+        }
+        let Some((degree, alter, _, _)) = read.filter(|_| self.ends()) else {
+            let message = format!(
+                "« {} » : degré inconnu (de I à VII, comme bVII ou V-12)",
+                &self.text[word.clone()]
+            );
+            return Err(self.error(word, message));
+        };
+        let shift = self.shift()?;
+        let span = at..self.position;
+        let note = self.key.note(degree as u8 + 1) + alter + shift;
+        match u8::try_from(note) {
+            Ok(note @ 0..=127) => Ok(Term::Note(note, span, None)),
+            _ => {
+                let message = format!(
+                    "« {} » sort des notes MIDI (0 à 127)",
+                    &self.text[span.clone()]
+                );
+                Err(self.error(span, message))
+            }
+        }
+    }
+
+    /// Note de l'accord que la grille donne ici : `°1` sa fondamentale, `°3`
+    /// sa tierce, `°5-12` sa quinte une octave plus bas ; `°` seul, l'accord
+    /// entier.
+    fn tone(&mut self) -> Result<Term, ProgramError> {
+        let at = self.position;
+        self.position += '°'.len_utf8();
+        let degree = match self.peek().is_some_and(|c| c.is_ascii_digit()) {
+            true => Some(self.integer(1, MAX_TONE)? as u8),
+            false => None,
+        };
+        let shift = self.shift()?;
+        if !self.ends() {
+            let word = at..self.word().end;
+            let message = format!(
+                "« {} » : note d'accord inconnue (°1, °3, °5-12, ou ° seul)",
+                &self.text[word.clone()]
+            );
+            return Err(self.error(word, message));
+        }
+        Ok(Term::Tone(Tone { degree, shift }, at..self.position, None))
     }
 
     fn nested(
@@ -1820,12 +2109,17 @@ pub fn motif_section(
 ) -> Result<MotifSection, ProgramError> {
     let (body, names) = motif_body(text, rank);
     let bar = form.bar();
-    let read = |phrases| unfold(&text[body.clone()], seed, false, phrases);
+    let harmony = &form.harmony;
+    let key = harmony.key();
+    // Le texte lit la grille comme au premier passage de sa section.
+    let first = form.parts.iter().find(|part| names.contains(&part.name));
+    let origin = first.map_or(0.0, |part| form.span(part).0);
+    let read = |phrases| unfold(&text[body.clone()], seed, false, phrases, key);
     let found = read(Some(&form.phrases)).or_else(|_| read(None));
     let (events, cycles) = found
         .map_err(|error| {
             // Une phrase de percussions se lit, mais pas comme des notes.
-            if unfold(&text[body.clone()], seed, true, None).is_ok() {
+            if unfold(&text[body.clone()], seed, true, None, key).is_ok() {
                 return ProgramError {
                     span: body.clone(),
                     message: "des percussions : ni hauteur ni durée à régler ici".to_owned(),
@@ -1840,20 +2134,41 @@ pub fn motif_section(
     let loop_end = cycles as f64;
     let mut notes: Vec<MotifNote> = events
         .into_iter()
-        .map(|e| {
+        .flat_map(|e| {
             let duration = e.shape.duration.unwrap_or(1.0);
             let end = e.start + (e.end - e.start) * duration;
             let span = e.span.start + body.start..e.span.end + body.start;
-            MotifNote {
-                start: e.start * bar,
-                length: (end.min(loop_end) - e.start) * bar,
-                step: (e.end - e.start) * bar,
-                duration,
-                note: e.note,
-                velocity: e.shape.velocity.unwrap_or(1.0) as f32,
-                origin: e.origin.map(|origin| (*origin).clone()),
-                span,
-            }
+            // Une note d'accord : celles que la grille donne à cet endroit.
+            let pitches: Vec<i32> = match e.tone {
+                None => vec![i32::from(e.note)],
+                Some(tone) => {
+                    let chord = harmony.chord_at(origin + e.start * bar);
+                    let pitches = chord.map_or_else(Vec::new, |chord| match tone.degree {
+                        Some(degree) => vec![chord.degree(degree)],
+                        None => chord.notes(),
+                    });
+                    pitches
+                        .into_iter()
+                        .map(|pitch| pitch + tone.shift)
+                        .collect()
+                }
+            };
+            let velocity = e.shape.velocity.unwrap_or(1.0) as f32;
+            let origin = e.origin.map(|origin| (*origin).clone());
+            let (start, step) = (e.start, e.end - e.start);
+            pitches
+                .into_iter()
+                .filter_map(|pitch| u8::try_from(pitch).ok().filter(|pitch| *pitch <= 127))
+                .map(move |note| MotifNote {
+                    start: start * bar,
+                    length: (end.min(loop_end) - start) * bar,
+                    step: step * bar,
+                    duration,
+                    note,
+                    velocity,
+                    origin: origin.clone(),
+                    span: span.clone(),
+                })
         })
         .filter(|n| n.length > EPSILON)
         .collect();
@@ -1904,7 +2219,14 @@ pub fn motif_position(
 /// ni l'appel d'une phrase, ni autre chose qu'une note.
 fn written_note(text: &str, span: &Range<usize>) -> bool {
     let word = text.get(span.clone()).unwrap_or("");
-    word.starts_with(|c: char| c.is_ascii_alphanumeric())
+    word.starts_with(|c: char| c.is_ascii_alphanumeric()) && !written_degree(word)
+}
+
+/// `text` commence par un degré de la tonalité, en chiffres romains, avec
+/// ou sans altération devant : `V`, `bVII`, `#iv`.
+fn written_degree(text: &str) -> bool {
+    let name = text.strip_prefix(['b', '#']).unwrap_or(text);
+    name.starts_with(['i', 'I', 'v', 'V'])
 }
 
 /// `text`, où la note écrite à `span` devient `note` : seul ce mot change.
@@ -1986,7 +2308,9 @@ pub fn set_motif_duration(
         // un : alors le sien dit 1.
         let bare = with("");
         let (body, _) = motif_body(&bare, rank);
-        let events = unfold(&bare[body.clone()], 0, false, None).ok().flatten();
+        let events = unfold(&bare[body.clone()], 0, false, None, Key::default())
+            .ok()
+            .flatten();
         let whole = events.is_some_and(|(events, _)| {
             let here = |e: &&Event| e.span.start + body.start == span.start;
             let mut here = events.iter().filter(here).peekable();
@@ -3057,6 +3381,201 @@ mod phrase_tests {
         let pattern = parse_pattern_in("A: $theme\nB: $theme+12", 0, &form).unwrap();
         let pitches: Vec<u8> = pattern.notes.iter().map(|n| n.note).collect();
         assert_eq!(pitches, [60, 64, 72, 76, 72, 76]);
+    }
+}
+
+#[cfg(test)]
+mod harmony_tests {
+    use super::*;
+
+    /// Morceau en `key`, de grille `chords` et de forme `form`.
+    fn song(key: &str, chords: &str, form: &str) -> Form {
+        crate::check_chords(chords).unwrap();
+        let mut form = crate::parse_form(form).unwrap();
+        form.harmony = Harmony::new(key.parse().unwrap(), chords, &form.parts, form.bar());
+        form
+    }
+
+    /// (début, note) de chaque note de `text`, en temps.
+    fn notes(text: &str, form: &Form) -> Vec<(f64, u8)> {
+        let pattern = parse_pattern_in(text, 0, form).unwrap();
+        pattern.notes.iter().map(|n| (n.start, n.note)).collect()
+    }
+
+    fn pitches(text: &str, form: &Form) -> Vec<u8> {
+        notes(text, form)
+            .into_iter()
+            .map(|(_, note)| note)
+            .collect()
+    }
+
+    #[test]
+    fn roman_numerals_are_the_degrees_of_the_key() {
+        let c = song("C", "", "");
+        assert_eq!(pitches("I III V", &c), [48, 52, 55]);
+        assert_eq!(
+            pitches("i ii iii iv v vi vii", &c),
+            [48, 50, 52, 53, 55, 57, 59]
+        );
+        // Altérés, et transposés comme une phrase.
+        assert_eq!(pitches("bVII #IV V-12 I+12", &c), [58, 54, 43, 60]);
+        // Les mêmes mots suivent la tonalité.
+        assert_eq!(pitches("I III V", &song("D", "", "")), [50, 54, 57]);
+        assert_eq!(pitches("I III V", &song("Am", "", "")), [57, 60, 64]);
+        // Sans morceau : do majeur.
+        let alone = parse_pattern("[I,V] ~ III*2", 0).unwrap();
+        let alone: Vec<u8> = alone.notes.iter().map(|n| n.note).collect();
+        assert_eq!(alone, [48, 55, 52, 52]);
+        // Les modificateurs d'une note valent pour un degré.
+        let shaped = parse_pattern_in("V:v0.5:d0.5 I(3,8)", 0, &c).unwrap();
+        assert_eq!(shaped.notes[0].velocity, 0.5);
+        assert_eq!(shaped.notes[0].length, 1.0);
+        assert_eq!(shaped.notes.len(), 4);
+        assert_eq!(&"V:v0.5:d0.5 I(3,8)"[shaped.notes[0].span.clone()], "V");
+    }
+
+    #[test]
+    fn without_a_grid_the_chord_is_that_of_the_key() {
+        let a_minor = song("Am", "", "");
+        assert_eq!(pitches("°1 °3 °5 °8", &a_minor), [57, 60, 64, 69]);
+        assert_eq!(pitches("°", &a_minor), [57, 60, 64]);
+        assert_eq!(pitches("°1-12 °5+12", &a_minor), [45, 76]);
+        // Rien ne dit quand le motif reprend : il garde sa boucle.
+        assert_eq!(parse_pattern_in("<°1 °5>", 0, &a_minor).unwrap().cycles, 2);
+    }
+
+    #[test]
+    fn the_notes_of_a_chord_follow_the_grid() {
+        let grid = song("C", "C G", "");
+        // Un motif d'une mesure se déroule sur les deux de la grille.
+        assert_eq!(
+            notes("°1 °5", &grid),
+            [(0.0, 48), (2.0, 55), (4.0, 55), (6.0, 62)]
+        );
+        assert_eq!(parse_pattern_in("°1 °5", 0, &grid).unwrap().cycles, 2);
+        // Trois mesures et deux : ils retombent ensemble au bout de six.
+        let long = parse_pattern_in("<°1 °3 °5>", 0, &grid).unwrap();
+        assert_eq!(long.cycles, 6);
+        let long: Vec<u8> = long.notes.iter().map(|n| n.note).collect();
+        assert_eq!(long, [48, 59, 55, 55, 52, 62]);
+        // L'accord entier, et les notes écrites en toutes lettres avec lui.
+        assert_eq!(
+            notes("[°, c2]", &grid),
+            [
+                (0.0, 36),
+                (0.0, 48),
+                (0.0, 52),
+                (0.0, 55),
+                (4.0, 36),
+                (4.0, 55),
+                (4.0, 59),
+                (4.0, 62)
+            ]
+        );
+        // Deux accords dans la mesure : chaque note prend celui de son
+        // instant.
+        assert_eq!(
+            pitches("°1*4", &song("C", "[F G] C", "")),
+            [53, 53, 55, 55, 48, 48, 48, 48]
+        );
+        // Où la grille dit qu'il n'y a pas d'accord, elles se taisent.
+        assert_eq!(
+            notes("°1 c2", &song("C", "F ~", "")),
+            [(0.0, 53), (2.0, 36), (6.0, 36)]
+        );
+        // Une mise en forme vaut pour toutes les notes de l'accord.
+        let soft = parse_pattern_in("°:v0.5", 0, &grid).unwrap();
+        assert!(soft.notes.iter().all(|note| note.velocity == 0.5));
+        assert_eq!(soft.voices(), 3);
+    }
+
+    #[test]
+    fn in_a_song_each_section_has_its_grid() {
+        let form = song("C", "A: C Am\nB: F G7", "A@2 B@2 A@1");
+        assert_eq!(
+            notes("°1", &form),
+            [(0.0, 48), (4.0, 57), (8.0, 53), (12.0, 55), (16.0, 48)]
+        );
+        // Un motif sans section tourne sur tout le morceau.
+        assert_eq!(parse_pattern_in("°1", 0, &form).unwrap().cycles, 5);
+        // Écrit par sections, chaque texte lit la grille où il joue.
+        assert_eq!(
+            notes("A: °1 °3\nB: °7", &form),
+            [
+                (0.0, 48),
+                (2.0, 52),
+                (4.0, 57),
+                (6.0, 60),
+                (8.0, 64),
+                (12.0, 65),
+                (16.0, 48),
+                (18.0, 52)
+            ]
+        );
+        // Écrite en degrés, la grille suit la tonalité, et le motif avec elle.
+        let roman = |key| song(key, "I vi IV V", "A@4");
+        assert_eq!(pitches("°1", &roman("C")), [48, 57, 53, 55]);
+        assert_eq!(pitches("°1", &roman("D")), [50, 59, 55, 57]);
+        assert_eq!(pitches("[°1 V]", &roman("D"))[..2], [50, 57]);
+    }
+
+    #[test]
+    fn a_phrase_written_in_degrees_follows_the_grid_where_it_is_called() {
+        let mut form = song("C", "C F", "");
+        form.phrases = Phrases::from_texts(["basse: °1 °5\nair: I V"]);
+        assert_eq!(pitches("$basse", &form), [48, 55, 53, 60]);
+        assert_eq!(pitches("$basse-12", &form), [36, 43, 41, 48]);
+        assert_eq!(pitches("$air+12", &form), [60, 67]);
+        // Seule, elle joue l'accord de la tonalité.
+        let alone = form.phrases.unfold("°1 °5", 4.0, "G".parse().unwrap());
+        let alone: Vec<u8> = alone.unwrap().0.notes.iter().map(|n| n.note).collect();
+        assert_eq!(alone, [55, 62]);
+    }
+
+    #[test]
+    fn a_cued_pattern_reads_the_grid_from_the_start_of_its_text() {
+        let form = song("C", "A: C Am\nB: F G7", "A@2 B@2");
+        let (pattern, texts) = parse_cued("A: °1\nB: °1", 0, false, &form, true).unwrap();
+        let played: Vec<(f64, u8)> = pattern.notes.iter().map(|n| (n.start, n.note)).collect();
+        // Le texte commun, muet, puis celui de A et celui de B, bout à bout.
+        assert_eq!(played, [(4.0, 48), (8.0, 53)]);
+        assert_eq!(texts.len(), 3);
+        // Sans section, il joue une fois depuis le début de la grille.
+        let (pattern, _) = parse_cued("°1", 0, false, &form, true).unwrap();
+        assert_eq!(pattern.cycles, 1);
+        assert_eq!(pattern.notes[0].note, 48);
+    }
+
+    #[test]
+    fn the_editor_shows_the_notes_the_grid_gives() {
+        let form = song("C", "A: C Am\nB: F G7", "A@2 B@2");
+        let text = "A: °1 V\nB: ° e4";
+        let section = motif_section(text, 2, 0, &form).unwrap();
+        let shown: Vec<u8> = section.notes.iter().map(|n| n.note).collect();
+        assert_eq!(shown, [53, 57, 60, 64]);
+        // Un degré ne se réécrit pas à la souris : il suit la grille.
+        let span = |word: &str| text.find(word).map(|at| at..at + word.len()).unwrap();
+        assert_eq!(set_motif_pitch(text, span("°1"), 60), None);
+        assert_eq!(set_motif_pitch(text, span("V"), 60), None);
+        assert_eq!(set_motif_duration(text, 1, span("V"), 0.5), None);
+        assert!(set_motif_pitch(text, span("e4"), 60).is_some());
+    }
+
+    #[test]
+    fn mistakes_are_pointed_at() {
+        let error = |text: &str| parse_pattern(text, 0).unwrap_err();
+        assert_eq!(error("c3 VIII").span, 3..7);
+        assert!(error("c3 VIII").message.contains("degré inconnu"));
+        assert_eq!(error("Iv").span, 0..2);
+        assert_eq!(error("V2").span, 0..2);
+        assert_eq!(error("c3 °x").span, 3..6);
+        assert_eq!(error("°16").span, 2..4);
+        assert!(error("I+127").message.contains("sort des notes MIDI"));
+        // Des percussions n'ont ni degré ni accord.
+        assert!(parse_percussion("bd °", 0).is_err());
+        assert!(parse_percussion("bd V", 0).is_err());
+        // Une note reste une note : si bémol, et non un degré abaissé.
+        assert_eq!(parse_pattern("bb3 b", 0).unwrap().notes[0].note, 58);
     }
 }
 

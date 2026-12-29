@@ -92,7 +92,9 @@ impl Patch {
     /// pas.
     pub fn audition(&self, name: &str, sound: usize, looping: bool) -> Option<Audition> {
         let phrases = self.phrases();
-        let (pattern, percussion) = phrases.unfold(phrases.get(name)?, self.bar()).ok()?;
+        let (pattern, percussion) = phrases
+            .unfold(phrases.get(name)?, self.bar(), self.key())
+            .ok()?;
         let set = sound.checked_sub(crate::INSTRUMENTS.len());
         let sound = match (kits(self, &phrases).get(name), set) {
             _ if percussion => AuditionSound::Percussion(set.unwrap_or(0)),
@@ -103,6 +105,7 @@ impl Patch {
 
         let mut patch = Patch::new();
         patch.set_time_signature(self.time_signature());
+        patch.set_key(self.key());
         patch.set_tempo(self.tempo());
         let texts: Vec<String> = phrases
             .names()
@@ -174,6 +177,7 @@ impl Patch {
     pub fn note_audition(&self, note: u8) -> Option<Audition> {
         let mut patch = Patch::new();
         patch.set_time_signature(self.time_signature());
+        patch.set_key(self.key());
         patch.set_tempo(self.tempo());
         let player = patch.add_node(ModuleKind::Pattern, [0.0, 0.0]);
         let name = crate::pattern::note_name(note);

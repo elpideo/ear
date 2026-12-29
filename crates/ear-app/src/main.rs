@@ -167,6 +167,37 @@ fn signature_control(
     (wanted != signature).then_some(wanted)
 }
 
+/// Tonalité du morceau, dans la barre de lecture : un bouton qui la montre
+/// et ouvre les douze toniques, en majeur et en mineur. Renvoie la tonalité
+/// choisie si elle change.
+fn key_control(ui: &mut egui::Ui, key: ear_patch::Key) -> Option<ear_patch::Key> {
+    use ear_patch::{Key, Mode};
+    let mut wanted = key;
+    ui.menu_button(key.name(), |ui| {
+        ui.horizontal_top(|ui| {
+            for mode in Mode::ALL {
+                ui.vertical(|ui| {
+                    for tonic in 0..12 {
+                        let choice = Key::new(tonic, mode);
+                        if ui.selectable_label(choice == key, choice.name()).clicked() {
+                            wanted = choice;
+                            ui.close_menu();
+                        }
+                    }
+                });
+            }
+        });
+    })
+    .response
+    .on_hover_text(
+        "Tonalité du morceau. Ce qui est écrit en degrés la suit : dans un Motif, I, III, V \
+         (bVII, V-12) sont des notes de sa gamme ; dans la grille d'accords de la frise, \
+         I, vi, IV, V sont ses accords. La changer transpose ce qui est écrit ainsi ; les \
+         notes et les accords écrits par leur nom (c3, Am) ne bougent pas.",
+    );
+    (wanted != key).then_some(wanted)
+}
+
 /// Dossier des données d'Ear : presets, modules, session.
 fn data_dir() -> PathBuf {
     dirs::data_dir()
@@ -628,7 +659,9 @@ impl EarApp {
                     "tempo": self.patch.tempo(),
                     "playhead_beats": self.handle.lock().meters().beats(),
                     "signature": self.patch.time_signature().to_string(),
+                    "key": self.patch.key().to_string(),
                     "form": self.patch.form_text(),
+                    "chords": self.patch.chords_text(),
                     "song_bars": self.song_bars(),
                     "loop": {
                         "enabled": playback_loop.enabled,
@@ -709,6 +742,16 @@ impl EarApp {
                     self.patch
                         .set_form(form.to_owned())
                         .map_err(|e| format!("forme refusée, {e}"))?;
+                    changes.push(ear_ui::Change::Structure);
+                }
+                if let Some(key) = args["key"].as_str() {
+                    self.patch.set_key(key.parse().map_err(|e: String| e)?);
+                    changes.push(ear_ui::Change::Structure);
+                }
+                if let Some(chords) = args["chords"].as_str() {
+                    self.patch
+                        .set_chords(chords.to_owned())
+                        .map_err(|e| format!("grille refusée, {e}"))?;
                     changes.push(ear_ui::Change::Structure);
                 }
                 if let Some(bar) = args["bar"].as_u64() {
@@ -1032,6 +1075,11 @@ impl EarApp {
             if let Some(signature) = signature_control(ui, self.patch.time_signature()) {
                 self.patch.set_time_signature(signature);
                 // Motifs, piano rolls et programmes se recalent sur la mesure.
+                changes.push(ear_ui::Change::Structure);
+            }
+            if let Some(key) = key_control(ui, self.patch.key()) {
+                self.patch.set_key(key);
+                // Les motifs écrits en degrés changent de notes.
                 changes.push(ear_ui::Change::Structure);
             }
             // Pendant un programme de tempo, le tempo joué à côté du réglage.

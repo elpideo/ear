@@ -11,6 +11,7 @@ mod expression;
 mod factory;
 mod form;
 mod group;
+mod harmony;
 mod instrument;
 mod links;
 mod midi_file;
@@ -42,6 +43,7 @@ pub use expression::{
 };
 pub use factory::factory_presets;
 pub use form::{DEFAULT_SECTION_BARS, Form, FormPart, MAX_SONG_BARS, TimeSignature, parse_form};
+pub use harmony::{Chord, ChordSpan, Harmony, Key, Mode, check_chords};
 pub use instrument::{INSTRUMENT_FAMILIES, INSTRUMENTS, PHRASE_SOUNDS, instrument_family};
 pub use links::{FileUse, LIBRARY_PREFIX, LinkKind, Links, link_kind};
 pub use midi_file::{MidiImport, MidiPart, MidiSong, patch_from_midi, read_midi};
@@ -110,7 +112,9 @@ pub use tracks::{BoxSlot, TrackGroup, TrackKey, TrackStart};
 /// - 22 : modules « Texte » et « Image ».
 /// - 23 : variations écrites sur les notes d'un motif (`:b`, `:vib`, `:vol`,
 ///   `:pan`), et ses sorties « Volume » et « Panoramique ».
-pub const FORMAT_VERSION: u32 = 23;
+/// - 24 : tonalité et grille d'accords du morceau, et motifs écrits en
+///   degrés de l'une (`V`) ou de l'autre (`°5`).
+pub const FORMAT_VERSION: u32 = 24;
 
 /// Taille du champ d'un module « Texte » qui n'a pas été étiré.
 pub const TEXT_SIZE: [f32; 2] = [260.0, 70.0];
@@ -619,6 +623,13 @@ pub struct Patch {
     /// Chiffrage de mesure du morceau. Seul celui du patch principal compte.
     #[serde(default, skip_serializing_if = "TimeSignature::is_default")]
     signature: TimeSignature,
+    /// Tonalité du morceau. Seule celle du patch principal compte.
+    #[serde(default, skip_serializing_if = "Key::is_default")]
+    key: Key,
+    /// Grille d'accords du morceau, en texte (voir [`harmony`]) ; vide :
+    /// pas de grille. Seule celle du patch principal compte.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    chords: String,
     /// Ordre choisi des pistes de la frise : pour chacune, les groupes à
     /// traverser puis le module. Les autres suivent, de haut en bas. Seul
     /// celui du patch principal compte.
@@ -740,6 +751,11 @@ struct RawPatch {
     form: String,
     #[serde(default)]
     signature: TimeSignature,
+    /// Une tonalité illisible ne fait pas perdre le patch.
+    #[serde(default)]
+    key: String,
+    #[serde(default)]
+    chords: String,
     #[serde(default)]
     tracks: Vec<Vec<NodeId>>,
     #[serde(default)]
@@ -909,6 +925,11 @@ impl TryFrom<RawPatch> for Patch {
                 .unwrap_or_default(),
             signature: TimeSignature::new(raw.signature.count, raw.signature.unit)
                 .unwrap_or_default(),
+            key: raw.key.parse().unwrap_or_default(),
+            // Une grille illisible non plus.
+            chords: Some(raw.chords)
+                .filter(|chords| check_chords(chords).is_ok())
+                .unwrap_or_default(),
             tracks: raw.tracks,
             track_groups: raw.track_groups,
             launched: raw.launched,
@@ -948,6 +969,8 @@ impl Patch {
             tempo: DEFAULT_TEMPO,
             form: String::new(),
             signature: TimeSignature::default(),
+            key: Key::default(),
+            chords: String::new(),
             tracks: Vec::new(),
             track_groups: Vec::new(),
             launched: Vec::new(),
@@ -982,11 +1005,37 @@ impl Patch {
     /// jouent. Le texte est vérifié quand il est donné : il se relit
     /// toujours.
     pub fn form(&self) -> Form {
+        let form = parse_form(&self.form).unwrap_or_default();
         Form {
             signature: self.signature,
             phrases: self.phrases(),
-            ..parse_form(&self.form).unwrap_or_default()
+            harmony: Harmony::new(self.key, &self.chords, &form.parts, self.signature.bar()),
+            ..form
         }
+    }
+
+    /// Tonalité du morceau.
+    pub fn key(&self) -> Key {
+        self.key
+    }
+
+    /// Change la tonalité du morceau : ce qui est écrit en degrés la suit.
+    pub fn set_key(&mut self, key: Key) {
+        self.key = key;
+    }
+
+    /// Grille d'accords du morceau, telle qu'elle est écrite ; vide : pas
+    /// de grille.
+    pub fn chords_text(&self) -> &str {
+        &self.chords
+    }
+
+    /// Remplace la grille d'accords du morceau (vide : plus de grille). Un
+    /// texte illisible est refusé, avec la raison.
+    pub fn set_chords(&mut self, chords: String) -> Result<(), ProgramError> {
+        check_chords(&chords)?;
+        self.chords = chords;
+        Ok(())
     }
 
     /// Phrases du morceau : celles de ses modules « Phrases », ceux des

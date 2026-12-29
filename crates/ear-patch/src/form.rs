@@ -114,6 +114,8 @@ pub struct Form {
     pub signature: TimeSignature,
     /// Phrases que les motifs du morceau appellent par leur nom.
     pub phrases: crate::Phrases,
+    /// Tonalité du morceau, et sa grille d'accords déroulée sur la forme.
+    pub harmony: crate::Harmony,
 }
 
 impl Form {

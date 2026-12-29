@@ -60,7 +60,7 @@ fn unfolded(ui: &Ui, memory: egui::Id, body: &str, form: &Form) -> Unfolded {
     if let Some((_, kept)) = kept.filter(|(kept, _)| *kept == key) {
         return kept;
     }
-    let fresh = Arc::new(form.phrases.unfold(body, form.bar()));
+    let fresh = Arc::new(form.phrases.unfold(body, form.bar(), form.harmony.key()));
     ui.data_mut(|d| d.insert_temp(memory, (key, fresh.clone())));
     fresh
 }

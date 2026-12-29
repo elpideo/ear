@@ -1800,8 +1800,9 @@ impl PatchEditor {
     }
 
     /// Remplace le patch par celui que décrit `source` ; l'opération est
-    /// annulable. Le tempo, le chiffrage, la boucle de lecture et la forme
-    /// du morceau, absents du script, restent. En cas d'erreur, le patch est inchangé.
+    /// annulable. Le tempo, le chiffrage, la boucle de lecture, la forme du
+    /// morceau, sa tonalité et sa grille d'accords, absents du script,
+    /// restent. En cas d'erreur, le patch est inchangé.
     pub fn apply_script(
         &mut self,
         source: &str,
@@ -1811,6 +1812,8 @@ impl PatchEditor {
         new.set_playback_loop(patch.playback_loop());
         let _ = new.set_form(patch.form_text().to_owned());
         new.set_time_signature(patch.time_signature());
+        new.set_key(patch.key());
+        let _ = new.set_chords(patch.chords_text().to_owned());
         // Un module « Tempo » écrit dans le script garde le sien.
         if new.tempo_module().is_none() {
             new.set_tempo(patch.tempo());

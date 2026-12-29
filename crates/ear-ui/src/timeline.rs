@@ -24,6 +24,8 @@ use crate::{Change, PatchEditor};
 const GUTTER: f32 = 170.0;
 /// Hauteur de la ligne des sections.
 const HEADER: f32 = 20.0;
+/// Hauteur de la ligne des accords, quand le morceau a une grille.
+const CHORDS: f32 = 14.0;
 /// Hauteur de la règle des mesures.
 const RULER: f32 = 14.0;
 /// Hauteur d'une piste.
@@ -54,6 +56,24 @@ const FORM_SYNTAX: &str = "La forme du morceau : ses sections dans l'ordre où e
     Dans un Motif ou des Percussions, une ligne « A: » ouvre le texte que le\n\
     module joue dans la section A. Un module sans section tourne en boucle\n\
     d'un bout à l'autre.";
+
+const GRID_SYNTAX: &str = "La grille d'accords du morceau : un accord par mesure.\n\
+    \n\
+    C Am F G7\n\
+    \n\
+    C  Fa#m7  Sib   un accord, par son nom à l'anglaise ou à la française\n\
+    I  vi  bVII     ou par son degré dans la tonalité : il la suit\n\
+    [F G]           deux accords dans une mesure ; aussi : | F G | C |\n\
+    C@2  ou  C _    l'accord tient deux mesures\n\
+    C!4             quatre fois de suite\n\
+    ~               pas d'accord\n\
+    C/E             avec sa note de basse\n\
+    //              commentaire\n\
+    \n\
+    Une ligne « A: » ouvre la grille de la section A ; elle tourne jusqu'à la\n\
+    fin de la section. Dans un Motif, °1 °3 °5 jouent la fondamentale, la\n\
+    tierce et la quinte de l'accord du moment, ° seul l'accord entier.\n\
+    ⌘ + Entrée (Ctrl + Entrée) applique le texte.";
 
 /// Motif déroulé sur le morceau, et l'étendue de ses notes.
 pub(crate) struct Unfolded {
@@ -100,6 +120,7 @@ impl PatternCache {
         form_text.hash(&mut hasher);
         form.signature.hash(&mut hasher);
         form.phrases.hash(&mut hasher);
+        form.harmony.hash(&mut hasher);
         let key = hasher.finish();
         if self.unfolded.len() >= CACHED && !self.unfolded.contains_key(&key) {
             self.unfolded.clear();
@@ -610,6 +631,9 @@ struct Layout {
     bar: f64,
     tracks: usize,
     sections: bool,
+    /// Hauteur de la ligne des accords : nulle quand le morceau n'a pas de
+    /// grille.
+    chords: f32,
     /// Pistes qui attendent leur départ : la case où on le pose, en temps.
     /// C'est la division de la piste, ou la mesure quand la frise est trop
     /// petite pour la viser.
@@ -630,8 +654,13 @@ impl Layout {
         self.lanes_left() + (beats / self.bar) as f32 * self.bar_width
     }
 
+    /// Hauteur des lignes du haut : sections, accords et règle des mesures.
+    fn head(&self) -> f32 {
+        HEADER + self.chords + RULER
+    }
+
     fn row_top(&self, row: usize) -> f32 {
-        self.rect.top() + HEADER + RULER + row as f32 * ROW
+        self.rect.top() + self.head() + row as f32 * ROW
     }
 
     /// Boutons « M » et « S » de la piste `row`.
@@ -679,7 +708,7 @@ impl Layout {
         if !self.rect.contains(at) {
             return None;
         }
-        let under_top = at.y >= self.pinned.y + HEADER + RULER;
+        let under_top = at.y >= self.pinned.y + self.head();
         let row = ((at.y - self.row_top(0)) / ROW).floor();
         let row = (under_top && row >= 0.0 && (row as usize) < self.tracks).then_some(row as usize);
         if at.x < self.pinned.x + GUTTER {
@@ -717,6 +746,7 @@ impl PatchEditor {
         let before = (patch.form_text().to_owned(), patch.playback_loop());
         let groups_before = patch.track_groups().to_vec();
         self.form_field(ui, patch, &mut changes);
+        self.chords_field(ui, patch, &mut changes);
         self.rename_group(ui, patch);
         let form = patch.form();
         let shown = self.track_rows(patch);
@@ -749,9 +779,10 @@ impl PatchEditor {
         });
         let mut scroll = None;
         let mut zoomed = None;
+        let chords = if form.harmony.has_grid() { CHORDS } else { 0.0 };
         let size = vec2(
             GUTTER + bar_width * bars as f32,
-            HEADER + RULER + ROW * shown.len() as f32,
+            HEADER + chords + RULER + ROW * shown.len() as f32,
         );
         let mut clicked = None;
         let mut double_clicked = None;
@@ -804,6 +835,7 @@ impl PatchEditor {
                 bar: form.bar(),
                 tracks: shown.len(),
                 sections: !form.is_empty(),
+                chords,
                 cells: shown
                     .iter()
                     .map(|track| {
@@ -1318,6 +1350,57 @@ impl PatchEditor {
         });
     }
 
+    /// Champ où s'écrit la grille d'accords, sous la forme : elle s'applique
+    /// à ⌘ + Entrée ou en quittant le champ, si elle se lit.
+    fn chords_field(&mut self, ui: &mut Ui, patch: &mut Patch, changes: &mut Vec<Change>) {
+        let memory = ui.id().with("ear-chords");
+        let edit = memory.with("edit");
+        let applied = patch.chords_text().to_owned();
+        let mut draft = ui
+            .data(|d| d.get_temp::<String>(memory))
+            .unwrap_or_else(|| applied.clone());
+        let error = ear_patch::check_chords(&draft).err();
+        // Dans un champ de plusieurs lignes, Entrée passe à la ligne.
+        let typing = ui.memory(|m| m.has_focus(edit));
+        let entered =
+            typing && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter));
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("Grille").strong())
+                .on_hover_text(GRID_SYNTAX);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                ui.weak(format!("en {}", patch.key().name().to_lowercase()))
+                    .on_hover_text(
+                        "La tonalité du morceau, réglée dans la barre du haut : c'est elle \
+                         que suivent les accords écrits en degrés (I, vi, bVII).",
+                    );
+                if let Some(error) = &error {
+                    ui.colored_label(ui.visuals().error_fg_color, &error.message);
+                } else if draft != applied {
+                    ui.weak("⌘ + Entrée : appliquer");
+                }
+                let field = ui.add(
+                    egui::TextEdit::multiline(&mut draft)
+                        .id(edit)
+                        .font(egui::TextStyle::Monospace)
+                        .desired_rows(1)
+                        .desired_width(f32::INFINITY)
+                        .hint_text(theme::hint("vide · ex. : C Am F G7").italics()),
+                );
+                let left = field.lost_focus() || entered;
+                if left && draft != applied && patch.set_chords(draft.clone()).is_ok() {
+                    changes.push(Change::Structure);
+                }
+            });
+        });
+        ui.data_mut(|d| {
+            if draft == patch.chords_text() {
+                d.remove::<String>(memory);
+            } else {
+                d.insert_temp(memory, draft);
+            }
+        });
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn paint_timeline(
         &self,
@@ -1564,7 +1647,7 @@ impl PatchEditor {
         let top = layout.pinned.y;
         let head = Rect::from_min_max(
             pos2(layout.rect.left(), top),
-            pos2(layout.rect.right(), top + HEADER + RULER),
+            pos2(layout.rect.right(), top + layout.head()),
         );
         painter.rect_filled(head, 0.0, visuals.panel_fill);
         for (rank, part) in form.parts.iter().enumerate() {
@@ -1596,6 +1679,44 @@ impl PatchEditor {
                 Stroke::new(1.0, color.gamma_multiply(0.35)),
             );
         }
+        // Les accords de la grille, qui reprend après sa fin.
+        let song = layout.bars as f64 * beats_per_bar;
+        let turn = form.harmony.bars() as f64 * beats_per_bar;
+        let turns = if layout.chords > 0.0 && turn > 0.0 {
+            (song / turn).ceil() as u64
+        } else {
+            0
+        };
+        let spans = (0..turns).flat_map(|rank| {
+            let from = rank as f64 * turn;
+            let spans = form.harmony.spans().iter();
+            spans.map(move |span| (from + span.start, from + span.end, &span.chord))
+        });
+        for (start, end, chord) in spans {
+            let (left, right) = (layout.x_of(start), layout.x_of(end.min(song)));
+            let Some(chord) = chord.as_ref().filter(|_| start < song) else {
+                continue;
+            };
+            if right < clip.left() || left > clip.right() {
+                continue;
+            }
+            let line = Rect::from_min_max(
+                pos2(left, top + HEADER),
+                pos2(right - 1.0, top + HEADER + CHORDS),
+            );
+            painter.line_segment(
+                [line.left_top() + vec2(0.0, 2.0), line.left_bottom()],
+                Stroke::new(1.0, visuals.weak_text_color().gamma_multiply(0.6)),
+            );
+            painter.with_clip_rect(line.intersect(clip)).text(
+                line.left_center() + vec2(3.0, 0.0),
+                Align2::LEFT_CENTER,
+                chord.name(),
+                small.clone(),
+                visuals.text_color(),
+            );
+        }
+        let ruler = top + HEADER + layout.chords;
         let step = ruler_step(layout.bar_width);
         for bar in (0..layout.bars).step_by(step as usize) {
             let x = layout.x_of(bar as f64 * beats_per_bar);
@@ -1603,11 +1724,11 @@ impl PatchEditor {
                 continue;
             }
             painter.line_segment(
-                [pos2(x, top + HEADER + 2.0), pos2(x, top + HEADER + RULER)],
+                [pos2(x, ruler + 2.0), pos2(x, ruler + RULER)],
                 Stroke::new(1.0, visuals.weak_text_color().gamma_multiply(0.6)),
             );
             painter.text(
-                pos2(x + 3.0, top + HEADER + RULER / 2.0),
+                pos2(x + 3.0, ruler + RULER / 2.0),
                 Align2::LEFT_CENTER,
                 (bar + 1).to_string(),
                 small.clone(),
@@ -1616,8 +1737,8 @@ impl PatchEditor {
         }
         if let Some(looped) = looped {
             let bracket = Rect::from_min_max(
-                pos2(looped.left(), top + HEADER + RULER - 3.0),
-                pos2(looped.right(), top + HEADER + RULER),
+                pos2(looped.left(), ruler + RULER - 3.0),
+                pos2(looped.right(), ruler + RULER),
             );
             painter.rect_filled(bracket, 0.0, INK);
         }
@@ -1728,7 +1849,7 @@ impl PatchEditor {
             );
         }
         // Le coin, au-dessus de tout.
-        let corner = Rect::from_min_size(pos2(layout.pinned.x, top), vec2(GUTTER, HEADER + RULER));
+        let corner = Rect::from_min_size(pos2(layout.pinned.x, top), vec2(GUTTER, layout.head()));
         painter.rect_filled(corner, 0.0, visuals.panel_fill);
         painter.text(
             corner.left_center() + vec2(6.0, 0.0),
@@ -2449,6 +2570,71 @@ mod tests {
         assert!(drawn.has("10 mesures · 0:20"), "{:?}", drawn.texts);
         editor.undo(&mut patch);
         assert!(patch.form().is_empty());
+    }
+
+    #[test]
+    fn the_chords_are_written_under_the_form_and_shown_over_the_bars() {
+        let (mut patch, _) = song();
+        let mut editor = editor(&patch);
+        let ctx = egui::Context::default();
+        draw(&ctx, &mut editor, &mut patch, Vec::new());
+        let drawn = draw(&ctx, &mut editor, &mut patch, Vec::new());
+        assert!(!drawn.has("Am"), "{:?}", drawn.texts);
+        let tracks = drawn.find("Basse").y;
+        let field = drawn.find("vide · ex. : C Am F G7") + vec2(20.0, 5.0);
+        click(&ctx, &mut editor, &mut patch, field);
+        let enter = |modifiers| Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        // Une grille illisible : l'erreur s'affiche, rien ne s'applique.
+        draw(
+            &ctx,
+            &mut editor,
+            &mut patch,
+            vec![Event::Text("C H".to_owned())],
+        );
+        let drawn = draw(
+            &ctx,
+            &mut editor,
+            &mut patch,
+            vec![enter(Modifiers::COMMAND)],
+        );
+        assert_eq!(drawn.changes, []);
+        assert_eq!(patch.chords_text(), "");
+        // Corrigée : elle s'applique à ⌘ + Entrée, et ses accords se lisent
+        // sous les sections ; les pistes descendent d'une ligne.
+        draw(
+            &ctx,
+            &mut editor,
+            &mut patch,
+            vec![
+                Event::Key {
+                    key: egui::Key::Backspace,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                },
+                Event::Text("Am".to_owned()),
+            ],
+        );
+        let drawn = draw(
+            &ctx,
+            &mut editor,
+            &mut patch,
+            vec![enter(Modifiers::COMMAND)],
+        );
+        assert_eq!(drawn.changes, [Change::Structure]);
+        assert_eq!(patch.chords_text(), "C Am");
+        let drawn = draw(&ctx, &mut editor, &mut patch, Vec::new());
+        assert!(drawn.has("Am"), "{:?}", drawn.texts);
+        assert_eq!(drawn.find("Basse").y, tracks + CHORDS);
+        editor.undo(&mut patch);
+        assert_eq!(patch.chords_text(), "");
     }
 
     #[test]

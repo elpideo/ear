@@ -421,6 +421,44 @@ prend l'exemple.
   pas la forme et tourne en boucle d'un bout à l'autre. Arrivée à la fin du
   morceau, la lecture s'arrête, ou reprend au début avec « ⟲ Boucle » et
   « Tout ». Un morceau tient au plus 1 024 mesures.
+- Un morceau a une **tonalité** et, si on l'écrit, une **grille
+  d'accords**. La tonalité se règle par le bouton « Do majeur » de la barre
+  de lecture : les douze toniques, en majeur et en mineur. La grille
+  s'écrit dans la frise, sous la forme, un accord par mesure :
+
+  ```text
+  A: C Am F G7         // un accord par mesure
+  B: [F G] Em Am@2     // deux accords dans une mesure ; Am tient deux mesures
+  ```
+
+  Un accord s'écrit par son nom, à l'anglaise (`C`, `F#m7`, `Bb`, `C/E` avec
+  sa basse) ou à la française (`Do`, `Fa#m7`, `Sib`), ou par son degré dans
+  la tonalité (`I`, `vi`, `IV`, `V7`, `bVII` ; en minuscules, l'accord est
+  mineur). `C _` ou `C@2` le tient deux mesures, `C!4` l'écrit quatre fois,
+  `~` laisse la mesure sans accord, et `| F G | C |` vaut `[F G] C`. Une
+  ligne `A:` ouvre la grille de la section A, qui tourne jusqu'à la fin de
+  la section ; sans forme, la grille tourne en boucle. Les accords se lisent
+  dans la frise, sous les sections.
+
+  Un « Motif » écrit alors en degrés plutôt qu'en notes :
+
+  ```text
+  I III V III          // la tonique, la tierce et la quinte de la tonalité
+  °1 °3 °5 °3          // les mêmes degrés de l'accord du moment
+  °:d0.9               // l'accord entier
+  ```
+
+  `I` à `VII` sont les notes de la gamme de la tonalité (`bVII`, `#IV` pour
+  les altérer, `V-12` une octave plus bas). `°1`, `°3`, `°5`, `°7`… sont
+  celles de l'accord que la grille donne à cet endroit, comptées depuis sa
+  fondamentale, et `°` seul joue l'accord entier ; là où la grille ne dit
+  rien, c'est l'accord de la tonalité. Une basse en `°1`, un arpège en
+  `°1 °3 °5 °8` suivent ainsi la grille sans qu'on les réécrive, et changer
+  un accord change tout ce qui le joue. Changer la tonalité transpose ce
+  qui est écrit en degrés, dans la grille comme dans les motifs ; les notes
+  et les accords écrits par leur nom (`c3`, `Am`) ne bougent pas. Un module
+  « À la demande » lit la grille depuis le début de son texte, et non
+  depuis l'endroit où son départ est donné.
 - Le module **« Phrases »** garde les suites de notes qui reviennent à
   plusieurs endroits : on les écrit une fois, et les motifs les appellent
   par leur nom. Chaque ligne `nom:` ouvre une phrase, écrite comme un motif
@@ -678,8 +716,8 @@ La sortie audio et le clavier MIDI se choisissent dans les modules
 
 `ear-mcp` permet à un assistant (Claude, par exemple) de piloter
 l'application ouverte : lire et remplacer le patch (au format script),
-régler un module ou écrire un Motif (jusque dans les groupes de modules), lancer la lecture, régler le tempo et la
-boucle, grouper des pistes, poser leurs départs, allumer ou éteindre les
+régler un module ou écrire un Motif (jusque dans les groupes de modules), lancer la lecture, régler le tempo, la
+boucle, la tonalité et la grille d'accords, grouper des pistes, poser leurs départs, allumer ou éteindre les
 boutons de la Box, exporter le morceau (WAV, MP3, Ogg Vorbis, 5.1), et
 lire la documentation des modules. Un patch remplacé par script garde ses
 groupes de pistes et sa Box. Il passe par une connexion

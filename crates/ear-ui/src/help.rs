@@ -858,6 +858,37 @@ const PATTERN_RULES: Rules = &[
         ],
     ),
     (
+        "Tonalité et accords",
+        &[
+            (
+                "I III V",
+                "Degrés de la tonalité du morceau, en chiffres romains : sa tonique, sa tierce, \
+                 sa quinte. La tonalité se règle dans la barre du haut ; la changer transpose \
+                 ces notes.",
+            ),
+            (
+                "bVII  #IV  V-12",
+                "Un degré abaissé ou haussé d'un demi-ton ; « -12 » : une octave plus bas.",
+            ),
+            (
+                "°1 °3 °5",
+                "La fondamentale, la tierce et la quinte de l'accord que la grille donne à cet \
+                 endroit ; « °7 » sa septième, « °8 » son octave. La grille s'écrit dans la \
+                 frise ; sans elle, l'accord est celui de la tonalité.",
+            ),
+            ("°", "L'accord entier."),
+            (
+                "°1-12  °:v0.5  °(3,8)",
+                "Transposés, nuancés ou rythmés comme une note.",
+            ),
+            (
+                "",
+                "Un module « À la demande » lit la grille depuis le début de son texte, et \
+                 non depuis l'endroit du morceau où son départ est donné.",
+            ),
+        ],
+    ),
+    (
         "Sections du morceau",
         &[
             (

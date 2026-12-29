@@ -1082,6 +1082,7 @@ fn share_phrases(
             &text,
             false,
             before.as_ref().map_or(4.0, |p| p.bar),
+            crate::Key::default(),
             &phrases,
         );
         if let (Ok(before), Ok(after)) = (before, after)
