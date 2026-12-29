@@ -216,7 +216,11 @@ pub(crate) fn piano_roll(
             );
         }
         let shown = edited.as_deref().unwrap_or(notes);
-        for note in shown {
+        let hovered = response
+            .hover_pos()
+            .and_then(cell_at)
+            .and_then(|(step, note)| note_at(shown, step, note));
+        for (index, note) in shown.iter().enumerate() {
             let left = rect.left() + note.start / STEP * cell.x;
             let right = (left + note.length / STEP * cell.x).min(rect.right());
             let Some(row) = (low..low + ROWS as u8)
@@ -247,19 +251,22 @@ pub(crate) fn piano_roll(
             let bar = Rect::from_min_max(pos2(left, top), pos2(right, top + cell.y));
             // Plus claire : plus forte.
             let fill = Color32::from_gray(38).lerp_to_gamma(accent, 0.3 + 0.7 * note.velocity);
-            painter.rect(
-                bar.shrink(scale * 0.5),
-                1.0,
-                fill,
-                Stroke::new(scale, Color32::from_gray(20)),
-                StrokeKind::Inside,
-            );
+            painter.rect_filled(bar.shrink(scale * 0.5), 1.0, fill);
+            // L'entourage n'est que sous le pointeur.
+            if hovered == Some(index) {
+                painter.rect_stroke(
+                    bar.shrink(scale * 0.5),
+                    1.0,
+                    Stroke::new(scale, Color32::WHITE),
+                    StrokeKind::Outside,
+                );
+            }
         }
     }
     response.on_hover_text(
         "Clic sur une case vide : poser une note ; clic sur une note : la retirer.\n\
          Glisser une note (ou en la posant) : changer sa longueur.\n\
-         ⌥ + glisser une note vers le haut ou le bas : sa vélocité (plus claire : plus forte).\n\
+         Option + glisser une note vers le haut ou le bas : sa vélocité (plus claire : plus forte).\n\
          Une case par double croche ; ▲ ▼ : changer d'octave.",
     );
     edited

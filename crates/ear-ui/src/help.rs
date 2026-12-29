@@ -114,7 +114,7 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
         ModuleKind::PianoRoll => (
             "Mélodie dessinée sur une grille et jouée en boucle au tempo : une ligne par \
              demi-ton, une case par double croche. La grille montre deux octaves ; la \
-             ligne du do 3 (C3) est colorée. ⌥ + glisser une note vers le haut ou le bas \
+             ligne du do 3 (C3) est colorée. Option + glisser une note vers le haut ou le bas \
              règle sa vélocité : plus elle est claire, plus elle est forte. En tête du module, « À la demande » : il ne joue plus de lui-même, un départ le lance au \
              début de la mesure suivante (voir « Granularité »), il joue sa boucle une fois, et il ne \
              reprend que si le départ est encore donné à sa fin. Le gros bouton donne le départ, puis \
@@ -131,7 +131,7 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
              lecture, les notes jouées s'allument dans le texte. Le motif boucle dès \
              qu'il se répète, et il a autant de voix que de notes jouées ensemble. Les \
              règles d'écriture sont listées plus bas. Tab, dans le texte (ou le bouton \
-             « Notes »), ouvre une fenêtre qui montre les notes de la section où se \
+             « Notes »), ouvre au bas de l'écran les notes de la section où se \
              trouve le curseur, comme elles seront jouées : glisser une note de haut en \
              bas change sa hauteur, et la fait entendre ; de gauche à droite, sa durée \
              (« :d »), sans déplacer les autres. Seul son mot change dans le texte, resté \
@@ -139,7 +139,12 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
              Les notes d'une phrase appelée, plus ternes, se règlent de la même façon : \
              elles sont réécrites dans leur module « Phrases », et changent partout où \
              la phrase est jouée. Restent grises celles d'une phrase écrite dans un \
-             autre niveau du patch. Tab passe du texte aux notes et retour ; Échap ferme la fenêtre. En tête du module, « À la demande » : il ne joue plus de lui-même, un départ le lance au \
+             autre niveau du patch. Tab passe du texte aux notes et retour. Les notes tiennent \
+             le tiers bas de l'écran ; ouvertes depuis d'autres modules, elles s'y rangent \
+             côte à côte. La dernière touchée est entourée, et « Échap » ou « × » la \
+             ferme. Pincer, ou ⌘ + molette, étire le temps ; la même chose avec Option (Alt) étire les \
+             hauteurs. Les mesures sont numérotées au bas de la grille, et une tête de \
+             lecture rouge la parcourt quand le motif joue. En tête du module, « À la demande » : il ne joue plus de lui-même, un départ le lance au \
              début de la mesure suivante (voir « Granularité »), il joue son texte une fois, et il ne \
              reprend que si le départ est encore donné à sa fin. Le gros bouton donne le départ, puis \
              compte en clignotant les temps qui restent ; plein, il joue, et un nouveau clic retire le \
@@ -180,8 +185,8 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
              quittant le champ. Sous le texte, un aperçu dessine la phrase où se trouve \
              le curseur, ou celle dont on clique le nom : ses notes sur une grille, sa \
              longueur et l'étendue de ses notes ; il ne se modifie pas. Tab, dans le \
-             texte (ou le bouton « Notes »), ouvre une fenêtre où les notes de cette \
-             phrase se règlent à la souris, comme celles d'un motif : de haut en bas leur \
+             texte (ou le bouton « Notes »), ouvre au bas de l'écran les notes de cette \
+             phrase, qui se règlent à la souris, comme celles d'un motif : de haut en bas leur \
              hauteur, de gauche à droite leur durée. Une note déplacée s'entend si un \
              motif câblé appelle la phrase : c'est lui qui la joue. Une phrase de \
              percussions n'a rien à y régler. Dans \
@@ -1035,7 +1040,7 @@ pub(crate) fn port_help(kind: ModuleKind, port: &str, input: bool) -> Option<&'s
             "Force du pas joué, de 0 à 1 : le réglage « Vélocité », ou 1 sur un pas accentué."
         }
         (ModuleKind::PianoRoll, "velocity", false) => {
-            "Force de la note jouée, de 0 à 1 : ⌥ + glisser une note de haut en bas la règle."
+            "Force de la note jouée, de 0 à 1 : Option + glisser une note de haut en bas la règle."
         }
         (ModuleKind::MidiInput, "modulation", false) => {
             "Position de la molette de modulation, de 0 à 1."
@@ -1770,19 +1775,48 @@ fn script_texts(kind: ModuleKind) -> Vec<(&'static str, &'static str)> {
              à la mesure 1, puis de la mesure 5 à la mesure 12 comprise. Plus fin : « 3.2 » \
              est le deuxième temps de la mesure 3, « 3.2.4 » son dernier quart de temps, \
              « 3.2-3.4 » va du deuxième temps au quatrième compris. Sans effet si le \
-             réglage « cued » (attend le départ) n'est pas à 1.",
+             réglage « cued » (« À la demande ») n'est pas à 1.",
         ));
     }
     match kind {
-        ModuleKind::Sampler | ModuleKind::Soundtrack | ModuleKind::Sound => texts.push((
+        kind if kind == ModuleKind::Sampler || kind.plays_sound() => texts.push((
             "sample",
             "fichier son (WAV, MP3, Ogg Vorbis, FLAC pour la bande son) : chemin complet, \
              chemin relatif au dossier du projet, ou sons:nom pour un son de la \
              bibliothèque. Par exemple sample=\"/Users/moi/Sons/pluie.mp3\".",
         )),
-        ModuleKind::Recorder | ModuleKind::SurroundRecorder => {
-            texts.push(("folder", "dossier où écrire les fichiers ; sans lui, Musique/Ear."));
-            texts.push(("file", "nom des fichiers, sans extension."));
+        _ => {}
+    }
+    // Ceux qui enregistrent, y compris le micro et le module « Son ».
+    if matches!(
+        kind,
+        ModuleKind::Recorder
+            | ModuleKind::SurroundRecorder
+            | ModuleKind::Microphone
+            | ModuleKind::Sound
+    ) {
+        texts.push((
+            "folder",
+            "dossier où écrire les fichiers ; sans lui, Musique/Ear.",
+        ));
+        texts.push(("file", "nom des fichiers, sans extension."));
+    }
+    match kind {
+        ModuleKind::Text => {
+            texts.push((
+                "text",
+                "le commentaire affiché ; « \\n » pour un saut de ligne.",
+            ));
+            texts.push(("width", "sa largeur, un nombre sans guillemets."));
+            texts.push(("height", "sa hauteur, un nombre sans guillemets."));
+        }
+        ModuleKind::Image => {
+            texts.push((
+                "image",
+                "fichier PNG, JPEG ou BMP : chemin complet, ou relatif au dossier du projet.",
+            ));
+            texts.push(("width", "sa largeur, un nombre sans guillemets."));
+            texts.push(("height", "sa hauteur, un nombre sans guillemets."));
         }
         ModuleKind::Output
         | ModuleKind::SurroundOutput
@@ -2003,6 +2037,60 @@ pub(crate) fn show_general_help(ui: &mut Ui) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Un assistant ne connaît du script que ce que lui dit
+    /// [`describe_modules`] : chaque nom qu'un module peut y écrire.
+    #[test]
+    fn every_setting_a_script_writes_is_described() {
+        for kind in ModuleKind::ALL {
+            let mut patch = ear_patch::Patch::new();
+            let id = patch.add_node(kind, [0.0, 0.0]);
+            // Chaque réglage en texte, là où le module en a un.
+            let _ = patch.set_label(id, Some("Nom".to_owned()));
+            let _ = patch.set_comment(id, "note".to_owned());
+            let _ = patch.set_image(id, Some("image.png".to_owned()));
+            if kind == ModuleKind::Sampler || kind.plays_sound() {
+                let _ = patch.set_sample(id, Some("son.wav".to_owned()));
+            }
+            if matches!(
+                kind,
+                ModuleKind::Output
+                    | ModuleKind::SurroundOutput
+                    | ModuleKind::Keyboard
+                    | ModuleKind::MidiInput
+                    | ModuleKind::MidiOutput
+            ) {
+                let _ = patch.set_device(id, Some("appareil".to_owned()));
+            }
+            if matches!(
+                kind,
+                ModuleKind::Recorder
+                    | ModuleKind::SurroundRecorder
+                    | ModuleKind::Microphone
+                    | ModuleKind::Sound
+            ) {
+                let _ = patch.set_folder(id, Some("dossier".to_owned()));
+                let _ = patch.set_file_name(id, Some("prise".to_owned()));
+            }
+            let _ = patch.set_program_size(id, Some([200.0, 100.0]));
+            let script = ear_patch::to_script(&patch);
+            let line = script.lines().find(|line| line.contains(" = "));
+            let line = line.expect("le module est écrit");
+            let described = describe_modules(Some(kind.id()));
+            for before in line.split("=\"").flat_map(|part| part.split('=')) {
+                let name = before.rsplit(['(', ' ']).next().unwrap_or("");
+                let settings =
+                    line.contains(&format!("({name}=")) || line.contains(&format!(" {name}="));
+                if settings && !name.is_empty() {
+                    assert!(
+                        described.contains(&format!("- {name} ")),
+                        "{} : « {name} » n'est pas décrit\n{line}",
+                        kind.id()
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn every_example_of_the_pattern_rules_is_valid() {

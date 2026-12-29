@@ -1866,6 +1866,40 @@ pub fn motif_section(
     })
 }
 
+/// Où en est le texte de rang `rank`, long de `length` temps, quand le motif
+/// qui l'écrit en est à `position` temps de sa boucle ; `None` s'il joue alors
+/// un autre de ses textes.
+pub fn motif_position(
+    text: &str,
+    rank: usize,
+    position: f64,
+    length: f64,
+    form: &Form,
+) -> Option<f64> {
+    if length <= 0.0 {
+        return None;
+    }
+    let sections = pattern_sections(text);
+    if sections.blocks.is_empty() {
+        return Some(position.rem_euclid(length));
+    }
+    if form.is_empty() {
+        // Sans forme, le motif tourne sur ce qui précède la première section,
+        // ou à défaut sur elle.
+        let common = motif_section(text, 0, 0, form);
+        let played = usize::from(common.is_ok_and(|common| common.notes.is_empty()));
+        return (rank == played).then(|| position.rem_euclid(length));
+    }
+    let at = position.rem_euclid(form.beats());
+    let (_, part) = form.part_at((at / form.bar()) as u64)?;
+    let written = sections
+        .blocks
+        .iter()
+        .position(|block| block.names.contains(&part.name));
+    let played = written.map_or(0, |block| block + 1);
+    (rank == played).then(|| (at - form.span(part).0).rem_euclid(length))
+}
+
 /// Le mot `span` de `text` est une note écrite ici, qui peut être réécrite :
 /// ni l'appel d'une phrase, ni autre chose qu'une note.
 fn written_note(text: &str, span: &Range<usize>) -> bool {
@@ -2241,6 +2275,29 @@ mod tests {
             .iter()
             .map(|n| (n.start, n.length, n.note))
             .collect()
+    }
+
+    #[test]
+    fn the_playback_is_placed_in_the_text_being_played() {
+        let form = Form::default();
+        // Sans sections, le texte tourne sur sa longueur.
+        assert_eq!(motif_position("c3 e3", 0, 9.0, 4.0, &form), Some(1.0));
+        // Sans forme, seul joue ce qui précède la première section, ou à
+        // défaut elle.
+        let text = "c3\nA: e3\nB: g3";
+        assert_eq!(motif_position(text, 0, 5.0, 4.0, &form), Some(1.0));
+        assert_eq!(motif_position(text, 1, 5.0, 4.0, &form), None);
+        assert_eq!(
+            motif_position("A: e3\nB: g3", 1, 5.0, 4.0, &form),
+            Some(1.0)
+        );
+        // Avec une forme, la section que joue le passage en cours.
+        let form = crate::parse_form("A@2 B@4").unwrap();
+        let text = "c3\nB: <g3 a3>";
+        assert_eq!(motif_position(text, 0, 5.0, 4.0, &form), Some(1.0));
+        assert_eq!(motif_position(text, 1, 5.0, 8.0, &form), None);
+        assert_eq!(motif_position(text, 1, 9.0, 8.0, &form), Some(1.0));
+        assert_eq!(motif_position(text, 0, 9.0, 4.0, &form), None);
     }
 
     #[test]

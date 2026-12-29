@@ -91,6 +91,7 @@ fn act(
         recorder_requests: &mut editor.recorder_requests,
         pick_folder: &mut None,
         jacks: &mut editor.jacks,
+        notes: &mut editor.notes,
         selected: &[],
         pin_menu: &mut editor.pin_menu,
         wire_into: &mut None,
@@ -4072,6 +4073,122 @@ fn the_notes_of_a_motif_are_dragged_in_an_editor_opened_from_its_text() {
     assert!(typing(&ctx), "fermée, la fenêtre rend le clavier au texte");
     step(&mut patch, egui::Event::PointerMoved(inside));
     assert!(!crate::motif::has_keyboard(&ctx));
+}
+
+#[test]
+fn several_notes_share_the_bottom_third_zoom_and_close_from_the_last_touched() {
+    let mut patch = Patch::new();
+    let first = patch.add_node(ModuleKind::Pattern, [0.0, 0.0]);
+    let second = patch.add_node(ModuleKind::Pattern, [800.0, 0.0]);
+    patch.set_program(first, "c3 e3".to_owned()).unwrap();
+    patch.set_program(second, "g3 <a3 b3>".to_owned()).unwrap();
+    let mut editor = editor(&patch);
+    let ctx = egui::Context::default();
+    let none = Modifiers::NONE;
+    for _ in 0..5 {
+        frame_seen(&ctx, &mut editor, &mut patch, none, Vec::new());
+    }
+    let seen = frame_seen(&ctx, &mut editor, &mut patch, none, Vec::new());
+    let dark = ctx.style().visuals.extreme_bg_color;
+    let inside = |node: NodeId| {
+        let frame = seen.frames[&node];
+        let field = seen
+            .rects
+            .iter()
+            .filter(|(rect, fill)| *fill == dark && frame.contains(rect.min))
+            .filter(|(rect, _)| rect.width() > 100.0 && rect.height() > 20.0)
+            .map(|(rect, _)| *rect)
+            .min_by(|a, b| a.top().total_cmp(&b.top()))
+            .expect("le champ est dessiné");
+        field.left_top() + egui::vec2(12.0, 8.0)
+    };
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: none,
+    };
+    let key = |key| egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: none,
+    };
+    let mut step = |patch: &mut Patch, modifiers, event| {
+        frame_seen(&ctx, &mut editor, patch, modifiers, vec![event])
+    };
+    let grid = || {
+        let focused = ctx.memory(|memory| memory.focused());
+        focused.and_then(|id| ctx.read_response(id)).unwrap().rect
+    };
+    let zone = crate::dock::zone(egui::Rect::from_min_size(
+        egui::Pos2::ZERO,
+        egui::vec2(2400.0, 1600.0),
+    ));
+    assert!(zone.height() < 1600.0 / 3.0, "le tiers bas de l'écran");
+    let mut open = |patch: &mut Patch, at: egui::Pos2| {
+        step(patch, none, egui::Event::PointerMoved(at));
+        step(patch, none, button(at, true));
+        step(patch, none, button(at, false));
+        step(patch, none, key(Key::Tab));
+        for _ in 0..3 {
+            step(patch, none, egui::Event::PointerMoved(at));
+        }
+        assert!(crate::motif::has_keyboard(&ctx), "les notes ont le clavier");
+    };
+    open(&mut patch, inside(first));
+    let alone = grid();
+    open(&mut patch, inside(second));
+    let right = grid();
+    // La seconde colonne est à droite de la première, sans la recouvrir.
+    assert!(right.left() > zone.center().x, "{right:?}");
+    assert!(alone.left() < zone.center().x, "{alone:?}");
+    // Le zoom : pincer étire le temps, avec ⌥ les hauteurs.
+    let over = egui::pos2(right.left() + 100.0, zone.center().y);
+    step(&mut patch, none, egui::Event::PointerMoved(over));
+    step(&mut patch, none, egui::Event::Zoom(2.0));
+    step(&mut patch, none, egui::Event::PointerMoved(over));
+    let stretched = grid();
+    assert!(stretched.width() > right.width() * 1.5, "{stretched:?}");
+    assert!((stretched.height() - right.height()).abs() < 1.0);
+    step(&mut patch, Modifiers::ALT, egui::Event::Zoom(2.0));
+    step(&mut patch, none, egui::Event::PointerMoved(over));
+    let taller = grid();
+    assert!(taller.height() > stretched.height() * 1.5, "{taller:?}");
+    assert!((taller.width() - stretched.width()).abs() < 1.0);
+    // Un script rejoué (ear_set_patch) laisse les notes ouvertes.
+    let script = ear_patch::to_script(&patch);
+    editor.apply_script(&script, &mut patch).unwrap();
+    let mut step = |patch: &mut Patch, modifiers, event| {
+        frame_seen(&ctx, &mut editor, patch, modifiers, vec![event])
+    };
+    step(&mut patch, none, egui::Event::PointerMoved(over));
+    step(&mut patch, none, egui::Event::PointerMoved(over));
+    assert!(
+        (grid().width() - taller.width()).abs() < 1.0,
+        "restées ouvertes"
+    );
+    // La première touchée en dernier : Échap la ferme, puis l'autre.
+    let there = egui::pos2(zone.left() + 200.0, zone.center().y);
+    step(&mut patch, none, egui::Event::PointerMoved(there));
+    step(&mut patch, none, button(there, true));
+    step(&mut patch, none, button(there, false));
+    step(&mut patch, none, key(Key::Escape));
+    for _ in 0..3 {
+        step(&mut patch, none, egui::Event::PointerMoved(there));
+    }
+    assert!(
+        crate::motif::has_keyboard(&ctx),
+        "l'autre reprend le clavier"
+    );
+    // Seule, elle occupe toute la largeur.
+    assert!(grid().left() < zone.center().x);
+    step(&mut patch, none, key(Key::Escape));
+    for _ in 0..3 {
+        step(&mut patch, none, egui::Event::PointerMoved(there));
+    }
+    assert!(!crate::motif::has_keyboard(&ctx), "plus de notes ouvertes");
 }
 
 #[test]

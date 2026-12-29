@@ -137,6 +137,12 @@ prend l'exemple.
   texte. Ses réglages : la durée du gate, une transposition, la graine du
   hasard, et « Humain », qui retarde et adoucit un peu chaque note, au
   hasard, pour un jeu moins mécanique (aussi sur le module « Percussions »).
+  Tab, dans le texte (ou le bouton « Notes »), ouvre les notes au bas de
+  l'écran, où la souris règle leur hauteur et leur durée. Elles tiennent un
+  tiers de l'écran ; celles d'autres modules s'y rangent côte à côte, les
+  dernières touchées sont entourées, et Échap ou « × » les ferme. Pincer (ou
+  ⌘ + molette) zoome sur le temps, avec Option sur les hauteurs. Les mesures sont
+  numérotées, et une tête de lecture parcourt la grille quand le motif joue.
 - Le module « Instrument » joue les 128 instruments de General MIDI (pianos,
   orgues, guitares, cordes, cuivres…) avec de vraies notes enregistrées,
   fournies avec Ear. Branchez-y le gate et la hauteur d'un clavier ou d'un

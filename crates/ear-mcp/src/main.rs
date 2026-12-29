@@ -29,7 +29,12 @@ const INSTRUCTIONS: &str = "Ear est un environnement sonore modulaire : des modu
 pilotent l'application Ear ouverte. Commencez par ear_get_patch pour voir le patch (son script \
 et ses modules avec leurs identifiants), et ear_describe_modules pour les types de modules, \
 leurs ports, leurs réglages et la mini-notation du Motif. Les modifications s'annulent dans Ear \
-(Annuler). Une mesure dure ce que dit le chiffrage du morceau (4/4 sans autre réglage, voir ear_transport) ; un cycle de Motif dure une mesure.";
+(Annuler). Une mesure dure ce que dit le chiffrage du morceau (4/4 sans autre réglage, voir ear_transport) ; un cycle de Motif dure une mesure. \
+Les modules qui jouent (motif, percussions, piano roll, séquenceur, bande son, micro, son, enregistreur) \
+ont deux façons de jouer, par leur réglage « cued » : 0, « En boucle » (ou « Une fois » pour une bande \
+sans son réglage « loop ») ; 1, « À la demande », où ils attendent un départ. Mettre leur réglage \
+« start » à 1 donne le départ, à 0 le retire ; les départs écrits d'avance se posent par ear_tracks. \
+Les modules « Texte » (commentaire) et « Image » ne s'écrivent que par ear_set_patch.";
 
 fn main() {
     let stdin = std::io::stdin();
@@ -130,7 +135,7 @@ fn tools() -> Value {
         },
         {
             "name": "ear_set_patch",
-            "description": "Remplace tout le patch par celui que décrit un script (même format que ear_get_patch : `nom = type(réglage=valeur, program=\"…\", label=\"…\") @ x, y`, puis `a.sortie -> b.entrée`). La boucle de lecture, la forme, les groupes de pistes et la « Box » sont gardés : une piste se retrouve au nom que son module porte dans le script de ear_get_patch (« pattern2 »…), donc garder ces noms ; un module retiré emporte sa piste. Les réglages en texte (label, program, cues, sample…) sont décrits par ear_describe_modules. Annulable dans Ear.",
+            "description": "Remplace tout le patch par celui que décrit un script (même format que ear_get_patch : `nom = type(réglage=valeur, program=\"…\", label=\"…\") @ x, y`, puis `a.sortie -> b.entrée`). La boucle de lecture, la forme, les groupes de pistes et la « Box » sont gardés : une piste se retrouve au nom que son module porte dans le script de ear_get_patch (« pattern2 »…), donc garder ces noms ; un module retiré emporte sa piste. Les réglages en texte (label, program, cues, sample, text, image…) sont décrits par ear_describe_modules. Annulable dans Ear.",
             "inputSchema": {
                 "type": "object",
                 "properties": { "script": { "type": "string", "description": "Script complet du patch." } },
@@ -139,7 +144,7 @@ fn tools() -> Value {
         },
         {
             "name": "ear_set_param",
-            "description": "Règle un réglage d'un module, y compris dans un groupe de modules (identifiants des réglages : ear_describe_modules). La valeur est ramenée dans ses limites ; la valeur retenue est renvoyée.",
+            "description": "Règle un réglage d'un module, y compris dans un groupe de modules (identifiants des réglages : ear_describe_modules). La valeur est ramenée dans ses limites ; la valeur retenue est renvoyée. Pour un module qui joue : « cued » (0 en boucle, 1 à la demande), « start » (1 donne le départ, 0 le retire) et « grain » (la division où le départ prend effet).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -184,7 +189,7 @@ fn tools() -> Value {
         },
         {
             "name": "ear_tracks",
-            "description": "Pistes du morceau (les modules qui jouent : motif, percussions, piano roll, séquenceur, bande son), groupes de pistes et boutons de la « Box ». Sans « action » : la liste des pistes (track, nom, groupe, attend son départ, départs, bouton allumé, coupée) et des groupes (group, nom, pistes, départs, bouton allumé) ; elle est aussi renvoyée après chaque action. Un départ lance une piste au début d'une mesure ; elle joue son texte une fois, et le reprend tant que le départ est encore donné. Une piste groupée ou lancée attend désormais son départ au lieu de tourner en boucle. Actions : « group » (réunit « tracks » dans un nouveau groupe, nommé « name » si donné ; pas de groupe dans un groupe), « add » (ajoute « track » à « group »), « ungroup » (sort « track » de son groupe), « dissolve » (défait « group », ses pistes restent), « rename » (« group », « name »), « cues » (pose les départs « cues » de « group », ou de « track »), « launch » (allume ou éteint, selon « on », le bouton de la « Box » de « group » ou d'une « track » sans groupe : allumé, les pistes partent à la prochaine mesure et reprennent ; éteint, elles s'arrêtent à la prochaine mesure). Annulable dans Ear.",
+            "description": "Pistes du morceau (les modules qui jouent : motif, percussions, piano roll, séquenceur, bande son), groupes de pistes et boutons de la « Box ». Sans « action » : la liste des pistes (track, nom, groupe, attend son départ, départs, bouton allumé, coupée) et des groupes (group, nom, pistes, départs, bouton allumé) ; elle est aussi renvoyée après chaque action. Un départ lance une piste au début d'une mesure ; elle joue son texte une fois, et le reprend tant que le départ est encore donné. Une piste groupée ou lancée passe « À la demande » (« cued » à 1, « waits_for_cue » dans la liste) au lieu de tourner « En boucle ». Actions : « group » (réunit « tracks » dans un nouveau groupe, nommé « name » si donné ; pas de groupe dans un groupe), « add » (ajoute « track » à « group »), « ungroup » (sort « track » de son groupe), « dissolve » (défait « group », ses pistes restent), « rename » (« group », « name »), « cues » (pose les départs « cues » de « group », ou de « track »), « launch » (allume ou éteint, selon « on », le bouton de la « Box » de « group » ou d'une « track » sans groupe : allumé, les pistes partent à la prochaine mesure et reprennent ; éteint, elles s'arrêtent à la prochaine mesure). Annulable dans Ear.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

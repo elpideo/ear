@@ -1,9 +1,12 @@
-//! Éditeur des notes d'un motif, ouvert depuis son texte dans une fenêtre à
-//! part : le texte où se trouve le curseur (une section, ou ce qui précède la
+//! Éditeur des notes d'un motif, ouvert depuis son texte dans la zone des
+//! notes, au bas de l'écran (voir [`crate::dock`]) : le texte où se trouve le curseur (une section, ou ce qui précède la
 //! première), déroulé sur sa boucle comme il serait joué. Glisser une note de haut en bas change
 //! sa hauteur, de gauche à droite sa durée `:d` ; le rythme, lui, ne s'écrit
 //! que dans le texte. Chaque geste réécrit un seul mot du texte, qui reste la
 //! seule source : un mot joué plusieurs fois (`c3*4`) change partout.
+//!
+//! La grille se zoome sur ses deux dimensions : pincer (ou ⌘ + molette) étire
+//! le temps, la même chose avec ⌥ (ou ⌥ + molette) les hauteurs.
 
 use std::ops::Range;
 
@@ -12,18 +15,27 @@ use ear_patch::{
 };
 use egui::{
     Align, Align2, Color32, CursorIcon, EventFilter, FontId, Id, Key, Layout, Modifiers, Pos2,
-    Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
+    Rect, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
 };
 
 /// Hauteur d'une rangée (un demi-ton), avant mise à l'échelle.
 const CELL_HEIGHT: f32 = 7.0;
 /// Rangées de la grille : toutes les notes MIDI.
 const ROWS: usize = 128;
-/// Échelle de la grille dans sa fenêtre.
+/// Échelle de la grille dans sa zone.
 const SCALE: f32 = 1.4;
 /// Largeur d'un temps, au moins : au-delà de la largeur offerte, la grille
 /// défile.
 const BEAT_WIDTH: f32 = 24.0;
+/// Bornes du zoom, en points : la plus large d'un temps, et les hauteurs
+/// extrêmes d'une rangée.
+const WIDEST_BEAT: f32 = 640.0;
+const LOWEST_ROW: f32 = 3.0;
+const TALLEST_ROW: f32 = 40.0;
+/// Zoom d'un point de molette.
+const WHEEL_ZOOM: f32 = 0.005;
+/// Place d'un numéro de mesure, au moins : en deçà, un sur deux, sur quatre…
+const NUMBER_ROOM: f32 = 24.0;
 /// Largeur de la zone du bord droit d'une note qui règle sa durée.
 const EDGE: f32 = 5.0;
 /// Chemin du pointeur avant qu'un glissé ne choisisse entre hauteur et durée.
@@ -39,9 +51,9 @@ pub(crate) enum MotifAction {
     Apply(Target, String),
     /// Faire entendre cette note : celle qu'on déplace.
     Sound(u8),
-    /// Rendre le clavier au texte, la fenêtre restant ouverte.
+    /// Rendre le clavier au texte, les notes restant ouvertes.
     Text,
-    /// Fermer la fenêtre.
+    /// Fermer ces notes.
     Close,
 }
 
@@ -79,6 +91,26 @@ pub(crate) trait Host {
     fn writable(&self, note: &MotifNote) -> bool;
     /// Où elle s'écrit.
     fn place(&self, note: &MotifNote) -> Option<Place>;
+    /// Où en est la lecture dans les notes de `section`, en temps ; `None` si
+    /// elle ne les joue pas.
+    fn playhead(&self, section: &MotifSection) -> Option<f64>;
+}
+
+/// Zoom choisi : la largeur d'un temps et la hauteur d'une rangée, en points.
+/// Tant qu'une dimension n'a pas été zoomée, elle suit la place offerte.
+#[derive(Copy, Clone, Default)]
+struct Zoom {
+    beat: Option<f32>,
+    cell: Option<f32>,
+}
+
+/// Ce que la grille montrait à l'image précédente.
+#[derive(Copy, Clone)]
+struct View {
+    offset: Vec2,
+    rect: Rect,
+    /// La tête de lecture y était : le défilement la suit quand elle en sort.
+    head_seen: bool,
 }
 
 /// Ce qui réunit les notes d'un même mot : la phrase où il est écrit, s'il
@@ -148,27 +180,6 @@ pub(crate) fn focus(ui: &Ui, memory: Id) {
     ui.data_mut(|d| d.insert_temp(memory.with("focus"), true));
 }
 
-/// Fenêtre de l'éditeur, de mémoire `memory` : à son ouverture, la moitié
-/// basse de l'écran. Elle se déplace et s'étire ; `open` passe à `false`
-/// quand elle est fermée.
-pub(crate) fn window<R>(
-    ctx: &egui::Context,
-    memory: Id,
-    title: &str,
-    open: &mut bool,
-    contents: impl FnOnce(&mut Ui) -> R,
-) -> Option<R> {
-    let screen = ctx.screen_rect();
-    let half = Rect::from_min_max(pos2(screen.left(), screen.center().y), screen.max);
-    egui::Window::new(title)
-        .id(memory.with("window"))
-        .open(open)
-        .collapsible(false)
-        .default_rect(half.shrink(8.0))
-        .show(ctx, contents)
-        .and_then(|shown| shown.inner)
-}
-
 /// Hauteur à laquelle mène un glissé de `dy` points vers le bas depuis
 /// `note`, les rangées faisant `cell` points.
 pub(crate) fn dragged_pitch(note: u8, dy: f32, cell: f32) -> u8 {
@@ -227,13 +238,16 @@ fn is_black(note: u8) -> bool {
 }
 
 /// Affiche l'éditeur des notes que donne `host` (un motif, ou une phrase),
-/// dans toute la place offerte. `sections` : le texte est écrit par
-/// sections. Renvoie le geste fait : une note réécrite, une note à faire
-/// entendre, le clavier rendu au texte (Tab) ou la fermeture (Échap).
+/// dans toute la place offerte, sous le nom `name` de son module. `sections` :
+/// le texte est écrit par sections. Renvoie le geste fait : une note réécrite,
+/// une note à faire entendre, le clavier rendu au texte (Tab) ou la
+/// fermeture (×). Échap est lu par la zone des notes, qui sait laquelle
+/// fermer.
 pub(crate) fn motif_editor(
     ui: &mut Ui,
     memory: Id,
     host: &dyn Host,
+    name: &str,
     sections: bool,
     accent: Color32,
 ) -> Option<MotifAction> {
@@ -250,13 +264,25 @@ pub(crate) fn motif_editor(
     let mut action = None;
     ui.allocate_ui_with_layout(
         vec2(ui.available_width(), ui.spacing().interact_size.y),
-        Layout::left_to_right(Align::Center),
+        Layout::right_to_left(Align::Center),
         |ui| {
-            if let Ok(section) = &section {
-                ui.label(small(&title(section, sections)).strong());
+            if ui
+                .small_button("×")
+                .on_hover_text("Fermer (Échap)")
+                .clicked()
+            {
+                action = Some(MotifAction::Close);
             }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(small("Tab : le texte · Échap : fermer").weak());
+            // Dans une colonne étroite, le nom passe avant les raccourcis.
+            if ui.available_width() > 420.0 {
+                ui.label(small("Tab : revenir au texte · Échap : fermer").weak());
+            }
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                let shown = match &section {
+                    Ok(section) => format!("{name} · {}", title(section, sections)),
+                    Err(_) => name.to_owned(),
+                };
+                ui.add(egui::Label::new(small(&shown).strong()).truncate());
             });
         },
     );
@@ -269,11 +295,77 @@ pub(crate) fn motif_editor(
     };
 
     let size = ui.available_size().max(vec2(80.0, 40.0));
-    let cell = CELL_HEIGHT * scale;
     let beats = section.cycles as f64 * section.bar;
-    let beat = (size.x / beats as f32).max(BEAT_WIDTH * scale);
+    // Sans zoom, un temps prend ce que laisse la boucle, et une rangée sa
+    // hauteur d'origine. Le zoom va jusqu'à la boucle entière en largeur, et
+    // à toutes les notes en hauteur.
+    let fit = size.x / beats as f32;
+    let plain_beat = fit.max(BEAT_WIDTH * scale);
+    let beat_range = (fit.min(plain_beat), WIDEST_BEAT.max(fit));
+    let cell_range = ((size.y / ROWS as f32).max(LOWEST_ROW), TALLEST_ROW);
+    let zoom_id = memory.with("zoom");
+    let mut zoom: Zoom = ui.data(|d| d.get_temp(zoom_id)).unwrap_or_default();
+    let beat_of = |zoom: Zoom| {
+        let beat = zoom.beat.unwrap_or(plain_beat);
+        beat.clamp(beat_range.0, beat_range.1)
+    };
+    let cell_of = |zoom: Zoom| {
+        let cell = zoom.cell.unwrap_or(CELL_HEIGHT * scale);
+        cell.clamp(cell_range.0.min(cell_range.1), cell_range.1)
+    };
+    let view_id = memory.with("view");
+    let view = ui.data(|d| d.get_temp::<View>(view_id));
+    // Où le défilement doit aller : autour du pointeur après un zoom, ou
+    // après la tête de lecture sortie de la vue.
+    let mut scrolled = None;
+    if let Some(view) = view
+        && ui.rect_contains_pointer(view.rect)
+        && let Some(pointer) = ui.input(|i| i.pointer.hover_pos())
+    {
+        // Pincer et ⌘ + molette arrivent d'egui comme un zoom ; ⌥ choisit
+        // les hauteurs, et ⌥ + molette les zoome aussi.
+        let (mut factor, pitch) = ui.input(|i| (i.zoom_delta(), i.modifiers.alt));
+        if pitch {
+            let wheel = ui.input_mut(|i| std::mem::take(&mut i.smooth_scroll_delta));
+            factor *= ((wheel.x + wheel.y) * WHEEL_ZOOM).exp();
+        }
+        if factor != 1.0 {
+            let (beat, cell) = (beat_of(zoom), cell_of(zoom));
+            if pitch {
+                zoom.cell = Some(cell_of(Zoom {
+                    cell: Some(cell * factor),
+                    ..zoom
+                }));
+            } else {
+                zoom.beat = Some(beat_of(Zoom {
+                    beat: Some(beat * factor),
+                    ..zoom
+                }));
+            }
+            // Le point sous le pointeur reste en place.
+            let at = pointer - view.rect.min;
+            let grown = vec2(beat_of(zoom) / beat, cell_of(zoom) / cell);
+            scrolled = Some((view.offset + at) * grown - at);
+            ui.data_mut(|d| d.insert_temp(zoom_id, zoom));
+            ui.ctx().request_repaint();
+        }
+    }
+    let (beat, cell) = (beat_of(zoom), cell_of(zoom));
     let grid = vec2(beat * beats as f32, cell * ROWS as f32);
     let top_of = |note: u8| (ROWS - 1 - usize::from(note)) as f32 * cell;
+    let playhead = host.playhead(&section);
+    if let (Some(at), Some(view), true) = (playhead, view, gesture.is_none())
+        && view.head_seen
+        && scrolled.is_none()
+    {
+        let x = at as f32 * beat;
+        if x < view.offset.x || x > view.offset.x + view.rect.width() {
+            scrolled = Some(vec2(x - view.rect.width() * 0.05, view.offset.y));
+        }
+    }
+    if playhead.is_some() {
+        ui.ctx().request_repaint();
+    }
     let fresh = ui.data_mut(|d| d.remove_temp::<bool>(memory.with("fresh")));
     let focus = ui.data_mut(|d| d.remove_temp::<bool>(memory.with("focus")));
     let style = std::mem::replace(
@@ -299,7 +391,10 @@ pub(crate) fn motif_editor(
         let low = pitches.clone().min().unwrap_or(60);
         let high = pitches.max().unwrap_or(60);
         let middle = (top_of(low) + cell + top_of(high)) / 2.0;
-        area = area.scroll_offset(vec2(0.0, (middle - size.y / 2.0).max(0.0)));
+        scrolled = Some(vec2(0.0, middle - size.y / 2.0));
+    }
+    if let Some(offset) = scrolled {
+        area = area.scroll_offset(offset.max(Vec2::ZERO));
     }
     let frame = ui.painter().add(egui::Shape::Noop);
     let shown = area.show(ui, |ui| {
@@ -338,8 +433,6 @@ pub(crate) fn motif_editor(
             let pressed = |key| ui.input_mut(|i| i.consume_key(Modifiers::NONE, key));
             if pressed(Key::Tab) {
                 action = Some(MotifAction::Text);
-            } else if pressed(Key::Escape) {
-                action = Some(MotifAction::Close);
             }
         }
 
@@ -477,10 +570,13 @@ pub(crate) fn motif_editor(
                 let within = at.rem_euclid(bar);
                 let starts_bar = within < 1e-9 || bar - within < 1e-9;
                 let gray = if starts_bar { 110 } else { 56 };
-                painter.line_segment(
-                    [pos2(x, rect.top()), pos2(x, rect.bottom())],
-                    Stroke::new(scale, Color32::from_gray(gray)),
-                );
+                // Très dézoomée, la grille ne garde que les mesures.
+                if starts_bar || beat >= 6.0 {
+                    painter.line_segment(
+                        [pos2(x, rect.top()), pos2(x, rect.bottom())],
+                        Stroke::new(scale, Color32::from_gray(gray)),
+                    );
+                }
                 // Une mesure qui ne finit pas sur un temps (7/8) repart.
                 at = if within + 1.0 > bar + 1e-9 {
                     at - within + bar
@@ -502,24 +598,26 @@ pub(crate) fn motif_editor(
                     (true, false) => Color32::from_gray(38).lerp_to_gamma(accent, strength),
                     (true, true) => Color32::from_gray(96).lerp_to_gamma(accent, 0.6 * strength),
                 };
-                let together = lit == Some(word(note));
-                let stroke = match (together, writable(note)) {
-                    (true, true) => Stroke::new(1.5 * scale, Color32::WHITE),
-                    (true, false) => Stroke::new(scale, Color32::from_gray(170)),
-                    (false, _) => Stroke::new(scale, Color32::from_gray(20)),
-                };
-                painter.rect(
-                    bar.shrink(scale * 0.5),
-                    1.0,
-                    fill,
-                    stroke,
-                    StrokeKind::Inside,
-                );
+                // Sans entourage ; une note très brève garde au moins la
+                // largeur d'un trait.
+                let inner = bar.shrink(scale * 0.5);
+                let right = inner.right().max(inner.left() + scale);
+                let inner = Rect::from_min_max(inner.min, pos2(right, inner.bottom()));
+                painter.rect_filled(inner, 1.0, fill);
+                // L'entourage n'est que sous le pointeur, autour de tout ce
+                // que joue le même mot.
+                if lit == Some(word(note)) {
+                    let color = match writable(note) {
+                        true => Color32::WHITE,
+                        false => Color32::from_gray(170),
+                    };
+                    painter.rect_stroke(inner, 1.0, Stroke::new(scale, color), StrokeKind::Outside);
+                }
             }
             // Le nom de chaque do, au bord gauche de ce qui est visible.
             for note in (0..ROWS as u8).step_by(12) {
                 let y = rect.top() + top_of(note) + cell / 2.0;
-                if y < view.top() || y > view.bottom() {
+                if y < view.top() || y > view.bottom() - 14.0 * scale {
                     continue;
                 }
                 let color = if note == crate::roll::MIDDLE_C {
@@ -533,6 +631,41 @@ pub(crate) fn motif_editor(
                     crate::roll::octave_label(note),
                     FontId::proportional(9.0 * scale),
                     color,
+                );
+            }
+            // Le numéro des mesures, au bord bas de ce qui est visible.
+            let wide = section.bar as f32 * beat;
+            let mut every = 1;
+            while wide * (every as f32) < NUMBER_ROOM && every < section.cycles {
+                every *= 2;
+            }
+            let strip = Rect::from_min_max(
+                pos2(view.left(), view.bottom() - 12.0 * scale),
+                view.right_bottom(),
+            );
+            painter.rect_filled(strip, 0.0, Color32::from_black_alpha(140));
+            for index in (0..section.cycles).step_by(every as usize) {
+                let line = rect.left() + index as f32 * wide;
+                // La barre passée hors de vue, son numéro reste au bord
+                // tant que la suivante lui laisse la place.
+                let x = line.max(view.left());
+                if line + wide * every as f32 - x < 14.0 * scale || line > view.right() {
+                    continue;
+                }
+                painter.text(
+                    pos2(x + 3.0 * scale, strip.center().y),
+                    Align2::LEFT_CENTER,
+                    (index + 1).to_string(),
+                    FontId::proportional(9.0 * scale),
+                    Color32::from_gray(170),
+                );
+            }
+            // La tête de lecture.
+            if let Some(at) = playhead {
+                let x = rect.left() + at as f32 * beat;
+                painter.line_segment(
+                    [pos2(x, view.top()), pos2(x, view.bottom())],
+                    Stroke::new(1.5 * scale, crate::theme::LIVE),
                 );
             }
             // Ce que règle le geste, près du pointeur.
@@ -571,11 +704,15 @@ pub(crate) fn motif_editor(
                      durée (:d), sans déplacer les autres.\n\
                      Un mot joué plusieurs fois change partout ; une note d'une phrase \
                      appelée, plus terne, change dans sa phrase.\n\
+                     Pincer (ou ⌘ + molette) : zoom sur le temps ; avec Option (Alt) : sur les \
+                     hauteurs.\n\
                      Tab : revenir au texte ; Échap : fermer."
                 .to_owned(),
         };
         if gesture.is_none() {
-            response.on_hover_text(hint);
+            // Près du pointeur : la grille déborde de la vue, sous elle
+            // l'infobulle partirait au coin de l'écran.
+            response.on_hover_text_at_pointer(hint);
         }
     });
     ui.spacing_mut().scroll = style;
@@ -588,6 +725,16 @@ pub(crate) fn motif_editor(
         StrokeKind::Inside,
     );
     ui.painter().set(frame, outline);
+    let head_seen = playhead.is_some_and(|at| {
+        let x = at as f32 * beat - shown.state.offset.x;
+        (0.0..=shown.inner_rect.width()).contains(&x)
+    });
+    let view = View {
+        offset: shown.state.offset,
+        rect: shown.inner_rect,
+        head_seen,
+    };
+    ui.data_mut(|d| d.insert_temp(view_id, view));
     ui.data_mut(|d| match gesture {
         Some(gesture) => d.insert_temp(gesture_id, gesture),
         None => d.remove::<Gesture>(gesture_id),

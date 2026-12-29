@@ -7,6 +7,7 @@
 mod band;
 mod capture;
 mod collect;
+mod dock;
 mod engrave;
 mod help;
 mod history;
@@ -208,6 +209,10 @@ pub struct PatchEditor {
     /// Fichiers des bandes son, et la fenêtre où l'on en règle une.
     sounds: sound::Sounds,
     sound_window: Option<sound::SoundWindow>,
+    /// Les notes ouvertes au bas de l'écran, et si un champ de texte avait le
+    /// clavier à la fin de l'image précédente : Échap l'en a peut-être sorti.
+    notes: dock::Dock,
+    was_typing: bool,
     /// Position de lecture de chaque motif du niveau affiché, en temps
     /// depuis le début de sa boucle.
     pattern_positions: HashMap<NodeId, f64>,
@@ -561,6 +566,8 @@ impl PatchEditor {
             audition_dirty: false,
             sounds,
             sound_window: None,
+            notes: dock::Dock::default(),
+            was_typing: false,
             pattern_positions: HashMap::new(),
             curve_segments: HashMap::new(),
             playheads: HashMap::new(),
@@ -1810,7 +1817,12 @@ impl PatchEditor {
         }
         // Le script ne dit rien des groupes de pistes ni de la « Box ».
         new.adopt_tracks(patch, &names);
+        // Les notes ouvertes restent : celles d'un module que le script a
+        // remplacé par un autre se ferment.
+        let mut notes = std::mem::take(&mut self.notes);
+        notes.keep_same(patch, &new);
         let changes = self.load_patch(new, patch);
+        self.notes = notes;
         // Le même projet, réécrit : la vue reste où elle est.
         self.reframe = false;
         Ok(changes)
@@ -1981,6 +1993,7 @@ impl PatchEditor {
     pub fn load_patch(&mut self, new: Patch, patch: &mut Patch) -> Vec<Change> {
         let mut changes = Vec::new();
         self.reframe = true;
+        self.notes.clear();
         self.history.commit(patch);
         self.replace(patch, new, &mut changes);
         self.history.commit(patch);
@@ -2327,6 +2340,8 @@ impl PatchEditor {
         }
         self.signature = patch.time_signature();
 
+        // Le menu d'un câble lâché est ouvert : Échap est pour lui.
+        let wiring = viewer::WireSearch::current(ui.ctx()).is_some();
         // Dans le menu d'un câble lâché, Échap efface d'abord la recherche :
         // le menu ne se ferme qu'au suivant.
         if let Some(mut search) = viewer::WireSearch::current(ui.ctx())
@@ -2592,6 +2607,7 @@ impl PatchEditor {
                 recorder_requests: &mut self.recorder_requests,
                 pick_folder: &mut pick_folder,
                 jacks: &mut self.jacks,
+                notes: &mut self.notes,
                 selected: &selected,
                 pin_menu: &mut self.pin_menu,
                 wire_into: &mut wire_into,
@@ -2716,6 +2732,11 @@ impl PatchEditor {
                 fresh: true,
             });
         }
+        let escape = !wiring
+            && self.pin_menu.is_none()
+            && self.panel_draft.is_none()
+            && self.incoming.is_none();
+        self.show_notes(ui, patch, (&form, &ribbons), escape, &mut changes);
         self.panel_window(ui, patch);
         match wire_into {
             Some(wire) => self.take_wire_in(wire, patch),
@@ -2833,6 +2854,7 @@ impl PatchEditor {
         if *patch != self.mirror {
             self.mirror = patch.clone();
         }
+        self.was_typing = crate::typing(ui.ctx());
         changes
     }
 }
