@@ -10,6 +10,7 @@ mod error;
 mod expression;
 mod factory;
 mod form;
+mod generate;
 mod group;
 mod harmony;
 mod instrument;
@@ -43,6 +44,7 @@ pub use expression::{
 };
 pub use factory::factory_presets;
 pub use form::{DEFAULT_SECTION_BARS, Form, FormPart, MAX_SONG_BARS, TimeSignature, parse_form};
+pub use generate::{Place, Taste, Voice, generate};
 pub use harmony::{Chord, ChordSpan, Harmony, Key, Mode, check_chords};
 pub use instrument::{INSTRUMENT_FAMILIES, INSTRUMENTS, PHRASE_SOUNDS, instrument_family};
 pub use links::{FileUse, LIBRARY_PREFIX, LinkKind, Links, link_kind};

@@ -299,6 +299,17 @@ autonome »).
   tonalité transpose ce qui est écrit en degrés
 - [ ] Récrire en degrés les notes et les accords écrits par leur nom, pour
   transposer un morceau qui n'a pas été écrit ainsi
+- [x] Générateurs, sans écran encore (`generate.rs`) : basse, accords,
+  arpège, mélodie et batterie proposés en texte de Motif ou de Percussions
+  ordinaire, à partir de quatre réglages (densité, ambitus, mouvement,
+  surprise) et d'une graine ; la basse, les accords et l'arpège suivent la
+  grille (`°1`, `°`), la mélodie est écrite sur ses accords en degrés de la
+  tonalité
+- [ ] « Proposer » dans les modules « Motif » et « Percussions » : les
+  réglages, un autre tirage, l'écoute avant de garder
+- [ ] « Varier » un motif ou une phrase ; composer un morceau entier à
+  partir de sa forme et de sa grille ; un outil de génération pour le
+  serveur MCP
 - [x] Chiffrage de mesure du morceau (3/4, 6/8, 7/8…), réglé dans la barre
   de lecture et gardé avec le projet
 - [ ] Changements de chiffrage en cours de morceau

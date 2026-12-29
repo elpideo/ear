@@ -494,6 +494,37 @@ impl Chord {
         &self.name
     }
 
+    /// Ce que chaque degré de la tonalité `key` (de 0 pour la tonique à 6)
+    /// devient sur l'accord : `Some` s'il porte le nom d'une de ses notes,
+    /// avec les demi-tons dont elle le hausse ; `None` s'il n'en est pas
+    /// une. En la mineur, sur un accord de mi, le sol devient sol dièse
+    /// (`Some(1)`) et le la, voisin lui aussi, reste hors de l'accord.
+    pub(crate) fn spelled(&self, key: Key) -> [Option<i32>; 7] {
+        let mut spelled = [None; 7];
+        let letter = self.name.chars().next();
+        let root = LETTERS
+            .iter()
+            .position(|name| name.chars().next() == letter);
+        let Some(root) = root else {
+            return spelled;
+        };
+        for &tone in &self.tones {
+            // Le degré de l'accord dit le nom de la note : sa tierce est
+            // deux noms au-dessus de sa fondamentale.
+            let Some(rank) = self.steps.iter().position(|&step| step == tone % 12) else {
+                continue;
+            };
+            let degree = (root + rank + 7 - key.letter()) % 7;
+            let natural = i32::from(key.tonic) + i32::from(key.mode.scale()[degree]);
+            let pitch = i32::from(self.root) + i32::from(tone);
+            let alter = (pitch - natural + 6).rem_euclid(12) - 6;
+            if alter.abs() <= 1 {
+                spelled[degree] = Some(alter);
+            }
+        }
+        spelled
+    }
+
     /// Fondamentale, en demi-tons depuis do (0 à 11).
     pub fn root(&self) -> u8 {
         self.root
@@ -1044,6 +1075,30 @@ mod tests {
 
     fn chord(text: &str) -> Chord {
         Chord::parse(text, Key::default()).unwrap()
+    }
+
+    #[test]
+    fn a_chord_names_its_notes_among_the_degrees_of_the_key() {
+        // En la mineur, mi septième : mi, sol dièse, si, ré.
+        let e7 = Chord::parse("E7", key("Am")).unwrap();
+        assert_eq!(
+            e7.spelled(key("Am")),
+            [None, Some(0), None, Some(0), Some(0), None, Some(1)]
+        );
+        // En do majeur, si bémol : si bémol, ré, fa.
+        assert_eq!(
+            chord("Bb").spelled(Key::default()),
+            [None, Some(0), None, Some(0), None, None, Some(-1)]
+        );
+        // Écrit en degrés, il porte les mêmes noms.
+        assert_eq!(
+            chord("bVII").spelled(Key::default()),
+            chord("Bb").spelled(Key::default())
+        );
+        assert_eq!(
+            chord("C").spelled(Key::default()),
+            [Some(0), None, Some(0), None, Some(0), None, None]
+        );
     }
 
     #[test]
