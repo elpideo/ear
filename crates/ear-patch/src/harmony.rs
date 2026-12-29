@@ -933,6 +933,13 @@ pub fn check_chords(text: &str) -> Result<(), ProgramError> {
     read_grid(text, Key::default()).map(|_| ())
 }
 
+fn gcd(a: u64, b: u64) -> u64 {
+    match b {
+        0 => a,
+        _ => gcd(b, a % b),
+    }
+}
+
 /// Tonalité et grille d'un morceau, celle-ci déroulée sur sa forme.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Harmony {
@@ -1046,6 +1053,47 @@ impl Harmony {
     /// Nombre de mesures au bout duquel la grille reprend ; 0 sans grille.
     pub fn bars(&self) -> u64 {
         (self.length / self.bar).round() as u64
+    }
+
+    /// Grille qui redit, mesure par mesure, les accords des `bars` mesures
+    /// commençant à `start` temps du début du morceau : de quoi les rejouer
+    /// ailleurs, depuis le début. Vide sans grille.
+    pub fn excerpt(&self, start: f64, bars: u64) -> String {
+        if !self.has_grid() {
+            return String::new();
+        }
+        // Assez fin pour les moitiés, les tiers, les quarts et les seizièmes
+        // d'une mesure.
+        const SLOTS: u64 = 48;
+        let slot = self.bar / SLOTS as f64;
+        let mut words = Vec::new();
+        for bar in 0..bars {
+            let from = start + bar as f64 * self.bar;
+            let mut runs: Vec<(&str, u64)> = Vec::new();
+            for rank in 0..SLOTS {
+                let at = from + (rank as f64 + 0.5) * slot;
+                let name = self.chord_at(at).map_or("~", Chord::name);
+                match runs.last_mut() {
+                    Some((last, count)) if *last == name => *count += 1,
+                    _ => runs.push((name, 1)),
+                }
+            }
+            let unit = runs
+                .iter()
+                .fold(SLOTS, |unit, (_, count)| gcd(unit, *count));
+            let items: Vec<String> = runs
+                .iter()
+                .map(|(name, count)| match count / unit {
+                    1 => (*name).to_owned(),
+                    weight => format!("{name}@{weight}"),
+                })
+                .collect();
+            words.push(match items.as_slice() {
+                [only] => only.split('@').next().unwrap_or(only).to_owned(),
+                items => format!("[{}]", items.join(" ")),
+            });
+        }
+        words.join(" ")
     }
 
     /// Accord qui sonne à `beats` temps du début du morceau : celui de la
@@ -1297,6 +1345,29 @@ mod tests {
         // Répétitions, et mesures vides de commentaires.
         assert_eq!(song("C!3 G! // et la fin\n F", "").bars(), 6);
         assert_eq!(spans(&song("C ! G", "")), spans(&song("C!2 G", "")));
+    }
+
+    #[test]
+    fn an_excerpt_says_again_the_chords_of_a_few_bars() {
+        let harmony = song("Dm\nA: C [G@3 Am]\nB: F ~ [C Em G]", "A@2 B@3 A@2");
+        assert_eq!(harmony.excerpt(0.0, 2), "C [G@3 Am]");
+        assert_eq!(harmony.excerpt(8.0, 3), "F ~ [C Em G]");
+        // À cheval sur deux sections, et au-delà de la fin : la grille reprend.
+        assert_eq!(harmony.excerpt(16.0, 3), "[C Em G] C [G@3 Am]");
+        assert_eq!(harmony.excerpt(24.0, 2), "[G@3 Am] C");
+        // Rejoué depuis le début, l'extrait donne les mêmes accords.
+        let again = song(&harmony.excerpt(8.0, 3), "");
+        for beat in 0..12 {
+            let at = f64::from(beat) + 0.5;
+            assert_eq!(
+                again.chord_at(at).map(Chord::name),
+                harmony.chord_at(8.0 + at).map(Chord::name)
+            );
+        }
+        // Là où la grille ne dit rien, l'accord de la tonalité ; et rien
+        // sans grille.
+        assert_eq!(song("A: F", "A@1 B@1").excerpt(0.0, 2), "F C");
+        assert_eq!(song("", "A@2").excerpt(0.0, 2), "");
     }
 
     #[test]

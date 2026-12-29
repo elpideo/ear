@@ -44,6 +44,16 @@ impl Voice {
         }
     }
 
+    /// Instrument de General MIDI qui fait entendre la voix quand rien ne
+    /// dit lequel la jouera, par son rang dans [`crate::INSTRUMENTS`] : une
+    /// basse pour la basse, un piano pour le reste.
+    pub fn instrument(self) -> usize {
+        match self {
+            Voice::Bass => 33,
+            _ => 0,
+        }
+    }
+
     /// Module qui joue le texte : « Percussions » pour la batterie,
     /// « Motif » pour le reste.
     pub fn module(self) -> ModuleKind {
@@ -129,6 +139,33 @@ pub fn generate(voice: Voice, taste: Taste, seed: u64, form: &Form, place: Place
         Voice::Arpeggio => arpeggio(&mut dice, taste, &meter),
         Voice::Melody => melody(&mut dice, taste, &meter, form, place),
         Voice::Drums => drums(&mut dice, taste, &meter),
+    }
+}
+
+/// Notes du texte `text`, proposé à un module de type `kind`, telles
+/// qu'elles sonneraient à `place` : un motif y suit les accords de cet
+/// endroit, repris depuis le début ; des percussions ne les lisent pas.
+pub fn proposal_pattern(
+    kind: ModuleKind,
+    text: &str,
+    form: &Form,
+    place: Place,
+) -> Result<crate::Pattern, crate::ProgramError> {
+    let drums = kind == ModuleKind::Percussion;
+    let harmony = &form.harmony;
+    let chords = match drums {
+        true => String::new(),
+        false => harmony.excerpt(place.start, place.bars),
+    };
+    let alone = Form {
+        parts: Vec::new(),
+        signature: form.signature,
+        phrases: crate::Phrases::default(),
+        harmony: crate::Harmony::new(harmony.key(), &chords, &[], form.bar()),
+    };
+    match drums {
+        true => crate::parse_percussion_in(text, 0, &alone),
+        false => crate::parse_pattern_in(text, 0, &alone),
     }
 }
 
@@ -1431,6 +1468,35 @@ mod tests {
                 bars: 4
             }
         );
+    }
+
+    #[test]
+    fn a_proposal_is_unfolded_as_it_will_sound_at_its_place() {
+        let form = song("intro@2 A@4", "Am", "Am\nA: F G", "4/4");
+        let place = Place::of(&form, Some("A"));
+        for voice in Voice::ALL {
+            let text = generate(voice, Taste::default(), 3, &form, place);
+            let alone = proposal_pattern(voice.module(), &text, &form, place).unwrap();
+            // Sur la longueur de sa boucle, ce que le morceau en jouera.
+            let length = (alone.cycles as f64 * alone.bar).min(16.0);
+            let notes = |pattern: &Pattern, from: f64| -> Vec<(i64, u8)> {
+                let inside = |note: &&crate::PatternNote| {
+                    (from - 1e-9..from + length - 1e-9).contains(&note.start)
+                };
+                let notes = pattern.notes.iter().filter(inside);
+                notes
+                    .map(|note| (((note.start - from) * 1e6).round() as i64, note.note))
+                    .collect()
+            };
+            let whole = played(voice, &format!("A:\n{text}"), &form);
+            assert!(!alone.notes.is_empty(), "{voice:?}");
+            assert_eq!(notes(&alone, 0.0), notes(&whole, place.start), "{voice:?}");
+        }
+        // La basse suit les accords de la section, pas ceux du début.
+        let bass = proposal_pattern(ModuleKind::Pattern, "°1-12", &form, place).unwrap();
+        let notes: Vec<u8> = bass.notes.iter().map(|note| note.note).collect();
+        assert_eq!((notes, bass.cycles), (vec![41, 43, 41, 43], 4));
+        assert!(proposal_pattern(ModuleKind::Pattern, "[c3", &form, place).is_err());
     }
 
     #[test]

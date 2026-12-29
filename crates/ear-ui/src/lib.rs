@@ -19,6 +19,7 @@ mod motif;
 mod phrase;
 mod picture;
 mod presets;
+mod propose;
 mod ribbon;
 mod roll;
 mod scope;
@@ -90,6 +91,8 @@ struct Listening {
     sound: Option<sound::SoundPlay>,
     /// La note jouée au piano, quand c'est celle d'un module « Son ».
     note: Option<u8>,
+    /// Le texte proposé au module, quand c'est lui qu'on écoute.
+    proposal: Option<propose::Heard>,
 }
 
 /// Écoute de la phrase `name`, avec l'instrument choisi sur le module
@@ -721,9 +724,49 @@ impl PatchEditor {
                     audition,
                     sound: None,
                     note: None,
+                    proposal: None,
                 });
             }
             None => self.status = Some(format!("La phrase « {name} » ne se lit pas.")),
+        }
+    }
+
+    /// Fait entendre le texte `heard` proposé au module `node` du niveau
+    /// affiché, à la place de celui qu'on écoutait pour lui ; ou, sans
+    /// texte, arrête cette écoute.
+    fn hear_proposal(&mut self, node: NodeId, heard: Option<propose::Heard>, patch: &Patch) {
+        let same = |l: &Listening| l.path == self.path && l.node == node && l.proposal.is_some();
+        let here = self.listening.as_ref().is_some_and(same);
+        let audition = heard.as_ref().and_then(|heard| {
+            patch.proposal_audition(&self.path, node, &heard.text, heard.voice, heard.place)
+        });
+        match (audition, &mut self.listening) {
+            // La même écoute continue, avec le nouveau texte.
+            (Some(audition), Some(listening)) if here => {
+                listening.audition = audition;
+                listening.proposal = heard;
+            }
+            (Some(audition), _) => {
+                self.stop_audition();
+                self.audition_run += 1;
+                self.listening = Some(Listening {
+                    path: self.path.clone(),
+                    node,
+                    name: String::new(),
+                    audition,
+                    sound: None,
+                    note: None,
+                    proposal: heard,
+                });
+            }
+            (None, _) => {
+                if heard.is_some() {
+                    self.status = Some("La proposition ne se lit pas.".to_owned());
+                }
+                if here {
+                    self.stop_audition();
+                }
+            }
         }
     }
 
@@ -734,6 +777,10 @@ impl PatchEditor {
             return false;
         };
         let fresh = match listening.sound {
+            _ if listening.proposal.is_some() => listening.proposal.as_ref().and_then(|heard| {
+                let (path, node) = (&listening.path, listening.node);
+                patch.proposal_audition(path, node, &heard.text, heard.voice, heard.place)
+            }),
             None if listening.note.is_some() => {
                 listening.note.and_then(|note| patch.note_audition(note))
             }
@@ -2538,6 +2585,7 @@ impl PatchEditor {
                 node: listening.node,
                 name: listening.name.clone(),
                 sound: listening.audition.sound,
+                proposal: listening.proposal.is_some(),
                 // En boucle, la position revient au début avec la phrase.
                 playhead: self.audition_playhead.map(|beats| {
                     let length = listening.audition.length;
@@ -2549,6 +2597,7 @@ impl PatchEditor {
             })
         });
         let mut listen_request = None;
+        let (mut proposal_request, mut proposal_open) = (None, None);
         let mut wire_into = None;
         let mut new_panel = None;
         let mut canvas = egui::Rect::NOTHING;
@@ -2620,6 +2669,8 @@ impl PatchEditor {
                 key_action: &mut key_action,
                 listen,
                 listen_request: &mut listen_request,
+                proposal_request: &mut proposal_request,
+                proposal_open: &mut proposal_open,
                 pictures: &mut self.pictures,
                 clipboard: &mut self.clipboard,
                 links: &self.links,
@@ -2800,8 +2851,20 @@ impl PatchEditor {
         // après sa fin, le temps que les dernières notes s'éteignent.
         let listened = self.listening.is_some();
         let mut audition_changed = std::mem::take(&mut self.audition_dirty);
+        // Une proposition ne s'écoute que son panneau ouvert : fermé, ou son
+        // module hors de vue, elle se tait.
+        let closed = self.listening.as_ref().is_some_and(|listening| {
+            let open = listening.path == self.path && proposal_open == Some(listening.node);
+            listening.proposal.is_some() && !open
+        });
         if let Some((node, name)) = listen_request {
             self.toggle_audition(node, name, patch);
+            audition_changed = true;
+        } else if let Some((node, heard)) = proposal_request {
+            self.hear_proposal(node, heard, patch);
+            audition_changed = true;
+        } else if closed {
+            self.stop_audition();
             audition_changed = true;
         } else if changes.contains(&Change::Structure) {
             audition_changed |= self.refresh_audition(patch);

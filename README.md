@@ -459,6 +459,25 @@ prend l'exemple.
   et les accords écrits par leur nom (`c3`, `Am`) ne bougent pas. Un module
   « À la demande » lit la grille depuis le début de son texte, et non
   depuis l'endroit où son départ est donné.
+- Le bouton **« Proposer »** des modules « Motif » et « Percussions » tire
+  un texte tout écrit : une basse, des accords, un arpège ou une mélodie
+  pour un motif, un rythme de batterie pour des percussions. Quatre
+  potentiomètres le règlent : « Densité » (peu de notes, ou beaucoup),
+  « Ambitus » (des notes resserrées ou étalées ; pour la batterie,
+  « Instruments » : de la grosse caisse seule à la batterie entière),
+  « Mouvement » (notes tenues et voisines, ou détachées et qui sautent) et
+  « Surprise » (contretemps, notes inattendues, mesures qui diffèrent). Le
+  panneau montre les notes et le texte ; « Autre tirage » en tire un autre
+  avec les mêmes réglages, et « ◀ » revient au précédent. Dans
+  l'application, « ▶ Écouter » fait entendre la proposition seule, en
+  boucle, sans rien changer au morceau : par l'instrument de General MIDI
+  branché sur le module ou, à défaut, une basse ou un piano. « Garder »
+  l'écrit dans le module, à la place du texte de la section choisie (celle
+  où se trouvait le curseur). Rien n'est caché : c'est un texte ordinaire,
+  qui se retouche à la main, et « Annuler » rend l'ancien. La basse, les
+  accords et l'arpège sont écrits en degrés de l'accord (`°1`, `°`) et
+  suivent donc la grille ; la mélodie est écrite dans la tonalité, sur les
+  accords de sa section.
 - Le module **« Phrases »** garde les suites de notes qui reviennent à
   plusieurs endroits : on les écrit une fois, et les motifs les appellent
   par leur nom. Chaque ligne `nom:` ouvre une phrase, écrite comme un motif

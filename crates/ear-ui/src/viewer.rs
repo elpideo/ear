@@ -124,6 +124,9 @@ pub(crate) struct Listened {
     pub sound: ear_patch::AuditionSound,
     /// Temps écoulés depuis son début ; `None` : pas encore lancée.
     pub playhead: Option<f64>,
+    /// Ce n'est pas une phrase : le texte proposé à ce module (voir
+    /// [`crate::propose`]).
+    pub proposal: bool,
 }
 
 /// Menu des instruments de General MIDI, rangés par familles, sous le nom de
@@ -828,6 +831,10 @@ pub(crate) struct Viewer<'a> {
     pub listen: Option<Option<Listened>>,
     /// Phrase dont l'écoute est à lancer ou à arrêter : son module, son nom.
     pub listen_request: &'a mut Option<(NodeId, String)>,
+    /// Texte proposé à un module, à faire entendre ; `None` : à faire taire.
+    pub proposal_request: &'a mut Option<(NodeId, Option<crate::propose::Heard>)>,
+    /// Module dont le panneau « Proposer » est ouvert dans cette image.
+    pub proposal_open: &'a mut Option<NodeId>,
     /// Modules copiés (voir [`Patch::to_clip`]), s'il y en a.
     pub pictures: &'a mut crate::picture::Pictures,
     /// Dossiers dont partent les liens de fichiers.
@@ -2358,6 +2365,21 @@ impl Viewer<'_> {
         let small = |text: &str| egui::RichText::new(text).small();
         let mut rhythm = None;
         let (mut open_notes, mut close_notes) = (false, false);
+        // « Proposer » : ce que le panneau demande, et de quoi le remplir.
+        let mut proposed = None;
+        let name = node.label.clone().unwrap_or_else(|| default_title(node));
+        let cables = self.patch.cables().iter();
+        let instrument = cables
+            .filter(|cable| cable.from.node == id && cable.from.port == "pitch")
+            .filter_map(|cable| self.patch.node(cable.to.node))
+            .find(|player| player.kind == ModuleKind::Instrument)
+            .map(|player| player.param("program").unwrap_or(0.0).max(0.0) as usize);
+        let heard = self.listen.as_ref().map(|listened| {
+            let here = |listened: &&Listened| listened.node == id && listened.proposal;
+            listened.as_ref().filter(here)
+        });
+        let accent = self.ribbon(id);
+        let kept_cursor = ui.data(|d| d.get_temp::<usize>(memory.with("cursor")));
         ui.add_space(4.0 * scale);
         ui.horizontal(|ui| {
             let (title, syntax) = match node.kind {
@@ -2384,6 +2406,31 @@ impl Viewer<'_> {
                     (false, _) => {}
                 }
             }
+            if node.kind.plays_pattern() {
+                let host = crate::propose::Host {
+                    kind: node.kind,
+                    seed: id.0,
+                    name: &name,
+                    instrument,
+                    text: &draft,
+                    cursor: kept_cursor,
+                    form: self.form.1,
+                    listening: heard.map(|heard| heard.is_some()),
+                    playhead: heard.flatten().and_then(|heard| heard.playhead),
+                    accent,
+                };
+                // Le menu ne rend ce qu'il renvoie qu'en se fermant : le
+                // panneau dit lui-même qu'il est ouvert, et ce qu'il demande.
+                let menu = ui.menu_button(small("Proposer"), |ui| {
+                    *self.proposal_open = Some(id);
+                    proposed = crate::propose::panel(ui, memory.with("propose"), &host);
+                });
+                menu.response.on_hover_text(
+                    "Tirer un texte d'après quelques réglages : une basse, des accords, \
+                     un arpège ou une mélodie pour un motif, un rythme pour des \
+                     percussions. Il s'écoute avant d'être gardé.",
+                );
+            }
             if node.kind == ModuleKind::Percussion {
                 // Un rythme tout prêt remplace le texte (Annuler le rend).
                 ui.menu_button(small("Rythmes"), |ui| {
@@ -2396,6 +2443,16 @@ impl Viewer<'_> {
                 });
             }
         });
+        // Une proposition gardée remplace le texte affiché (Annuler le rend).
+        let mut kept = None;
+        match proposed {
+            Some(crate::propose::Action::Keep(text)) => kept = Some(text),
+            Some(crate::propose::Action::Listen(heard)) => {
+                *self.proposal_request = Some((id, Some(heard)));
+            }
+            Some(crate::propose::Action::Stop) => *self.proposal_request = Some((id, None)),
+            None => {}
+        }
         let typing = ui.memory(|m| m.has_focus(edit_id));
         let commit_key =
             typing && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter));
@@ -2604,6 +2661,14 @@ impl Viewer<'_> {
         {
             draft = text.to_owned();
             self.changes.push(Change::Structure);
+        }
+        // Gardée dans un texte qui ne se lit pas, la proposition attend avec
+        // lui d'être appliquée.
+        if let Some(text) = kept {
+            if text != applied && self.patch.set_program(id, text.clone()).is_ok() {
+                self.changes.push(Change::Structure);
+            }
+            draft = text;
         }
         let applied_now = self.patch.node(id).is_some_and(|n| n.program() == draft);
         // Le curseur est retenu : le bouton « Notes » ouvre la section où il

@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use crate::form::is_name_char;
-use crate::{ModuleKind, Patch, Phrases, PortRef};
+use crate::{ModuleKind, NodeId, Patch, Phrases, Place, PortRef, Voice};
 
 /// Ce qui joue la phrase écoutée.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -171,6 +171,106 @@ impl Patch {
     }
 }
 
+/// Réglages qu'un module garde pour lui à l'écoute : ceux qui disent quand
+/// il joue, et non comment.
+const TIMING: [&str; 3] = ["cued", "start", "grain"];
+
+impl Patch {
+    /// Patch qui joue seul, en boucle, le texte `text` proposé au module
+    /// `node` du niveau `path` (un « Motif » ou des « Percussions »), sans
+    /// rien changer au morceau : avec les réglages du module, sur les accords
+    /// de `place`, repris depuis le début. Un motif est joué par
+    /// l'instrument ou la batterie de General MIDI branché sur sa hauteur ;
+    /// à défaut, par celui de `voice`. `None` : pas de tel module, ou le
+    /// texte ne se lit pas.
+    pub fn proposal_audition(
+        &self,
+        path: &[NodeId],
+        node: NodeId,
+        text: &str,
+        voice: Voice,
+        place: Place,
+    ) -> Option<Audition> {
+        let level = self.subpatch(path)?;
+        let module = level.node(node)?;
+        let setting = |of: &crate::Node, id: &str| of.param(id).unwrap_or(0.0).max(0.0) as usize;
+        let sound = match module.kind {
+            ModuleKind::Percussion => AuditionSound::Percussion(setting(module, "kit")),
+            ModuleKind::Pattern => {
+                let cables = level.cables().iter();
+                let heard = cables
+                    .filter(|cable| cable.from.node == node && cable.from.port == "pitch")
+                    .filter_map(|cable| level.node(cable.to.node))
+                    .find_map(|player| match player.kind {
+                        ModuleKind::Instrument => {
+                            Some(AuditionSound::Instrument(setting(player, "program")))
+                        }
+                        ModuleKind::DrumKit => Some(AuditionSound::Kit(setting(player, "kit"))),
+                        _ => None,
+                    });
+                heard.unwrap_or(AuditionSound::Instrument(voice.instrument()))
+            }
+            _ => return None,
+        };
+
+        let form = self.form();
+        let mut patch = Patch::new();
+        patch.set_time_signature(self.time_signature());
+        patch.set_key(self.key());
+        patch.set_tempo(self.tempo());
+        // Des percussions ne lisent pas la grille : leur boucle est la leur.
+        if module.kind == ModuleKind::Pattern {
+            let chords = form.harmony.excerpt(place.start, place.bars);
+            patch.set_chords(chords).ok()?;
+        }
+        let player = patch.add_node(module.kind, [0.0, 0.0]);
+        for param in module.kind.params() {
+            if let Some(value) = module
+                .param(param.id)
+                .filter(|_| !TIMING.contains(&param.id))
+            {
+                patch.set_param(player, param.id, value).ok()?;
+            }
+        }
+        patch.set_program(player, text.to_owned()).ok()?;
+        let source = match sound {
+            AuditionSound::Percussion(_) => player,
+            AuditionSound::File => return None,
+            AuditionSound::Kit(kit) => {
+                let drums = patch.add_node(ModuleKind::DrumKit, [300.0, 0.0]);
+                patch.set_param(drums, "kit", kit as f32).ok()?;
+                drums
+            }
+            AuditionSound::Instrument(program) => {
+                let instrument = patch.add_node(ModuleKind::Instrument, [300.0, 0.0]);
+                patch
+                    .set_param(instrument, "program", program as f32)
+                    .ok()?;
+                instrument
+            }
+        };
+        if source != player {
+            for port in ["pitch", "gate", "velocity"] {
+                let (from, to) = (PortRef::new(player, port), PortRef::new(source, port));
+                patch.connect(from, to).ok()?;
+            }
+        }
+        let output = patch.add_node(ModuleKind::Output, [600.0, 0.0]);
+        for port in ["in", "right"] {
+            let (from, to) = (PortRef::new(source, "out"), PortRef::new(output, port));
+            patch.connect(from, to).ok()?;
+        }
+        // Sa boucle : celle du texte, sur les accords qu'il suit.
+        let length = patch.node(player)?.pattern_in(&patch.form()).length();
+        Some(Audition {
+            patch,
+            length,
+            sound,
+            looping: true,
+        })
+    }
+}
+
 impl Patch {
     /// Patch qui joue la note `note` seule, au piano, le temps d'une
     /// mesure : de quoi entendre la hauteur sur laquelle on cale un son.
@@ -246,6 +346,77 @@ mod tests {
         assert_eq!(text(&audition), "<$theme ~>");
         let looped = patch.audition("theme", 40, true).unwrap();
         assert_eq!((text(&looped).as_str(), looped.looping), ("$theme", true));
+    }
+
+    #[test]
+    fn a_proposal_is_played_alone_on_the_chords_of_its_place() {
+        let mut patch = Patch::new();
+        patch.set_tempo(96.0);
+        patch.set_key("Am".parse().unwrap());
+        patch.set_form("intro@2 A@4".to_owned()).unwrap();
+        patch.set_chords("Am\nA: F G".to_owned()).unwrap();
+        let bass = patch.add_node(ModuleKind::Pattern, [0.0, 0.0]);
+        let written = patch.node(bass).unwrap().program().to_owned();
+        patch.set_param(bass, "transpose", 12.0).unwrap();
+        patch.set_param(bass, "cued", 1.0).unwrap();
+        let place = Place::of(&patch.form(), Some("A"));
+        assert_eq!((place.start, place.bars), (8.0, 4));
+
+        // Rien de branché : l'instrument de la voix, et les réglages du
+        // module, sauf celui qui lui ferait attendre un départ.
+        let heard = patch.proposal_audition(&[], bass, "°1-12", Voice::Bass, place);
+        let heard = heard.unwrap();
+        assert_eq!(heard.sound, AuditionSound::Instrument(33));
+        assert_eq!((heard.length, heard.looping), (16.0, true));
+        assert_eq!(heard.patch.tempo(), 96.0);
+        assert_eq!(heard.patch.chords_text(), "F G F G");
+        let player = heard.patch.nodes().iter();
+        let player = player.clone().find(|n| n.kind == ModuleKind::Pattern);
+        let player = player.unwrap();
+        assert_eq!(player.param("transpose"), Some(12.0));
+        assert_eq!(player.param("cued"), Some(0.0));
+        // La fondamentale de chaque accord de la section, depuis le début.
+        let played = player.pattern_in(&heard.patch.form());
+        let notes: Vec<u8> = played.notes.iter().map(|n| n.note).collect();
+        assert_eq!(notes, [41, 43, 41, 43]);
+        // Le morceau n'a pas changé.
+        assert_eq!(patch.node(bass).unwrap().program(), written);
+
+        // L'instrument branché sur le motif le joue ; une batterie aussi.
+        let piano = patch.add_node(ModuleKind::Instrument, [300.0, 0.0]);
+        patch.set_param(piano, "program", 24.0).unwrap();
+        let (from, to) = (PortRef::new(bass, "pitch"), PortRef::new(piano, "pitch"));
+        patch.connect(from.clone(), to.clone()).unwrap();
+        let heard = patch.proposal_audition(&[], bass, "°", Voice::Chords, place);
+        assert_eq!(heard.unwrap().sound, AuditionSound::Instrument(24));
+        patch.disconnect(&from, &to);
+        let kit = patch.add_node(ModuleKind::DrumKit, [300.0, 200.0]);
+        patch.set_param(kit, "kit", 2.0).unwrap();
+        patch.connect(from, PortRef::new(kit, "pitch")).unwrap();
+        let heard = patch.proposal_audition(&[], bass, "36 38", Voice::Melody, place);
+        assert_eq!(heard.unwrap().sound, AuditionSound::Kit(2));
+
+        // Des percussions : leur module, avec sa boîte à rythmes.
+        let drums = patch.add_node(ModuleKind::Percussion, [0.0, 400.0]);
+        patch.set_param(drums, "kit", 1.0).unwrap();
+        let heard = patch.proposal_audition(&[], drums, "bd sd", Voice::Drums, place);
+        let heard = heard.unwrap();
+        assert_eq!(heard.sound, AuditionSound::Percussion(1));
+        let player = heard.patch.nodes().iter();
+        let player = player.clone().find(|n| n.kind == ModuleKind::Percussion);
+        assert_eq!(player.unwrap().param("kit"), Some(1.0));
+        assert_eq!((heard.length, heard.patch.chords_text()), (4.0, ""));
+        // Un texte illisible, ou un module qui ne joue pas de motif : rien.
+        assert!(
+            patch
+                .proposal_audition(&[], bass, "[c3", Voice::Bass, place)
+                .is_none()
+        );
+        assert!(
+            patch
+                .proposal_audition(&[], piano, "c3", Voice::Bass, place)
+                .is_none()
+        );
     }
 
     #[test]

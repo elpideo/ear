@@ -144,7 +144,20 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
              côte à côte. La dernière touchée est entourée, et « Échap » ou « × » la \
              ferme. Pincer, ou ⌘ + molette, étire le temps ; la même chose avec Option (Alt) étire les \
              hauteurs. Les mesures sont numérotées au bas de la grille, et une tête de \
-             lecture rouge la parcourt quand le motif joue. En tête du module, « À la demande » : il ne joue plus de lui-même, un départ le lance au \
+             lecture rouge la parcourt quand le motif joue. Le bouton « Proposer » tire \
+             un texte tout écrit : une basse, des accords, un arpège ou une mélodie, \
+             d'après quatre réglages (« Densité », « Ambitus », « Mouvement », \
+             « Surprise »). La basse, les accords et l'arpège sont écrits en degrés de \
+             l'accord (« °1 », « ° ») : ils suivent la grille du morceau ; la mélodie \
+             est écrite dans la tonalité, sur les accords de la section choisie. Le \
+             panneau montre les notes et le texte ; « Autre tirage » en tire un autre \
+             avec les mêmes réglages, « ◀ » revient au précédent. Dans l'application, \
+             « ▶ Écouter » fait entendre la proposition seule, en boucle, sans rien \
+             changer au morceau, par l'instrument de General MIDI branché sur le module \
+             ou, à défaut, une basse ou un piano ; elle suit les réglages. « Garder » \
+             l'écrit dans le module, à la place du texte de la section choisie (celle \
+             où se trouvait le curseur) : c'est un texte ordinaire, à retoucher à la \
+             main, et « Annuler » rend l'ancien. En tête du module, « À la demande » : il ne joue plus de lui-même, un départ le lance au \
              début de la mesure suivante (voir « Granularité »), il joue son texte une fois, et il ne \
              reprend que si le départ est encore donné à sa fin. Le gros bouton donne le départ, puis \
              compte en clignotant les temps qui restent ; plein, il joue, et un nouveau clic retire le \
@@ -207,7 +220,14 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
             "Boîte à rythmes écrite en texte, dans la mini-notation de Strudel : « bd sd, \
              hh*8 ». Les sons sont synthétisés dans le module, à la manière d'une 808 ou \
              d'une 909, sans fichier à fournir. Le bouton « Rythmes » propose des motifs \
-             tout prêts, à modifier ensuite. Le texte s'applique par Ctrl+Entrée \
+             tout prêts, à modifier ensuite. Le bouton « Proposer » en tire un d'après \
+             quatre réglages : « Densité » (peu de coups, ou beaucoup), « Instruments » \
+             (de la grosse caisse et de la caisse claire seules à la batterie entière), \
+             « Mouvement » (notes fantômes, charleston ouverte) et « Surprise » \
+             (contretemps, mesures qui diffèrent). « Autre tirage » en tire un autre, \
+             « ▶ Écouter » le fait entendre seul dans l'application, sans rien changer \
+             au morceau, et « Garder » l'écrit dans le module, à la place du texte de la \
+             section choisie. Le texte s'applique par Ctrl+Entrée \
              (⌘+Entrée) ou en quittant le champ ; pendant la lecture, les coups joués \
              s'allument. Un charleston fermé étouffe l'ouvert. Les noms et les règles \
              d'écriture sont listés plus bas. En tête du module, « À la demande » : il ne joue plus de lui-même, un départ le lance au \

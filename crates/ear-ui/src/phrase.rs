@@ -245,7 +245,25 @@ pub(crate) fn phrase_preview(
         });
     }
     ui.label(small(&summary(name, pattern, drums)).weak());
+    // L'écoute en cours : là où elle en est.
+    let playhead = playing.and_then(|listened| listened.playhead);
+    grid(ui, pattern, drums, width, scale, accent, playhead);
+    action
+}
 
+/// Les notes de `pattern` sur une grille large de `width`, le temps de
+/// gauche à droite et la hauteur de bas en haut ; pour des percussions
+/// (`drums`), une rangée par instrument. `playhead` : là où en est l'écoute,
+/// en temps.
+pub(crate) fn grid(
+    ui: &mut Ui,
+    pattern: &Pattern,
+    drums: bool,
+    width: f32,
+    scale: f32,
+    accent: Color32,
+    playhead: Option<f64>,
+) {
     let (rect, response) = ui.allocate_exact_size(vec2(width, HEIGHT * scale), Sense::hover());
     let painter = ui.painter_at(rect);
     let visuals = ui.visuals();
@@ -305,8 +323,6 @@ pub(crate) fn phrase_preview(
         let fill = Color32::from_gray(38).lerp_to_gamma(accent, 0.3 + 0.7 * note.velocity);
         painter.rect_filled(bar, scale, fill);
     }
-    // L'écoute en cours : là où elle en est.
-    let playhead = playing.and_then(|listened| listened.playhead);
     if let Some(beats) = playhead.filter(|beats| *beats < length) {
         let line = Stroke::new(1.5 * scale, Color32::from_gray(230));
         painter.vline(x_of(beats), rect.y_range(), line);
@@ -328,5 +344,4 @@ pub(crate) fn phrase_preview(
         let text = pitch.map_or(place.clone(), |pitch| format!("{pitch} · {place}"));
         response.on_hover_text_at_pointer(text);
     }
-    action
 }

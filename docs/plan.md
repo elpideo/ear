@@ -305,8 +305,11 @@ autonome »).
   surprise) et d'une graine ; la basse, les accords et l'arpège suivent la
   grille (`°1`, `°`), la mélodie est écrite sur ses accords en degrés de la
   tonalité
-- [ ] « Proposer » dans les modules « Motif » et « Percussions » : les
-  réglages, un autre tirage, l'écoute avant de garder
+- [x] « Proposer » dans les modules « Motif » et « Percussions »
+  (`propose.rs`) : la voix, les quatre réglages, un autre tirage et le
+  retour au précédent, les notes et le texte proposés, l'écoute seule par
+  le second moteur avant de garder ; gardé, le texte remplace celui de la
+  section choisie
 - [ ] « Varier » un motif ou une phrase ; composer un morceau entier à
   partir de sa forme et de sa grille ; un outil de génération pour le
   serveur MCP

@@ -101,6 +101,8 @@ fn act(
         key_action: &mut None,
         listen: None,
         listen_request: &mut None,
+        proposal_request: &mut None,
+        proposal_open: &mut None,
         pictures: &mut editor.pictures,
         links: &editor.links,
         clipboard: &mut None,
@@ -3308,6 +3310,114 @@ fn a_phrase_is_listened_to_alone_until_its_end() {
     let name = |editor: &PatchEditor| editor.listening.as_ref().map(|l| l.name.clone());
     assert_eq!(name(&editor).as_deref(), Some("theme"));
     assert!(frame(&ctx, &mut editor, &mut patch).is_empty());
+}
+
+#[test]
+fn a_proposal_is_listened_to_then_kept_from_its_panel() {
+    let ctx = egui::Context::default();
+    let mut patch = Patch::new();
+    patch.set_key("Am".parse().unwrap());
+    patch.set_chords("Am F C G".to_owned()).unwrap();
+    let motif = patch.add_node(ModuleKind::Pattern, [0.0, 0.0]);
+    patch.set_label(motif, Some("Basse".to_owned())).unwrap();
+    let written = patch.node(motif).unwrap().program().to_owned();
+    let mut editor = editor(&patch);
+    editor.set_audition_available(true);
+    let texts = |seen: &Seen| -> Vec<String> { seen.texts.iter().map(|t| t.0.clone()).collect() };
+    let at = |seen: &Seen, text: &str| {
+        let found = seen.texts.iter().find(|t| t.0 == text);
+        let (_, at, _) = found.unwrap_or_else(|| panic!("{text} : {:?}", texts(seen)));
+        *at + egui::vec2(3.0, 3.0)
+    };
+    let seen = settle(&ctx, &mut editor, &mut patch);
+    assert!(!texts(&seen).iter().any(|t| t == "Autre tirage"));
+
+    // Le bouton du module ouvre le panneau : les voix, les réglages, de
+    // quoi tirer autre chose, écouter et garder.
+    click(&ctx, &mut editor, &mut patch, at(&seen, "Proposer"));
+    let seen = settle(&ctx, &mut editor, &mut patch);
+    let shown = [
+        "Accords",
+        "Arpège",
+        "Mélodie",
+        "Densité",
+        "Ambitus",
+        "Mouvement",
+        "Surprise",
+        "Autre tirage",
+        "▶ Écouter",
+        "Garder",
+    ];
+    for text in shown {
+        assert!(texts(&seen).iter().any(|t| t == text), "{text}");
+    }
+    // Rien n'a changé dans le morceau, et rien ne joue encore.
+    assert_eq!(patch.node(motif).unwrap().program(), written);
+    assert!(editor.audition().is_none());
+
+    // L'écoute : le texte proposé, seul, par la basse que dit le nom du
+    // module ; elle dure tant que le panneau reste ouvert.
+    click(&ctx, &mut editor, &mut patch, at(&seen, "▶ Écouter"));
+    let heard = |editor: &PatchEditor| {
+        let (played, run) = editor.audition().expect("une écoute");
+        let mut nodes = played.nodes().iter();
+        let player = nodes.find(|node| node.kind == ModuleKind::Pattern).unwrap();
+        let mut nodes = played.nodes().iter();
+        let instrument = nodes
+            .find(|node| node.kind == ModuleKind::Instrument)
+            .unwrap();
+        (
+            player.program().to_owned(),
+            instrument.param("program"),
+            run,
+        )
+    };
+    let seen = settle(&ctx, &mut editor, &mut patch);
+    let (first, instrument, run) = heard(&editor);
+    assert_eq!(instrument, Some(33.0));
+    assert!(first.contains('°'), "{first}");
+    assert!(texts(&seen).iter().any(|t| t == "■ Arrêter"));
+    assert_eq!(patch.node(motif).unwrap().program(), written);
+
+    // Un autre tirage : un autre texte, dans la même écoute.
+    click(&ctx, &mut editor, &mut patch, at(&seen, "Autre tirage"));
+    let seen = settle(&ctx, &mut editor, &mut patch);
+    let (second, _, again) = heard(&editor);
+    assert_eq!(again, run);
+    assert_ne!(second, first);
+    // Une autre voix aussi.
+    click(&ctx, &mut editor, &mut patch, at(&seen, "Arpège"));
+    let seen = settle(&ctx, &mut editor, &mut patch);
+    let (third, _, again) = heard(&editor);
+    assert_eq!(again, run);
+    assert_ne!(third, second);
+
+    // Gardé : le texte du module, le panneau fermé et l'écoute arrêtée.
+    click(&ctx, &mut editor, &mut patch, at(&seen, "Garder"));
+    let seen = settle(&ctx, &mut editor, &mut patch);
+    assert_eq!(patch.node(motif).unwrap().program(), third);
+    assert!(editor.audition().is_none());
+    assert!(!texts(&seen).iter().any(|t| t == "Autre tirage"));
+
+    // Sans panneau ouvert, une proposition ne s'écoute pas.
+    let place = ear_patch::Place::of(&patch.form(), None);
+    let proposal = crate::propose::Heard {
+        text: "°1-12".to_owned(),
+        voice: ear_patch::Voice::Bass,
+        place,
+    };
+    editor.hear_proposal(motif, Some(proposal), &patch);
+    assert!(editor.audition().is_some());
+    assert_eq!(frame(&ctx, &mut editor, &mut patch), [Change::Audition]);
+    assert!(editor.audition().is_none());
+    // Un texte qui ne se lit pas : rien à jouer, et on le dit.
+    let broken = crate::propose::Heard {
+        text: "[c3".to_owned(),
+        voice: ear_patch::Voice::Bass,
+        place,
+    };
+    editor.hear_proposal(motif, Some(broken), &patch);
+    assert!(editor.audition().is_none() && editor.status.is_some());
 }
 
 /// Patch d'une bande son de dix secondes, à 120 à la noire : vingt temps.
