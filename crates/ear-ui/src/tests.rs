@@ -69,6 +69,7 @@ fn act(
         program_reading: None,
         pattern_positions: &editor.pattern_positions,
         curve_segments: &editor.curve_segments,
+        playheads: &editor.playheads,
         driven_params: &editor.driven_params,
         shut: &editor.shut,
         macro_values: editor.macro_values,
@@ -1136,6 +1137,8 @@ fn the_jacks_of_what_plays_a_sound_stand_apart() {
     ] {
         let mut patch = Patch::new();
         let node = patch.add_node(kind, [0.0, 0.0]);
+        // La prise « Départ » paraît avec le bouton, à la demande.
+        patch.set_param(node, "cued", 1.0).unwrap();
         let mut editor = editor(&patch);
         let ctx = egui::Context::default();
         for _ in 0..3 {
@@ -1153,8 +1156,8 @@ fn the_jacks_of_what_plays_a_sound_stand_apart() {
     }
 }
 
-/// Le module « Son » attend son départ tant qu'il est calé sur le morceau ;
-/// joué par des notes, il n'a plus ni départs ni prise « Départ ».
+/// Le module « Son » peut attendre son départ tant qu'il est calé sur le
+/// morceau ; joué par des notes, il n'a plus ni départ ni prise « Départ ».
 #[test]
 fn a_sound_played_by_notes_shows_no_cues() {
     let mut patch = Patch::new();
@@ -1162,6 +1165,7 @@ fn a_sound_played_by_notes_shows_no_cues() {
     let keys = patch.add_node(ModuleKind::Keyboard, [0.0, 500.0]);
     let start = ModuleKind::Sound.param_index("start").unwrap();
     let fine = ModuleKind::Sound.param_index("fine").unwrap();
+    patch.set_param(sound, "cued", 1.0).unwrap();
     let mut editor = editor(&patch);
     let ctx = egui::Context::default();
     for _ in 0..3 {
@@ -1469,7 +1473,7 @@ fn a_module_that_treats_sound_can_be_bypassed() {
 }
 
 #[test]
-fn a_yes_or_no_setting_is_a_box_to_tick() {
+fn looping_is_chosen_in_the_selector_of_the_band() {
     let mut patch = Patch::new();
     let curve = patch.add_node(ModuleKind::Curve, [0.0, 0.0]);
     let mut editor = editor(&patch);
@@ -1477,16 +1481,20 @@ fn a_yes_or_no_setting_is_a_box_to_tick() {
     for _ in 0..3 {
         frame(&ctx, &mut editor, &mut patch);
     }
+    // La prise de « Boucle » est au bord gauche, à côté du sélecteur.
     let jack = editor.jacks.spot(curve, 0).expect("prise de « Boucle »");
-    let jack = editor.jacks.anchor(curve).unwrap() + jack;
-    // Un seul clic suffit, quelque part au-dessus de la prise.
-    let mut click = |patch: &mut Patch, up: f32| {
-        let pos = jack - egui::vec2(0.0, up);
+    assert!(jack.x < 0.0, "{jack:?}");
+    let none = egui::Modifiers::NONE;
+    let mut choose = |patch: &mut Patch, label: &str| {
+        let seen = frame_seen(&ctx, &mut editor, patch, none, Vec::new());
+        let mut texts = seen.texts.iter();
+        let (_, pos, _) = texts.find(|(text, ..)| text == label).expect(label);
+        let pos = *pos + egui::vec2(4.0, 4.0);
         let button = |pressed| egui::Event::PointerButton {
             pos,
             button: egui::PointerButton::Primary,
             pressed,
-            modifiers: egui::Modifiers::NONE,
+            modifiers: none,
         };
         frame_with(
             &ctx,
@@ -1498,11 +1506,39 @@ fn a_yes_or_no_setting_is_a_box_to_tick() {
         frame_with(&ctx, &mut editor, patch, vec![button(false)]);
         patch.node(curve).unwrap().param("loop").unwrap()
     };
-    let up = (2..12)
-        .map(|step| step as f32 * 6.0)
-        .find(|&up| click(&mut patch, up) == 0.0)
-        .expect("une coche au-dessus de la prise");
-    assert_eq!(click(&mut patch, up), 1.0, "recochée");
+    assert_eq!(choose(&mut patch, "Une fois"), 0.0);
+    assert_eq!(choose(&mut patch, "En boucle"), 1.0);
+}
+
+#[test]
+fn the_selector_stays_in_place_from_one_mode_to_another() {
+    let mut patch = Patch::new();
+    let pattern = patch.add_node(ModuleKind::Pattern, [0.0, 0.0]);
+    let mut editor = editor(&patch);
+    let ctx = egui::Context::default();
+    for _ in 0..3 {
+        frame(&ctx, &mut editor, &mut patch);
+    }
+    let none = egui::Modifiers::NONE;
+    let mut spot = |patch: &mut Patch, label: &str| {
+        let seen = frame_seen(&ctx, &mut editor, patch, none, Vec::new());
+        let mut texts = seen.texts.iter();
+        texts.find(|(text, ..)| text == label).expect(label).1
+    };
+    let looping = [
+        spot(&mut patch, "À la demande"),
+        spot(&mut patch, "En boucle"),
+    ];
+    patch.set_param(pattern, "cued", 1.0).unwrap();
+    for _ in 0..3 {
+        spot(&mut patch, "En boucle");
+    }
+    // Le bouton a pris la place du logo : le sélecteur n'a pas bougé.
+    let on_demand = [
+        spot(&mut patch, "À la demande"),
+        spot(&mut patch, "En boucle"),
+    ];
+    assert_eq!(on_demand, looping);
 }
 
 #[test]
@@ -1518,10 +1554,10 @@ fn the_jacks_of_the_settings_do_not_make_a_module_taller() {
     let none = egui::Modifiers::NONE;
     let seen = frame_seen(&ctx, &mut editor, &mut patch, none, Vec::new());
     let height = |id| seen.frames[&id].height();
-    // Dix-neuf prises de réglage, contre cinq : une case de plus en hauteur,
-    // et c'est tout.
+    // Dix-neuf prises de réglage, contre cinq : une case de plus en hauteur
+    // et le bandeau de départ, c'est tout.
     let (tall, short) = (height(sequencer), height(compressor));
-    assert!(tall < short + 35.0, "{tall} contre {short}");
+    assert!(tall < short + 110.0, "{tall} contre {short}");
 }
 
 #[test]
@@ -2456,7 +2492,7 @@ fn a_long_pattern_scrolls_in_its_field() {
 
     // La molette fait défiler le texte, sans déplacer ni agrandir le plan.
     let before = seen.frames[&long];
-    let over = before.min + egui::vec2(before.width() / 2.0, 90.0);
+    let over = before.min + egui::vec2(before.width() / 2.0, 160.0);
     // Le premier des deux champs de soixante lignes, le plus à gauche.
     let top = |seen: &Seen| {
         let fields = seen.texts.iter().filter(|(t, ..)| *t == text(60));
@@ -2737,7 +2773,7 @@ fn a_long_pattern_follows_the_note_being_played() {
         "{scrolled} {view} {line}"
     );
     // Entre deux lignes, la molette reste libre : le texte ne revient pas.
-    let over = frame.min + egui::vec2(frame.width() / 2.0, 90.0);
+    let over = frame.min + egui::vec2(frame.width() / 2.0, 160.0);
     let wheel = egui::Event::MouseWheel {
         unit: egui::MouseWheelUnit::Point,
         delta: egui::vec2(0.0, 5.0 * row),
@@ -3088,7 +3124,7 @@ fn the_target_button_brings_the_project_back_into_view() {
         assert!(screen.contains_rect(*rect), "{id:?} {rect:?}");
     }
     // Rien n'a bougé dans le projet.
-    assert_eq!(patch.nodes()[0].position, [920.0, 0.0]);
+    assert_eq!(patch.nodes()[0].position, [1000.0, 0.0]);
 }
 
 #[test]
@@ -4042,8 +4078,8 @@ fn the_notes_of_a_motif_are_dragged_in_an_editor_opened_from_its_text() {
 fn the_notes_of_a_phrase_are_dragged_from_a_motif_and_from_their_module() {
     let mut patch = Patch::new();
     let pattern = patch.add_node(ModuleKind::Pattern, [0.0, 0.0]);
-    let phrases = patch.add_node(ModuleKind::Phrases, [500.0, 0.0]);
-    let osc = patch.add_node(ModuleKind::Oscillator, [1000.0, 0.0]);
+    let phrases = patch.add_node(ModuleKind::Phrases, [600.0, 0.0]);
+    let osc = patch.add_node(ModuleKind::Oscillator, [1100.0, 0.0]);
     patch
         .set_program(pattern, "c3 $theme+12".to_owned())
         .unwrap();
@@ -4069,7 +4105,7 @@ fn the_notes_of_a_phrase_are_dragged_from_a_motif_and_from_their_module() {
             .rects
             .iter()
             .filter(|(rect, fill)| *fill == dark && frame.contains(rect.min))
-            .filter(|(rect, _)| rect.width() > 100.0)
+            .filter(|(rect, _)| rect.width() > 100.0 && rect.height() > 20.0)
             .map(|(rect, _)| *rect)
             .min_by(|a, b| a.top().total_cmp(&b.top()))
             .expect("le champ est dessiné");

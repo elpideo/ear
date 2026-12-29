@@ -213,13 +213,26 @@ pub(crate) fn phrase_preview(
                         batterie joue dans le morceau garde sa batterie.";
             let chosen = instrument_menu(ui, shown, hint, true);
             action = chosen.map(PreviewAction::Program).or(action.take());
-            let mut looping = listen.looping;
-            let tick = ui.checkbox(&mut looping, small("Boucle"));
-            tick.on_hover_text(
-                "Cochée : la phrase reprend jusqu'à « ■ ». Sinon, elle joue une fois.",
-            );
-            if looping != listen.looping {
-                action = Some(PreviewAction::Loop(looping));
+            let choices = [
+                ("En boucle", "La phrase reprend jusqu'à « ■ »."),
+                ("Une fois", "La phrase joue une fois."),
+            ];
+            let id = ui.id().with(("ear-phrase-loop", name));
+            let chosen = usize::from(!listen.looping);
+            // Le logo et son sélecteur ne se séparent pas d'une ligne à
+            // l'autre.
+            ui.end_row();
+            let picked = ui
+                .horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 12.0 * scale;
+                    let side = vec2(56.0, 56.0) * scale;
+                    let (slot, _) = ui.allocate_exact_size(side, Sense::hover());
+                    crate::band::badge(ui, id, slot, !listen.looping, scale);
+                    crate::band::selector(ui, id, &choices, chosen, accent, scale).0
+                })
+                .inner;
+            if let Some(picked) = picked {
+                action = Some(PreviewAction::Loop(picked == 0));
             }
             // La batterie du morceau l'emporte sur le son choisi.
             if let Some(AuditionSound::Kit(kit)) = playing.map(|listened| listened.sound)

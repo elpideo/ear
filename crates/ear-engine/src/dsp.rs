@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use ear_patch::{
     CLOCK_WRAP, ClipNote, CueText, Expression, KEYBOARD_OCTAVE_CENTER, KEYBOARD_VOICES, ModuleKind,
-    PIANO_ROLL_BARS, SCOPE_DECIMATIONS, SEQUENCER_CHORDS, SEQUENCER_FIRST_STEP_PARAM,
+    PIANO_ROLL_BARS, Playhead, SCOPE_DECIMATIONS, SEQUENCER_CHORDS, SEQUENCER_FIRST_STEP_PARAM,
     SEQUENCER_RATES, SEQUENCER_STEPS, Segment,
 };
 
@@ -473,6 +473,8 @@ pub(crate) struct Sequencer {
     clock: ClockReader,
     /// Départ qu'attend le séquenceur, s'il en attend un.
     cue: Cue,
+    /// Où il en est, au dernier bloc.
+    playhead: Playhead,
 }
 
 impl Sequencer {
@@ -488,6 +490,7 @@ impl Sequencer {
     ) {
         let transport = ctx.transport;
         let beats_per_sample = transport.tempo / 60.0 / f64::from(ctx.sample_rate);
+        let len = pitch.len();
         for (i, (pitch, gate)) in pitch.iter_mut().zip(gate.iter_mut()).enumerate() {
             let beats = match clock {
                 Some(clock) => self.clock.beats(clock[i], transport.playing),
@@ -510,6 +513,12 @@ impl Sequencer {
                 && position - whole < self.gate_length;
             *pitch = (self.pitches[step] + interval.unwrap_or(0.0)) / 12.0;
             *gate = if open { 1.0 } else { 0.0 };
+            if i + 1 == len {
+                self.playhead = match self.cue.enabled() {
+                    true => self.cue.playhead(),
+                    false => Playhead::turning(at.filter(|_| transport.playing), length),
+                };
+            }
         }
     }
 }
@@ -565,6 +574,8 @@ pub(crate) struct PianoRoll {
     /// hauteur, les échantillons qui lui restent, et si elle vient d'être
     /// demandée.
     heard: Option<(u8, u32, bool)>,
+    /// Où il en est, au dernier bloc.
+    playhead: Playhead,
 }
 
 impl PianoRoll {
@@ -607,6 +618,7 @@ impl PianoRoll {
             slot: None,
             cue: Cue::default(),
             heard: None,
+            playhead: Playhead::Silent,
         }
     }
 
@@ -767,6 +779,10 @@ impl PianoRoll {
                 self.heard = (left > 1).then_some((note, left - 1, false));
             }
         }
+        self.playhead = match self.cue.enabled() {
+            true => self.cue.playhead(),
+            false => Playhead::turning(position.filter(|_| transport.playing), self.length),
+        };
         if let (Some(slot), Some(meters)) = (self.slot, ctx.meters) {
             meters.set_pattern_position(slot, position.filter(|_| transport.playing));
         }
@@ -823,6 +839,8 @@ pub(crate) struct Tempo {
     beats: f64,
     /// Temps par mesure, pour la sortie « Mesure ».
     bar: f64,
+    /// Où en est son programme, au dernier bloc.
+    playhead: Playhead,
 }
 
 impl Tempo {
@@ -835,6 +853,7 @@ impl Tempo {
             master: false,
             beats: 0.0,
             bar: 4.0,
+            playhead: Playhead::Silent,
         }
     }
 
@@ -885,6 +904,7 @@ impl Tempo {
             self.beats += tempo / 60.0 * seconds;
         }
         self.was_playing = playing;
+        self.playhead = program_playhead(&self.timeline, playing, tempo);
         let beats_per_sample = tempo / 60.0 / f64::from(ctx.sample_rate);
         let samples = beat.iter_mut().zip(bar.iter_mut()).zip(position.iter_mut());
         for (i, ((beat, bar), position)) in samples.enumerate() {
@@ -918,6 +938,8 @@ pub(crate) struct Curve {
     /// Un câble arrive sur le déclencheur : la courbe ne suit pas la
     /// lecture.
     triggered: bool,
+    /// Où en est son programme, au dernier bloc.
+    playhead: Playhead,
 }
 
 /// Temps de lecture écoulé depuis son lancement : un module qui n'était pas
@@ -954,6 +976,7 @@ impl Curve {
             was_playing: false,
             trigger: 0.0,
             triggered: false,
+            playhead: Playhead::Silent,
         }
     }
 
@@ -1024,7 +1047,18 @@ impl Curve {
                 self.timeline.advance(seconds, beats);
             }
         }
+        self.playhead = program_playhead(&self.timeline, self.running, transport.tempo);
     }
+}
+
+/// Où en est le programme d'un module « Tempo » ou « Courbe » qui avance,
+/// au tempo de `tempo` battements par minute.
+fn program_playhead(timeline: &Timeline, running: bool, tempo: f64) -> Playhead {
+    let progress = running.then(|| timeline.progress(tempo / 60.0)).flatten();
+    progress.map_or(Playhead::Silent, |progress| Playhead::Playing {
+        progress,
+        ending: false,
+    })
 }
 
 /// Traitement d'un nœud du graphe compilé.
@@ -1181,6 +1215,7 @@ impl Processor {
                 voice,
                 clock: ClockReader::default(),
                 cue: Cue::default(),
+                playhead: Playhead::Silent,
             }),
             ModuleKind::PianoRoll => {
                 let voices = choice("voices").and_then(|c| KEYBOARD_VOICES.get(c).copied());
@@ -1358,6 +1393,28 @@ impl Processor {
     pub fn set_launch(&mut self, launch: bool) {
         if let Some(cue) = self.cue_mut() {
             cue.set_launch(launch);
+        }
+    }
+
+    /// Où en est le module, s'il attend un départ ou tourne en boucle (voir
+    /// [`Playhead`]).
+    pub fn playhead(&self) -> Playhead {
+        match self {
+            Processor::Pattern(roll) | Processor::PianoRoll(roll) => roll.playhead,
+            Processor::Sequencer(sequencer) => sequencer.playhead,
+            Processor::Percussion(percussion) => percussion.playhead,
+            Processor::Soundtrack(soundtrack) => soundtrack.playhead,
+            Processor::Tempo(tempo) => tempo.playhead,
+            Processor::Curve(curve) => curve.playhead,
+            Processor::Sampler(sampler) => sampler.playhead(),
+            _ => Playhead::Silent,
+        }
+    }
+
+    /// Annule un départ pas encore parti (voir [`Cue::cancel`]).
+    pub fn cancel_cue(&mut self) {
+        if let Some(cue) = self.cue_mut() {
+            cue.cancel();
         }
     }
 

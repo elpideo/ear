@@ -4,6 +4,7 @@
 //! l'utilisateur au [`Patch`]. Il renvoie la liste des [`Change`] à
 //! répercuter sur le moteur audio.
 
+mod band;
 mod capture;
 mod collect;
 mod engrave;
@@ -212,6 +213,9 @@ pub struct PatchEditor {
     pattern_positions: HashMap<NodeId, f64>,
     /// Segment joué de chaque courbe du niveau affiché.
     curve_segments: HashMap<NodeId, usize>,
+    /// Où en est chaque module du niveau affiché qui attend un départ ou
+    /// tourne en boucle.
+    playheads: HashMap<NodeId, ear_patch::Playhead>,
     /// Valeur que reçoit chaque réglage piloté par un câble : (module, rang
     /// du réglage).
     driven_params: HashMap<(NodeId, usize), f32>,
@@ -559,6 +563,7 @@ impl PatchEditor {
             sound_window: None,
             pattern_positions: HashMap::new(),
             curve_segments: HashMap::new(),
+            playheads: HashMap::new(),
             driven_params: HashMap::new(),
             shut: HashSet::new(),
             macro_values: None,
@@ -841,6 +846,12 @@ impl PatchEditor {
     /// (absent à l'arrêt) : il s'allume dans son programme.
     pub fn set_curve_segments(&mut self, segments: HashMap<NodeId, usize>) {
         self.curve_segments = segments;
+    }
+
+    /// Donne l'état de lecture des modules du niveau affiché qui attendent
+    /// un départ ou tournent en boucle : leur bandeau le montre.
+    pub fn set_playheads(&mut self, playheads: HashMap<NodeId, ear_patch::Playhead>) {
+        self.playheads = playheads;
     }
 
     /// Donne la valeur que reçoit chaque réglage piloté par un câble : son
@@ -2554,6 +2565,7 @@ impl PatchEditor {
                 program_reading: self.program_reading,
                 pattern_positions: &self.pattern_positions,
                 curve_segments: &self.curve_segments,
+                playheads: &self.playheads,
                 driven_params: &self.driven_params,
                 shut: &self.shut,
                 macro_values: self.macro_values,

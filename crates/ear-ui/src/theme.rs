@@ -14,8 +14,8 @@ pub const LIVE: Color32 = Color32::from_rgb(0xFF, 0x3B, 0x30);
 /// Fond des champs, et du plan de travail.
 pub const BACKGROUND: Color32 = Color32::from_rgb(0x14, 0x1B, 0x19);
 const PANEL: Color32 = Color32::from_rgb(0x1C, 0x26, 0x23);
-const MODULE: Color32 = Color32::from_rgb(0x23, 0x2D, 0x2A);
-const CONTROL: Color32 = Color32::from_rgb(0x2F, 0x3B, 0x37);
+pub(crate) const MODULE: Color32 = Color32::from_rgb(0x23, 0x2D, 0x2A);
+pub(crate) const CONTROL: Color32 = Color32::from_rgb(0x2F, 0x3B, 0x37);
 const HOVERED: Color32 = Color32::from_rgb(0x3D, 0x4A, 0x45);
 const PRESSED: Color32 = Color32::from_rgb(0x4B, 0x59, 0x53);
 /// Fond d'un panneau : un voile de blanc à 5 %, posé sur le plan de travail.
@@ -27,7 +27,7 @@ pub(crate) const PANEL_INK: Color32 = Color32::from_gray(230);
 /// Filets et contours discrets.
 pub(crate) const LINE: Color32 = Color32::from_rgb(0x3D, 0x4A, 0x45);
 /// Texte secondaire.
-const SECONDARY: Color32 = Color32::from_rgb(0xA9, 0xB5, 0xAE);
+pub(crate) const SECONDARY: Color32 = Color32::from_rgb(0xA9, 0xB5, 0xAE);
 /// Texte d'un champ encore vide : un gris à 50 %.
 const PLACEHOLDER: Color32 = Color32::from_gray(128);
 /// Fond d'un texte sélectionné : l'encre claire doit y rester lisible.

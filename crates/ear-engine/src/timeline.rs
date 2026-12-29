@@ -102,6 +102,23 @@ impl Timeline {
         (!self.segments.is_empty()).then(|| self.index.min(self.segments.len() - 1))
     }
 
+    /// Part du programme déjà passée, de 0 à 1, au tempo de `rate` temps
+    /// par seconde ; `None` sans programme.
+    pub fn progress(&self, rate: f64) -> Option<f32> {
+        let index = self.index()?;
+        let seconds = |segment: &Segment, length: f64| match segment.unit {
+            Unit::Seconds => length,
+            Unit::Beats => length / rate,
+        };
+        let turn = |segments: &[Segment]| -> f64 {
+            let lengths = segments.iter().map(|s| seconds(s, f64::from(s.length)));
+            lengths.sum()
+        };
+        let total = turn(&self.segments);
+        let done = turn(&self.segments[..index]) + seconds(&self.segments[index], self.position);
+        (total > 0.0 && total.is_finite()).then(|| (done / total).clamp(0.0, 1.0) as f32)
+    }
+
     /// Valeur au début du programme ; `start` sans programme.
     pub fn initial_value(&self) -> f32 {
         match self.segments.first() {

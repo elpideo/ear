@@ -59,7 +59,7 @@ const FADER_NAME: usize = 20;
 /// Longueur du titre d'une partie gardée dans le nom de ses phrases.
 const PHRASE_NAME: usize = 12;
 /// Colonne des instruments, à droite des motifs.
-const SOUND_COLUMN: f32 = 500.0;
+const SOUND_COLUMN: f32 = 580.0;
 /// Écart entre le module « Phrases » et les motifs, à sa droite.
 const PHRASES_COLUMN: f32 = 460.0;
 const FADER_COLUMN: f32 = 480.0;
@@ -1401,7 +1401,7 @@ pub fn patch_from_midi(bytes: &[u8]) -> Result<MidiImport, String> {
         })
         .collect();
 
-    const ROW: f32 = 260.0;
+    const ROW: f32 = 330.0;
     let mut patch = Patch::new();
     patch.set_time_signature(signature);
     let failed = |error: crate::PatchError| error.to_string();

@@ -193,7 +193,7 @@ prend l'exemple.
   90 à 140, `[60@4t 120@4t]!8` répète un groupe, `//` commente. Ctrl+Entrée
   (⌘+Entrée) applique le texte ; pendant la lecture, le segment joué
   s'allume et la barre du haut montre le tempo joué. À la fin, le programme
-  recommence ou garde son dernier tempo (réglage « Boucle »).
+  recommence (« En boucle ») ou garde son dernier tempo (« Une fois »).
 - Clic droit sur un potentiomètre : le confier à l'une des huit macros, que
   l'hôte peut automatiser. Cela vaut aussi à l'intérieur d'un sous-patch.
 - Le module « Piano roll » joue en boucle une mélodie dessinée sur sa
@@ -259,7 +259,7 @@ prend l'exemple.
   prise carrée avec un haut-parleur rouge barré le coupe par câble : coupé
   tant qu'elle reçoit 1 (en fait dès 0,5), rétabli à 0. Le module est alors
   grisé et son haut-parleur rouge. Une « Courbe » dont le programme est
-  `1@8m 0@1m`, « Boucle » décochée, fait ainsi entrer un instrument à la
+  `1@8m 0@1m`, jouée « Une fois », fait ainsi entrer un instrument à la
   neuvième mesure ; un LFO carré hache le son. Le son s'éteint et revient en 5 ms, sans claquement,
   et ce qui ne servait qu'au module coupé n'est plus calculé. Le
   haut-parleur et la prise s'ajoutent : le module joue si ni l'un ni l'autre
@@ -442,8 +442,8 @@ prend l'exemple.
   l'étendue de ses notes, les phrases qu'elle appelle comprises. Cet aperçu
   ne se modifie pas. Dans l'application, **▶** joue cette phrase seule, sans
   lancer la lecture ni toucher au reste du patch, et **■** l'arrête ;
-  « Boucle », cochée d'office, la fait reprendre sans fin, sinon elle joue
-  une fois. Le menu d'à côté choisit ce qui la joue : un instrument de
+  « En boucle », choisi d'office, la fait reprendre sans fin ; « Une fois »,
+  elle joue une fois. Le menu d'à côté choisit ce qui la joue : un instrument de
   General MIDI, ou une boîte à rythmes du module « Percussions » (808, 909).
   Une phrase écrite en `bd sd` est toujours jouée par une boîte à rythmes ;
   une phrase en notes qu'une « Batterie MIDI » joue dans le morceau garde sa
@@ -452,19 +452,24 @@ prend l'exemple.
   plugin ne l'a pas encore.
 - Un « Motif », des « Percussions », un « Piano roll » ou un « Séquenceur »
   peuvent **attendre leur départ**, comme un musicien attend le geste du
-  chef : avec « Attend », le module ne joue plus de lui-même. Un départ le
-  lance au début de la mesure suivante ; il joue une fois (son texte, sa
-  boucle, ses pas), et ne reprend que si le départ est encore donné à sa
-  fin. Un motif écrit par sections joue le texte de la section où le départ
-  est donné. Le départ se donne de deux façons, qui s'ajoutent :
-  - le bouton ▶ du module le donne, ⏸ le retire (retiré avant la fin, le
-    module ne joue qu'une fois) ; sa prise, sous le bouton, reçoit un câble
-    (une touche de clavier, une courbe, un autre motif), une macro, ou la
-    commande à distance (`set_param`, réglage `start`) ;
-  - d'avance, mesure par mesure : le champ « Départs » du module
-    (`1 5-12 17` : une fois à la mesure 1, tenu de la mesure 5 à la mesure
-    12, une fois à la mesure 17), ou la frise, où un clic sur la piste pose
-    ou retire un départ et un glisser le tient sur plusieurs mesures. En
+  chef. En tête du module, un sélecteur empilé choisit « À la demande » ou
+  « En boucle ». À la demande, le module ne joue plus de lui-même : un départ
+  le lance au début de la mesure suivante (ou à une division plus fine, selon
+  « Granularité ») ; il joue une fois (son texte, sa boucle, ses pas), et ne
+  reprend que si le départ est encore donné à sa fin. Un motif écrit par
+  sections joue le texte de la section où le départ est donné.
+
+  Le gros bouton dit où le module en est, sans un mot : contour seul, il
+  attend ; il clignote en comptant les temps jusqu'au départ, plus vite sur
+  le dernier ; plein, il joue et la barre se remplit ; noir, il finit puis se
+  tait. « En boucle » et « Une fois » n'ont pas de bouton : leur logo en tient
+  la place, sans se cliquer, et le sélecteur ne bouge pas. Le départ se donne de deux façons, qui s'ajoutent :
+  - par ce bouton : un clic le donne, un second le retire (avant le départ,
+    il est annulé) ; sa prise, à gauche, reçoit un câble (une touche de
+    clavier, une courbe, un autre motif), une macro, ou la commande à
+    distance (`set_param`, réglage `start`) ;
+  - d'avance, mesure par mesure : dans la frise, un clic sur la piste pose ou
+    retire un départ et un glisser le tient sur plusieurs mesures. En
     script : `cues="1 5-12"`.
 
   La frise ne dessine les notes d'un tel module que là où il joue, et
@@ -549,8 +554,7 @@ prend l'exemple.
   grille de lancement. Un clic allume le bouton : ses pistes partent au
   début de la prochaine mesure et reprennent tant qu'il est allumé ; un clic
   sur un bouton allumé les arrête au début de la prochaine mesure. Une piste
-  lancée ou arrêtée ainsi attend désormais son départ (« Attend » se
-  coche). Les boutons se rangent en les glissant, et leur ordre est gardé
+  lancée ou arrêtée ainsi passe « À la demande ». Les boutons se rangent en les glissant, et leur ordre est gardé
   avec le projet. Le preset fourni « Ambiant » en donne un exemple : six
   boutons, dont deux groupes, sur quatre mesures qui tournent. Application
   autonome seulement.
@@ -560,15 +564,16 @@ prend l'exemple.
   fichier, en secondes ; négatif, c'est un silence laissé avant lui, d'une
   mesure au plus. « Durée » dit ce qui en est joué : d'office, tout le
   fichier. « Fondu ↗ » et « Fondu ↘ » adoucissent son entrée et sa sortie,
-  « Boucle » le fait reprendre à sa fin. Le son garde sa vitesse quel que
+  En tête du module, « Une fois » suit le morceau, « En boucle » reprend à
+  la fin. Le son garde sa vitesse quel que
   soit le tempo. Dans l'application, **▶** écoute la bande seule, et
   « ✏ Éditer… » ouvre sa fenêtre : la bande y défile sous une tête de
   lecture fixe, au milieu ; ▶ / ⏸ la joue, on la glisse à la souris en
   l'entendant, on la grossit à la molette ou avec − et +. « Placer le
   début » et « Placer la fin » retiennent l'endroit sous la tête de
   lecture, les deux fondus se règlent à côté, et « Écouter le résultat »
-  joue ce que le morceau jouera. Avec « Attend », la bande se lance comme
-  un motif : bouton ▶ / ⏸, prise « Départ », champ « Départs » et frise ;
+  joue ce que le morceau jouera. « À la demande », la bande se lance comme
+  un motif : gros bouton, prise « Départ » et frise ;
   elle joue une fois par départ et compte pour des mesures entières. Dans
   la frise, sa piste montre son volume (le son, et la courbe que dessinent
   le niveau et les fondus) plutôt que des notes. En script :

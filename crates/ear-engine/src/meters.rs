@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
-use ear_patch::{ModuleKind, Patch, PatchError};
+use ear_patch::{ModuleKind, Patch, PatchError, Playhead};
 
 use crate::flatten::{FlatId, FlatNode, flatten};
 use crate::midi::{MidiAction, MidiEvent};
@@ -24,6 +24,8 @@ pub const SCOPE_POINTS: usize = 256;
 pub const PATTERN_SLOTS: usize = 16;
 /// Nombre de modules « Courbe » dont le segment joué est publié.
 pub const CURVE_SLOTS: usize = 64;
+/// Nombre de modules dont l'état de lecture est publié (voir [`Playhead`]).
+pub const PLAYHEAD_SLOTS: usize = 64;
 /// Nombre de prises « Couper » câblées que l'interface peut suivre.
 pub const MUTE_SLOTS: usize = 256;
 /// Nombre de réglages pilotés par un câble dont la valeur est publiée.
@@ -38,6 +40,37 @@ pub const RECORD_FRAMES: usize = 1 << 16;
 /// Nombre de notes à envoyer en MIDI gardées, le temps que le fil d'envoi
 /// les lise.
 const MIDI_EVENTS: usize = 1 << 10;
+
+/// Range un état de lecture dans un entier : son genre, puis sa valeur.
+fn pack(playhead: Playhead) -> u64 {
+    let (tag, value) = match playhead {
+        Playhead::Silent => (0u64, 0.0),
+        Playhead::Armed => (1, 0.0),
+        Playhead::Coming(beats) => (2, beats),
+        Playhead::Playing {
+            progress,
+            ending: false,
+        } => (3, progress),
+        Playhead::Playing {
+            progress,
+            ending: true,
+        } => (4, progress),
+    };
+    tag << 32 | u64::from(value.to_bits())
+}
+
+fn unpack(packed: u64) -> Playhead {
+    let value = f32::from_bits(packed as u32);
+    match packed >> 32 {
+        1 => Playhead::Armed,
+        2 => Playhead::Coming(value),
+        tag @ (3 | 4) => Playhead::Playing {
+            progress: value,
+            ending: tag == 4,
+        },
+        _ => Playhead::Silent,
+    }
+}
 
 /// Cases partagées entre le moteur et l'interface.
 pub struct MeterBank {
@@ -71,6 +104,9 @@ pub struct MeterBank {
     /// Position de lecture de chaque motif, en temps depuis le début de sa
     /// boucle (bits d'un `f64` ; NaN à l'arrêt).
     patterns: Vec<AtomicU64>,
+    /// État de lecture de chaque module qui en publie un (voir
+    /// [`pack`]).
+    playheads: Vec<AtomicU64>,
     /// Segment joué de chaque courbe, plus un (0 : aucun).
     curves: Vec<AtomicUsize>,
     /// Pour chaque prise « Couper » câblée : 1 quand elle coupe.
@@ -108,6 +144,7 @@ impl Default for MeterBank {
             patterns: (0..PATTERN_SLOTS)
                 .map(|_| AtomicU64::new(f64::NAN.to_bits()))
                 .collect(),
+            playheads: (0..PLAYHEAD_SLOTS).map(|_| AtomicU64::new(0)).collect(),
             curves: (0..CURVE_SLOTS).map(|_| AtomicUsize::new(0)).collect(),
             mutes: (0..MUTE_SLOTS).map(|_| AtomicUsize::new(0)).collect(),
             params: (0..PARAM_SLOTS)
@@ -186,6 +223,19 @@ impl MeterBank {
     pub fn pattern_position(&self, slot: usize) -> Option<f64> {
         let cell = self.patterns.get(slot)?;
         Some(f64::from_bits(cell.load(Ordering::Relaxed))).filter(|p| p.is_finite())
+    }
+
+    pub(crate) fn set_playhead(&self, slot: usize, playhead: Playhead) {
+        if let Some(cell) = self.playheads.get(slot) {
+            cell.store(pack(playhead), Ordering::Relaxed);
+        }
+    }
+
+    /// État de lecture du module `slot` (voir [`MeterLayout::playhead_slot`]).
+    pub fn playhead(&self, slot: usize) -> Playhead {
+        self.playheads.get(slot).map_or(Playhead::Silent, |cell| {
+            unpack(cell.load(Ordering::Relaxed))
+        })
     }
 
     pub(crate) fn set_curve_segment(&self, slot: usize, segment: Option<usize>) {
@@ -440,6 +490,8 @@ pub struct MeterLayout {
     records: HashMap<FlatId, usize>,
     /// Rang de chaque module « Motif ».
     patterns: HashMap<FlatId, usize>,
+    /// Rang de chaque module qui publie son état de lecture.
+    playheads: HashMap<FlatId, usize>,
     /// Rang de chaque module « Courbe ».
     curves: HashMap<FlatId, usize>,
     /// Rang de chaque prise « Couper » câblée, par module ou groupe.
@@ -452,6 +504,11 @@ pub struct MeterLayout {
 }
 
 impl MeterLayout {
+    /// Rang de l'état de lecture du module `id`.
+    pub fn playhead_slot(&self, id: FlatId) -> Option<usize> {
+        self.playheads.get(&id).copied()
+    }
+
     /// Case du niveau de la sortie `output` du module `id`.
     pub fn level_slot(&self, id: FlatId, output: usize) -> Option<usize> {
         self.levels.get(&(id, output)).copied()
@@ -522,6 +579,16 @@ pub(crate) fn driven_params(node: &FlatNode) -> Vec<usize> {
     params
 }
 
+/// Le module publie son état de lecture : il attend un départ, ou tourne
+/// en boucle.
+pub(crate) fn has_playhead(kind: ModuleKind) -> bool {
+    kind.takes_cues()
+        || matches!(
+            kind,
+            ModuleKind::Tempo | ModuleKind::Curve | ModuleKind::Sampler
+        )
+}
+
 /// Répartition des mesures d'un patch, identique à celle que suit le graphe
 /// compilé du même patch.
 pub fn meter_layout(patch: &Patch) -> Result<MeterLayout, PatchError> {
@@ -530,6 +597,7 @@ pub fn meter_layout(patch: &Patch) -> Result<MeterLayout, PatchError> {
     let mut next_scope = 0;
     let mut next_record = 0;
     let mut next_pattern = 0;
+    let mut next_playhead = 0;
     let mut next_heard = 0;
     let mut next_curve = 0;
     let mut next_param = 0;
@@ -555,6 +623,12 @@ pub fn meter_layout(patch: &Patch) -> Result<MeterLayout, PatchError> {
                 layout.listeners.insert(node.id, next_heard);
             }
             next_heard += 1;
+        }
+        if has_playhead(node.node.kind) {
+            if next_playhead < PLAYHEAD_SLOTS {
+                layout.playheads.insert(node.id, next_playhead);
+            }
+            next_playhead += 1;
         }
         if node.node.kind.plays_pattern() {
             if next_pattern < PATTERN_SLOTS {

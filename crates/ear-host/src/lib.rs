@@ -144,6 +144,7 @@ pub fn read_meters(handle: &EngineHandle, patch: &Patch, editor: &mut PatchEdito
     let mut scopes = HashMap::new();
     let mut patterns = HashMap::new();
     let mut curves = HashMap::new();
+    let mut playheads = HashMap::new();
     let mut driven = HashMap::new();
     let mut shut = HashSet::new();
     for node in level.nodes() {
@@ -168,6 +169,9 @@ pub fn read_meters(handle: &EngineHandle, patch: &Patch, editor: &mut PatchEdito
         {
             patterns.insert(node.id, position);
         }
+        if let Some(slot) = layout.playhead_slot(id) {
+            playheads.insert(node.id, meters.playhead(slot));
+        }
         if let Some(segment) = layout
             .curve_slot(id)
             .and_then(|slot| meters.curve_segment(slot))
@@ -186,6 +190,7 @@ pub fn read_meters(handle: &EngineHandle, patch: &Patch, editor: &mut PatchEdito
     editor.set_meters(levels, scopes);
     editor.set_pattern_positions(patterns);
     editor.set_curve_segments(curves);
+    editor.set_playheads(playheads);
     editor.set_driven_params(driven);
     editor.set_shut(shut);
     let mut heard = HashMap::new();

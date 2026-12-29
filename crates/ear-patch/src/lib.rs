@@ -34,7 +34,7 @@ use serde::{Deserialize, Serialize};
 
 pub use audition::{Audition, AuditionSound};
 pub use connector::{Connector, PortInfo};
-pub use cues::{CueRun, CueText, Cues};
+pub use cues::{CueRun, CueText, Cues, Playhead};
 pub use error::PatchError;
 pub use expression::{
     Contour, Expression, Gesture, MAX_BEND, MAX_VIBRATO_DELAY, MAX_VIBRATO_DEPTH, MAX_VOLUME,
@@ -306,7 +306,21 @@ impl Node {
             }
             _ => 0,
         };
-        [width + 200.0 * bars as f32, height + 20.0 * lines as f32]
+        // Le bandeau de départ, en tête de ceux qui en ont un : son sélecteur
+        // a trois positions sur ce qui joue un son.
+        let band = match self.kind {
+            _ if self.kind.plays_sound() => 90.0,
+            K::Tempo | K::Curve | K::Sampler => 70.0,
+            _ if self.kind.takes_cues() => 70.0,
+            _ => 0.0,
+        };
+        // Avec la place de son bouton et de sa granularité, le bandeau élargit
+        // un module étroit.
+        let width = match self.kind.takes_cues() {
+            true => (width + 200.0 * bars as f32).max(540.0),
+            false => width + 200.0 * bars as f32,
+        };
+        [width, height + band + 20.0 * lines as f32]
     }
 
     fn new(id: NodeId, kind: ModuleKind, position: [f32; 2]) -> Self {

@@ -854,7 +854,7 @@ const PATTERN_PARAMS: &[Param] = &[
 ];
 /// Le module ne joue que sur un départ (voir [`crate::Cues`]) ; et ce
 /// départ, donné tant que le réglage est à « Oui ».
-const CUED: Param = Param::choice("cued", "Attend le départ", NO_YES, 0).structural();
+const CUED: Param = Param::choice("cued", "À la demande", NO_YES, 0).structural();
 const START: Param = Param::choice("start", "Départ", NO_YES, 0);
 /// Divisions où un départ prend effet, dans l'ordre des valeurs du réglage
 /// `grain` : en temps, sauf la dernière, la mesure.

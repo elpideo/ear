@@ -29,6 +29,7 @@ mod surround;
 mod timeline;
 
 pub use dsp::MAX_BLOCK;
+pub use ear_patch::Playhead;
 pub use engine::{Engine, EngineError, EngineHandle, Transport, engine};
 pub use flatten::{FlatId, flat_id, flat_id_at};
 pub use graph::{CompiledGraph, compile, compile_with};

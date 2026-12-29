@@ -514,12 +514,12 @@ fin: <[bd sd bd sd, hh*8] [bd,cr]>";
 fn song() -> Patch {
     let mut b = Builder::new();
     // Une piste par ligne, comme dans la frise ; le mixage à droite.
-    const ROW: f32 = 320.0;
+    const ROW: f32 = 390.0;
     let place = |b: &mut Builder, id: NodeId, x: f32, y: f32| {
         b.patch.set_position(id, [x, y]).expect("module de preset");
     };
     let tempo = b.add(Tempo, &[("bpm", 100.0)]);
-    place(&mut b, tempo, 920.0, 0.0);
+    place(&mut b, tempo, 1000.0, 0.0);
     let mixer = b.add(
         Mixer,
         &[
@@ -547,7 +547,7 @@ fn song() -> Patch {
                     b.wire((notes, port), (instrument, port));
                 }
                 b.wire((instrument, "out"), (mixer, &input));
-                place(&mut b, instrument, 480.0, index as f32 * ROW);
+                place(&mut b, instrument, 560.0, index as f32 * ROW);
                 notes
             }
             None => {
@@ -568,9 +568,9 @@ fn song() -> Patch {
     let out = b.add(Output, &[("volume", 0.5)]);
     b.chain(&[mixer, reverb]);
     b.stereo(reverb, out);
-    place(&mut b, mixer, 920.0, ROW);
-    place(&mut b, reverb, 1460.0, ROW);
-    place(&mut b, out, 1860.0, ROW);
+    place(&mut b, mixer, 1000.0, ROW);
+    place(&mut b, reverb, 1540.0, ROW);
+    place(&mut b, out, 1940.0, ROW);
     b.patch
         .set_form(SONG_FORM.to_owned())
         .expect("forme de preset valide");

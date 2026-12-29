@@ -6,6 +6,8 @@
 
 use std::sync::Arc;
 
+use ear_patch::Playhead;
+
 use crate::dsp::{Context, MAX_BLOCK, MAX_INPUTS, Smoothed};
 
 /// Fréquence d'échantillonnage maximale pour laquelle les mémoires des
@@ -604,6 +606,18 @@ pub(crate) struct Sampler {
 }
 
 impl Sampler {
+    /// Où en est la lecture de l'échantillon.
+    pub fn playhead(&self) -> Playhead {
+        let length = self.data.as_deref().map_or(0, |data| data.samples.len());
+        if !self.playing || length == 0 {
+            return Playhead::Silent;
+        }
+        Playhead::Playing {
+            progress: (self.position / length as f64).clamp(0.0, 1.0) as f32,
+            ending: false,
+        }
+    }
+
     pub fn new(data: Option<Arc<SampleData>>) -> Self {
         Self {
             data,

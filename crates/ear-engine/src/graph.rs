@@ -14,7 +14,7 @@ use crate::engine::Transport;
 use crate::flatten::{Flat, FlatId, FlatNode, Link, flat_id_at, flatten};
 use crate::meters::{
     HEARD_SLOTS, METER_SLOTS, MeterBank, PATTERN_SLOTS, RECORD_SLOTS, SCOPE_SLOTS, driven_params,
-    shifting_input,
+    has_playhead, shifting_input,
 };
 use crate::samples::SampleCache;
 use crate::surround::CHANNELS;
@@ -177,6 +177,10 @@ struct GraphNode {
     pattern: Option<usize>,
     /// Case de mesure d'une courbe.
     curve: Option<usize>,
+    /// Case de son état de lecture, s'il en publie un.
+    playhead: Option<usize>,
+    /// Rang de son réglage « Départ », s'il en a un.
+    release: Option<usize>,
     /// Coupures câblées du module et des groupes qui le contiennent.
     mutes: Vec<usize>,
     /// Un nœud vivant est calculé tant qu'aucune coupure câblée ne le rend
@@ -559,6 +563,7 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
     let mut scope_total = 0;
     let mut record_total = 0;
     let mut pattern_total = 0;
+    let mut playhead_total = 0;
     let mut heard_total = 0;
     let mut curve_total = 0;
     let mut reading_total = 0;
@@ -678,6 +683,8 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
             .collect();
         let first_reading = reading_total;
         reading_total += readings.len();
+        let playhead = has_playhead(node.kind).then_some(playhead_total);
+        playhead_total += usize::from(playhead.is_some());
         let curve = (node.kind == ModuleKind::Curve).then_some(curve_total);
         curve_total += usize::from(curve.is_some());
         let segments = node.segments_in(form.bar());
@@ -753,6 +760,8 @@ pub fn compile_with(patch: &Patch, samples: &mut SampleCache) -> Result<Compiled
                 .filter(|&(port, _)| !flat_node.sources[port].is_empty()),
             pattern: scope.filter(|_| node.kind.plays_pattern()),
             curve,
+            playhead,
+            release: node.kind.param_index("start"),
             mutes: flat_node.mutes.clone(),
             awake: role.alive,
             was_awake: role.alive,
@@ -1056,7 +1065,14 @@ impl CompiledGraph {
 
     pub(crate) fn set_param(&mut self, node: NodeId, param: usize, value: f32) {
         if let Some(index) = self.index_of(node.0) {
-            self.nodes[index].set_param(param, value);
+            let node = &mut self.nodes[index];
+            node.set_param(param, value);
+            // Un départ retiré à la main avant d'être parti est annulé.
+            if node.release == Some(param) && value < 0.5 {
+                for processor in &mut node.processors {
+                    processor.cancel_cue();
+                }
+            }
         }
     }
 
@@ -1095,6 +1111,11 @@ impl CompiledGraph {
                     _ => None,
                 };
                 meters.set_curve_segment(slot, segment);
+            }
+            if let Some(slot) = node.playhead {
+                let processor = node.processors.get(self.lead).or(node.processors.first());
+                let playhead = processor.filter(|_| node.awake).map(Processor::playhead);
+                meters.set_playhead(slot, playhead.unwrap_or_default());
             }
             // Un motif calculé publie lui-même sa position.
             if let Some(slot) = node.pattern.filter(|_| !node.awake) {

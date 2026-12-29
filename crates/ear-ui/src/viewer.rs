@@ -16,6 +16,7 @@ use egui_snarl::{InPin, InPinId, NodeId as SnarlId, OutPin, OutPinId, Snarl};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use crate::band;
 use crate::keys::{keyboard, played_notes};
 use crate::knob::{KNOB_DIAMETER, driven_text, format_value, knob, value_field};
 use crate::roll::{HIGHEST_LOW, MIDDLE_C, octave_label, piano_roll};
@@ -24,155 +25,26 @@ use crate::theme;
 use crate::{
     Change, Devices, NodePresetStore, PresetStore, RecorderKey, RecorderRequest, RecorderStatus,
 };
+use ear_patch::Playhead;
 
 /// Largeur de la colonne d'un réglage, avant mise à l'échelle.
 const COLUMN_WIDTH: f32 = 62.0;
 /// Largeur du champ de fichier de l'échantillonneur, avant mise à l'échelle.
 const SAMPLE_FIELD_WIDTH: f32 = 200.0;
-/// Départs d'un motif qui attend le sien : les mesures où il est donné
-/// d'avance, celles qu'on pose dans la frise. Renvoie le texte à appliquer,
-/// en quittant le champ ; illisible, il est gardé, avec la raison.
-fn show_cues(id: NodeId, applied: &str, ui: &mut Ui, scale: f32) -> Option<String> {
-    let memory = ui.id().with(("ear-cues", id.0));
-    let mut draft = ui
-        .data(|d| d.get_temp::<String>(memory))
-        .unwrap_or_else(|| applied.to_owned());
-    let error = ear_patch::Cues::parse(&draft).err();
-    let response = ui
-        .horizontal(|ui| {
-            ui.label(egui::RichText::new("Départs").small())
-                .on_hover_text(
-                    "Mesures où le départ est donné : « 1 5-12 17 ». Une mesure seule joue le \
-                 texte une fois ; sur une suite de mesures, il reprend tant que sa fin y \
-                 tombe. Plus fin : « 3.2 » est le deuxième temps de la mesure 3, « 3.2.4 » \
-                 son dernier quart, « 3.2-3.4 » va du deuxième temps au quatrième compris. \
-                 Ils se posent aussi dans la frise, d'un clic ou d'un glisser sur la piste.",
-                );
-            ui.add(
-                egui::TextEdit::singleline(&mut draft)
-                    .hint_text(theme::hint("aucun · ex. : 1 5-12"))
-                    .desired_width(CUES_WIDTH * scale),
-            )
-        })
-        .inner;
-    if let Some(error) = &error {
-        let text = egui::RichText::new(&error.message).small();
-        ui.colored_label(ui.visuals().error_fg_color, text);
-    }
-    if response.lost_focus() && error.is_none() {
-        ui.data_mut(|d| d.remove::<String>(memory));
-        return (draft.trim() != applied).then_some(draft);
-    }
-    if response.has_focus() || error.is_some() {
-        ui.data_mut(|d| d.insert_temp(memory, draft));
-    } else {
-        ui.data_mut(|d| d.remove::<String>(memory));
-    }
-    None
-}
-
-/// Choix de la division où un départ du module prend effet. Renvoie celle
-/// qui vient d'être choisie.
-fn cue_grain_menu(id: NodeId, node: &ear_patch::Node, ui: &mut Ui) -> Option<usize> {
-    let choices = ear_patch::CUE_GRAINS;
-    let chosen = node.param("grain")?.max(0.0) as usize;
-    let mut wanted = chosen.min(choices.len() - 1);
-    ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("Granularité").small())
-            .on_hover_text(
-                "Où un départ prend effet : au début d'une mesure, ou sur une division plus \
-                 fine. Elle vaut pour le bouton « Départ », la Box et les départs qu'on pose \
-                 dans la frise ; la grille repart à chaque mesure.",
-            );
-        egui::ComboBox::from_id_salt(("ear-cue-grain", id.0))
-            .selected_text(egui::RichText::new(choices[wanted]).small())
-            .show_ui(ui, |ui| {
-                for (rank, choice) in choices.iter().enumerate() {
-                    ui.selectable_value(&mut wanted, rank, *choice);
-                }
-            });
-    });
-    (wanted != chosen).then_some(wanted)
-}
-
-/// Ce qu'il faut pour dessiner les contrôles de départ d'un module.
-struct CueState {
-    /// Le module attend son départ.
-    cued: bool,
-    /// Valeur du réglage « Départ », et son rang parmi les réglages.
-    started: f32,
-    start: usize,
-    /// Ce qu'un câble donne à ce réglage.
-    driven: Option<f32>,
-    /// Ruban du module : le bouton s'en remplit quand le départ est donné.
-    ribbon: Color32,
-}
-
-/// Écart à garder entre la prise du bouton de départ et celle d'un autre
-/// réglage du module, avant mise à l'échelle.
-const JACK_GAP: f32 = 18.0;
-
-/// La coche « Attend » et le bouton de départ d'un module qui peut attendre
-/// le sien : ▶ le donne, ⏸ le retire. La prise du réglage « Départ » se pose
-/// sous le bouton. Renvoie ce qui a changé : l'attente, puis le départ.
-fn cue_buttons(
-    ui: &mut Ui,
-    id: NodeId,
-    state: &CueState,
-    jacks: &mut Jacks,
-    scale: f32,
-) -> (Option<bool>, Option<bool>) {
-    let small = |text: &str| egui::RichText::new(text).small();
-    let mut waits = state.cued;
-    ui.checkbox(&mut waits, small("Attend")).on_hover_text(
-        "Attend le départ : le module ne joue plus de lui-même. Un départ le lance au début \
-         de la mesure suivante ; il joue une fois, et ne reprend que si le départ est encore \
-         donné à sa fin.",
-    );
-    // La prise du bouton ne doit pas tomber sur celle d'un autre réglage :
-    // il se place à droite de celles qui le gênent.
-    let anchor = jacks.anchors.get(&id).map(|anchor| anchor.x);
-    let size = ui.spacing().interact_size.y;
-    if let Some(anchor) = anchor {
-        let taken: Vec<f32> = jacks
-            .spots
-            .iter()
-            .filter(|((node, rank), _)| *node == id && *rank != state.start)
-            .map(|(_, spot)| anchor + spot * scale)
-            .collect();
-        let mut center = ui.cursor().left() + size / 2.0;
-        while taken.iter().any(|x| (x - center).abs() < JACK_GAP * scale) {
-            center += 4.0 * scale;
-        }
-        ui.add_space((center - size / 2.0 - ui.cursor().left()).max(0.0));
-    }
-    // Câblé, le bouton montre ce qu'il reçoit.
-    let on = state.driven.unwrap_or(state.started) >= 0.5;
-    let label = egui::RichText::new(if on { "⏸" } else { "▶" });
-    let button = match on {
-        true => egui::Button::new(label.color(crate::theme::BACKGROUND)).fill(state.ribbon),
-        false => egui::Button::new(label),
-    };
-    let button = button.min_size(Vec2::splat(size));
-    let button = ui
-        .add_enabled(state.cued, button)
-        .on_hover_text(
-            "Départ. ▶ le donne : le module commence à la mesure suivante, et reprend à \
-             chaque fin tant qu'il est donné. ⏸ le retire : le module va au bout, puis se \
-             tait. Sa prise, dessous, reçoit un câble : une touche, une courbe, un autre \
-             motif.",
-        )
-        .on_disabled_hover_text("Cochez d'abord « Attend ».");
-    if let Some(anchor) = anchor {
-        let spot = (button.rect.center().x - anchor) / scale;
-        jacks.spots.insert((id, state.start), spot);
-    }
-    let started = button.clicked().then_some(state.started < 0.5);
-    ((waits != state.cued).then_some(waits), started)
-}
-
-/// Largeur du champ des départs d'un motif, avant mise à l'échelle.
-const CUES_WIDTH: f32 = 150.0;
+/// Positions du sélecteur du bandeau de départ.
+const ON_DEMAND: band::Choice = (
+    "À la demande",
+    "Le module ne joue qu'à un départ : celui du bouton, de la frise ou de la Box. Il \
+     joue une fois, et ne reprend que si le départ est encore donné à sa fin.",
+);
+const LOOPING: band::Choice = ("En boucle", "Arrivé à la fin, il reprend.");
+const ONCE_WITH_SONG: band::Choice = (
+    "Une fois",
+    "Le son suit le morceau, à sa place, et ne reprend pas.",
+);
+const ONCE: band::Choice = ("Une fois", "Arrivé à la fin, il s'arrête.");
+/// Écart à garder entre deux prises du bord gauche, avant mise à l'échelle.
+const SIDE_GAP: f32 = 17.0;
 /// Largeur de la colonne d'un pas de séquenceur, avant mise à l'échelle.
 const STEP_WIDTH: f32 = 40.0;
 
@@ -373,6 +245,11 @@ pub(crate) struct Jacks {
     /// l'aplomb de son haut-parleur, mesurée comme celle des prises de
     /// réglage.
     mutes: HashMap<NodeId, f32>,
+    /// Hauteur des prises posées sur le bord gauche (module, rang du
+    /// réglage) : celles du bandeau de départ, mesurées comme les autres.
+    sides: HashMap<(NodeId, usize), f32>,
+    /// Bord gauche du cadre de chaque module, mesuré comme son bas.
+    lefts: HashMap<NodeId, f32>,
     /// Place du haut-parleur de chaque module, notée au dernier dessin.
     #[cfg(test)]
     speakers: HashMap<NodeId, Rect>,
@@ -433,8 +310,19 @@ impl Jacks {
     }
 
     fn center(&self, node: NodeId, rank: usize) -> Option<Vec2> {
+        if let Some(&y) = self.sides.get(&(node, rank)) {
+            return Some(vec2(*self.lefts.get(&node)?, y));
+        }
         let x = self.spots.get(&(node, rank))?;
         Some(vec2(*x, *self.bottoms.get(&node)?))
+    }
+
+    /// Direction dans laquelle un câble quitte la prise d'un réglage.
+    fn toward(&self, node: NodeId, rank: usize) -> Vec2 {
+        match self.sides.contains_key(&(node, rank)) {
+            true => vec2(-1.0, 0.0),
+            false => vec2(0.0, 1.0),
+        }
     }
 
     /// Centre de la prise « Couper » du module, à l'écran.
@@ -871,6 +759,8 @@ pub(crate) struct Viewer<'a> {
     pub pattern_positions: &'a HashMap<NodeId, f64>,
     /// Segment joué de chaque courbe.
     pub curve_segments: &'a HashMap<NodeId, usize>,
+    /// Où en est chaque module qui attend un départ ou tourne en boucle.
+    pub playheads: &'a HashMap<NodeId, Playhead>,
     /// Valeur que reçoit chaque réglage piloté par un câble : (module, rang
     /// du réglage).
     pub driven_params: &'a HashMap<(NodeId, usize), f32>,
@@ -1406,6 +1296,39 @@ impl Viewer<'_> {
         if let Some(anchor) = self.jacks.anchors.get(&id) {
             self.jacks.spots.insert((id, rank), (x - anchor.x) / scale);
         }
+    }
+
+    /// Pose la prise du réglage `rank` sur le bord gauche, à la hauteur `y`,
+    /// ou juste dessous si une entrée nommée l'occupe déjà.
+    fn side_jack(&mut self, id: NodeId, rank: usize, y: f32, scale: f32) {
+        let Some(anchor) = self.jacks.anchors.get(&id).copied() else {
+            return;
+        };
+        let Some(ports) = self.kind(id).map(|kind| kind.inputs().len()) else {
+            return;
+        };
+        let gap = SIDE_GAP * scale;
+        let mut taken: Vec<f32> = (0..ports)
+            .filter_map(|input| self.jacks.tips.get(&(id, true, input)))
+            .map(|place| place.get().center().y)
+            .filter(|y| y.is_finite())
+            .collect();
+        let sides = self.jacks.sides.iter();
+        taken.extend(
+            sides
+                .filter(|((node, other), _)| *node == id && *other != rank)
+                .map(|(_, other)| anchor.y + other * scale),
+        );
+        taken.sort_by(f32::total_cmp);
+        let mut center = y;
+        for other in taken {
+            if (other - center).abs() < gap {
+                center = other + gap;
+            }
+        }
+        self.jacks
+            .sides
+            .insert((id, rank), (center - anchor.y) / scale);
     }
 
     /// Boutons à droite de la barre d'un module : le contourner, s'il a une
@@ -2046,7 +1969,6 @@ impl Viewer<'_> {
         let seconds = self.sounds.seconds(node);
         let region = node.sound_region(seconds).unwrap_or_default();
         let offset = f64::from(node.param("offset").unwrap_or(0.0));
-        let looped = node.param("loop").is_some_and(|value| value >= 0.5);
         let records = kind.records_its_sound();
         // Le module « Son » ouvre aussi un fichier.
         let opens = !records || kind == ModuleKind::Sound;
@@ -2119,7 +2041,6 @@ impl Viewer<'_> {
             (None, None) => {}
         }
         let ready = seconds.is_some();
-        let mut looping = looped;
         ui.horizontal(|ui| {
             let playing = self.sound_played == Some(id);
             let label = if playing { "■" } else { "▶" };
@@ -2143,11 +2064,6 @@ impl Viewer<'_> {
             if edit.clicked() {
                 *self.sound_action = Some(SoundAction::Edit(id));
             }
-            ui.checkbox(&mut looping, egui::RichText::new("Boucle").small())
-                .on_hover_text(
-                    "Arrivé à la fin, le son reprend. Sans effet sur une bande qui attend \
-                     son départ : c'est le départ, tenu, qui la relance.",
-                );
         });
         // Les réglages en secondes : la plage dépend du fichier.
         let file_seconds = seconds.unwrap_or(f64::from(ear_patch::SOUNDTRACK_SECONDS));
@@ -2205,9 +2121,6 @@ impl Viewer<'_> {
                     }
                 }
             });
-        if looping != looped {
-            edited.push(("loop", f32::from(u8::from(looping))));
-        }
         for (name, value) in edited {
             let params = kind.params();
             if let Some(index) = params.iter().position(|param| param.id == name) {
@@ -2387,13 +2300,6 @@ impl Viewer<'_> {
         let program = node.param("program").unwrap_or(0.0).max(0.0) as usize;
         let looping = node.param("loop").is_none_or(|value| value >= 0.5);
         let muted = node.muted;
-        // Un motif qui attend son départ : ses départs, et le réglage qui le
-        // donne.
-        let module = node.kind;
-        let cued = node.is_cued();
-        let cues = node.cues().write();
-        let start = node.kind.params().iter().position(|p| p.id == "start");
-        let started = node.param("start").unwrap_or(0.0);
         // Une phrase appelée que le morceau n'a pas, ou qui ne se lit pas
         // ici : le texte s'applique quand même, elle reste muette.
         let missing = (error.is_none() && node.kind.plays_pattern() && draft.contains('$'))
@@ -2452,8 +2358,6 @@ impl Viewer<'_> {
         let small = |text: &str| egui::RichText::new(text).small();
         let mut rhythm = None;
         let (mut open_notes, mut close_notes) = (false, false);
-        let (mut set_cued, mut set_start) = (None, None);
-        let ribbon = self.ribbon(id);
         ui.add_space(4.0 * scale);
         ui.horizontal(|ui| {
             let (title, syntax) = match node.kind {
@@ -2491,24 +2395,7 @@ impl Viewer<'_> {
                     }
                 });
             }
-            // Un motif peut attendre son départ.
-            if let Some(start) = start {
-                let driven = self.driven_params.get(&(id, start)).copied();
-                let state = CueState {
-                    cued,
-                    started,
-                    start,
-                    driven,
-                    ribbon,
-                };
-                (set_cued, set_start) = cue_buttons(ui, id, &state, self.jacks, scale);
-            }
         });
-        let new_cues = match cued {
-            true => show_cues(id, &cues, ui, scale),
-            false => None,
-        };
-        let new_grain = cued.then(|| cue_grain_menu(id, node, ui)).flatten();
         let typing = ui.memory(|m| m.has_focus(edit_id));
         let commit_key =
             typing && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter));
@@ -2711,9 +2598,6 @@ impl Viewer<'_> {
         {
             self.changes.push(Change::Structure);
         }
-        self.set_cues(id, new_cues);
-        self.set_cue_params(id, module, set_cued, set_start);
-        self.set_cue_grain(id, module, new_grain);
         if let Some(text) = rhythm
             && text != applied
             && self.patch.set_program(id, text.to_owned()).is_ok()
@@ -2934,76 +2818,133 @@ fn phrase_player(patch: &Patch, text: &str, rank: usize, note: u8) -> Option<(No
 }
 
 impl Viewer<'_> {
-    /// Applique les départs écrits dans [`show_cues`].
-    fn set_cues(&mut self, id: NodeId, cues: Option<String>) {
-        if let Some(cues) = cues
-            && self.patch.set_cues(id, &cues).is_ok()
-        {
-            self.changes.push(Change::Structure);
+    /// Valeur d'un réglage telle qu'elle joue : sa macro ou son câble
+    /// l'emportent sur ce qui est réglé.
+    fn played_value(&self, id: NodeId, param: &Param, stored: f32) -> f32 {
+        let rank = self
+            .patch
+            .node(id)
+            .and_then(|n| n.kind.param_index(param.id));
+        let driven = rank.and_then(|rank| self.driven_params.get(&(id, rank)).copied());
+        let automated = self
+            .macro_of(id, param.id)
+            .zip(self.macro_values)
+            .map(|(index, values)| param.denormalize(values[index]));
+        driven.or(automated).unwrap_or(stored)
+    }
+
+    /// Règle le paramètre `name` du module.
+    fn set_named(&mut self, id: NodeId, kind: ModuleKind, name: &str, value: f32) {
+        if let Some(index) = kind.param_index(name) {
+            self.set_param(id, index, &kind.params()[index], value);
         }
     }
 
-    /// Applique ce que [`cue_buttons`] a changé : l'attente du départ, et le
-    /// départ lui-même.
-    fn set_cue_params(
-        &mut self,
-        id: NodeId,
-        kind: ModuleKind,
-        cued: Option<bool>,
-        start: Option<bool>,
-    ) {
-        for (name, wanted) in [("cued", cued), ("start", start)] {
-            let params = kind.params();
-            let index = params.iter().position(|param| param.id == name);
-            if let (Some(index), Some(wanted)) = (index, wanted) {
-                self.set_param(id, index, &params[index], f32::from(u8::from(wanted)));
-            }
-        }
-    }
-
-    /// Applique la granularité choisie dans [`cue_grain_menu`].
-    fn set_cue_grain(&mut self, id: NodeId, kind: ModuleKind, grain: Option<usize>) {
-        let params = kind.params();
-        let index = params.iter().position(|param| param.id == "grain");
-        if let (Some(index), Some(grain)) = (index, grain) {
-            self.set_param(id, index, &params[index], grain as f32);
-        }
-    }
-
-    /// Départ d'un piano roll ou d'un séquenceur : s'il l'attend, le bouton
-    /// qui le donne et les mesures où il est donné d'avance. Un motif les a
-    /// près de son texte.
-    fn show_cue_row(&mut self, id: NodeId, ui: &mut Ui, scale: f32) {
+    /// Le bandeau de départ, en tête du corps d'un module qui attend un
+    /// départ ou tourne en boucle (voir [`crate::band`]). `width` : largeur
+    /// de ce qui est dessiné sous lui.
+    fn show_band(&mut self, id: NodeId, ui: &mut Ui, scale: f32, width: f32) {
         let Some(node) = self.patch.node(id) else {
             return;
         };
         let kind = node.kind;
-        let Some(start) = kind.params().iter().position(|p| p.id == "start") else {
+        // Les phrases ne jouent pas dans le morceau : leur boucle est avec
+        // leur écoute.
+        if kind == ModuleKind::Phrases {
+            return;
+        }
+        // Joué par des notes, un module « Son » n'attend plus de départ.
+        let cues = kind.takes_cues() && !self.patch.sound_follows_notes(id);
+        let start = kind.param_index("start");
+        let repeat = kind.param_index("loop");
+        for rank in [start, repeat].into_iter().flatten() {
+            self.jacks.spots.remove(&(id, rank));
+            self.jacks.sides.remove(&(id, rank));
+        }
+        if !cues && repeat.is_none() {
+            return;
+        }
+        let Some(node) = self.patch.node(id) else {
             return;
         };
-        let state = CueState {
-            cued: node.is_cued(),
-            started: node.param("start").unwrap_or(0.0),
-            start,
-            driven: self.driven_params.get(&(id, start)).copied(),
+        let stored = |name: &str| node.param(name).unwrap_or(0.0);
+        let on = |name: &str| {
+            kind.param_index(name).is_some_and(|rank| {
+                self.played_value(id, &kind.params()[rank], stored(name)) >= 0.5
+            })
+        };
+        let cued = cues && node.is_cued();
+        let looped = on("loop");
+        let (choices, chosen): (&[band::Choice], usize) = match (cues, kind.plays_sound()) {
+            (true, true) => (
+                &[ON_DEMAND, LOOPING, ONCE_WITH_SONG],
+                if cued {
+                    0
+                } else if looped {
+                    1
+                } else {
+                    2
+                },
+            ),
+            (true, false) => (&[ON_DEMAND, LOOPING], usize::from(!cued)),
+            (false, _) => (&[LOOPING, ONCE], usize::from(!looped)),
+        };
+        let started = stored("start") >= 0.5;
+        let held = on("start");
+        let grain = cued.then(|| stored("grain").max(0.0) as usize);
+        // Sans prise enregistrée, un micro n'a rien à lancer.
+        let ready = !kind.records_its_sound() || kind == ModuleKind::Sound || node.sample.is_some();
+        let band = band::Band {
+            id: egui::Id::new(("ear-band", self.path.to_vec(), id.0)),
             ribbon: self.ribbon(id),
+            choices,
+            chosen,
+            slot: match cued {
+                true => band::Slot::Button(held),
+                false if choices[chosen] == LOOPING => band::Slot::Loop,
+                false => band::Slot::Once,
+            },
+            playhead: self.playheads.get(&id).copied().unwrap_or_default(),
+            grain,
+            grain_room: cues,
+            width,
         };
-        let cues = node.cues().write();
-        let (set_cued, set_start) = ui
-            .horizontal(|ui| cue_buttons(ui, id, &state, self.jacks, scale))
+        let shown = ui
+            .scope(|ui| {
+                if !ready {
+                    ui.disable();
+                }
+                band.show(ui, scale)
+            })
             .inner;
-        let new_cues = match state.cued {
-            true => show_cues(id, &cues, ui, scale),
-            false => None,
-        };
-        let new_grain = state.cued.then(|| cue_grain_menu(id, node, ui)).flatten();
-        if let Some(cues) = new_cues
-            && self.patch.set_cues(id, &cues).is_ok()
-        {
-            self.changes.push(Change::Structure);
+        // Les prises : « Départ » au bord gauche, à la hauteur du bouton ;
+        // « Boucle », à celle du sélecteur. Câblé, un « Départ » sans bouton
+        // garde la sienne, à la même place.
+        let mut cables = self.patch.cables().iter();
+        let connected = cables.any(|cable| cable.to.node == id && cable.to.port == "start");
+        if let Some(rank) = start.filter(|_| cued || cues && connected) {
+            self.side_jack(id, rank, shown.slot.center().y, scale);
         }
-        self.set_cue_params(id, kind, set_cued, set_start);
-        self.set_cue_grain(id, kind, new_grain);
+        if let Some(rank) = repeat.filter(|&rank| kind.input_of_param(rank).is_some()) {
+            self.side_jack(id, rank, shown.selector.top() + 14.0 * scale, scale);
+        }
+        if shown.clicked {
+            self.set_named(id, kind, "start", f32::from(u8::from(!started)));
+        }
+        if let Some(choice) = shown.chosen {
+            let flag = |on: bool| f32::from(u8::from(on));
+            if cues {
+                self.set_named(id, kind, "cued", flag(choice == 0));
+                if kind.plays_sound() && choice > 0 {
+                    self.set_named(id, kind, "loop", flag(choice == 1));
+                }
+            } else {
+                self.set_named(id, kind, "loop", flag(choice == 0));
+            }
+        }
+        if let Some(grain) = shown.grain {
+            self.set_named(id, kind, "grain", grain as f32);
+        }
     }
 
     /// Texte d'un module « Texte », dans un champ qu'on étire. Il grandit
@@ -3853,15 +3794,17 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
                 }
             },
             Some(spot) if open => {
-                // Sur le bord bas, sous le réglage ; les câbles partent vers
-                // le bas.
+                // Sur le bord bas, sous le réglage, ou sur le bord gauche
+                // pour le bandeau de départ ; les câbles en partent à angle
+                // droit.
                 let anchor = self.jacks.anchors.get(&id).copied();
+                let toward = self.jacks.toward(id, spot);
                 let spot = self.jacks.center(id, spot);
                 let center = anchor.zip(spot).map(|(anchor, spot)| anchor + spot * scale);
                 Jack {
                     center: center.or(anchor),
                     hidden: center.is_none(),
-                    direction: Some(vec2(0.0, 1.0)),
+                    direction: Some(toward),
                     ..Jack::port(port.kind, level, port.value)
                 }
             }
@@ -3875,10 +3818,9 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
                 Jack::port(port.kind, level, port.value)
             }
         };
-        let toward = if spot.is_some() && open {
-            vec2(0.0, 1.0)
-        } else {
-            left
+        let toward = match spot {
+            Some(spot) if open => self.jacks.toward(id, spot),
+            _ => left,
         };
         self.decorate(&mut jack, id, true, input, &port, toward, ui);
         // Le son traverse un module contourné : ses broches restent vives.
@@ -3936,7 +3878,9 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
         self.draw_bypass_routes(id, ui.painter(), scale);
         if let Some(anchor) = self.jacks.anchors.get(&id) {
             let bottom = (ui_rect.bottom() - anchor.y) / scale;
+            let left = (ui_rect.left() - anchor.x) / scale;
             self.jacks.bottoms.insert(id, bottom);
+            self.jacks.lefts.insert(id, left);
         }
     }
 
@@ -3961,124 +3905,137 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
         // prise. Joué par des notes, il n'attend plus de départ.
         let recorded =
             !kind.records_its_sound() || kind == ModuleKind::Sound || patch_node.sample.is_some();
-        let follows_notes = self.patch.sound_follows_notes(id);
+        let below = egui::Id::new(("ear-body-width", self.path.to_vec(), id.0));
         ui.vertical(|ui| {
-            match kind {
-                ModuleKind::Keyboard => {
-                    self.show_device(id, kind, ui, scale);
-                    self.show_keys(id, ui, scale);
-                    self.show_take(id, ui);
-                }
-                ModuleKind::Output | ModuleKind::SurroundOutput => {
-                    self.show_device(id, kind, ui, scale);
-                }
-                ModuleKind::SurroundRecorder => self.show_recorder(id, ui, scale),
-                // Le micro et l'enregistreur rejouent ce qu'ils ont
-                // enregistré : d'ici là, il n'y a rien à régler ni à lancer.
-                ModuleKind::Microphone | ModuleKind::Recorder => {
-                    if kind == ModuleKind::Microphone {
+            // La largeur mesurée à l'image précédente : le bandeau s'y
+            // tient sans élargir le module de lui-même.
+            let width = ui.data(|d| d.get_temp::<f32>(below)).unwrap_or(0.0);
+            if kind.takes_cues() || kind.param_index("loop").is_some() {
+                self.show_band(id, ui, scale, width);
+            }
+            let rest = ui.vertical(|ui| {
+                match kind {
+                    ModuleKind::Keyboard => {
+                        self.show_device(id, kind, ui, scale);
+                        self.show_keys(id, ui, scale);
+                        self.show_take(id, ui);
+                    }
+                    ModuleKind::Output | ModuleKind::SurroundOutput => {
                         self.show_device(id, kind, ui, scale);
                     }
-                    self.show_recorder(id, ui, scale);
-                    ui.scope(|ui| {
-                        if !recorded {
-                            ui.disable();
+                    ModuleKind::SurroundRecorder => self.show_recorder(id, ui, scale),
+                    // Le micro et l'enregistreur rejouent ce qu'ils ont
+                    // enregistré : d'ici là, il n'y a rien à régler ni à lancer.
+                    ModuleKind::Microphone | ModuleKind::Recorder => {
+                        if kind == ModuleKind::Microphone {
+                            self.show_device(id, kind, ui, scale);
                         }
-                        self.show_soundtrack(id, ui, scale);
-                    });
-                }
-                ModuleKind::Transcriber => {
-                    self.show_heard(id, ui, scale);
-                    self.show_take(id, ui);
-                }
-                ModuleKind::Sampler => self.show_sample(id, ui, scale),
-                ModuleKind::Soundtrack => self.show_soundtrack(id, ui, scale),
-                ModuleKind::Sound => {
-                    self.show_soundtrack(id, ui, scale);
-                    self.show_sound_input(id, ui, scale);
-                    self.show_sound_root(id, ui, scale);
-                }
-                ModuleKind::Instrument => self.show_instruments(id, ui),
-                ModuleKind::MidiInput => {
-                    self.show_device(id, kind, ui, scale);
-                    self.show_played(ui);
-                    self.show_take(id, ui);
-                }
-                ModuleKind::MidiOutput => {
-                    self.show_device(id, kind, ui, scale);
-                    ui.add_enabled_ui(chosen_here, |ui| self.show_instruments(id, ui));
-                }
-                ModuleKind::PianoRoll => self.show_roll(id, ui, scale),
-                ModuleKind::SubPatch => self.show_subpatch(id, ui, scale),
-                ModuleKind::Scope => scope(ui, scale, self.scopes.get(&id).map(Vec::as_slice)),
-                ModuleKind::Meter => {
-                    let level = self.level(id, 0).unwrap_or(0.0);
-                    crate::meter::meter(ui, scale, id, level);
-                }
-                ModuleKind::Text => self.show_comment(id, ui, scale),
-                ModuleKind::Image => self.show_picture(id, ui, scale),
-                _ => {}
-            }
-            // Une annotation n'a ni réglages ni prises.
-            if matches!(kind, ModuleKind::Text | ModuleKind::Image) {
-                return;
-            }
-            // Les réglages viennent en dernier, près de leurs prises.
-            if kind.has_program() {
-                self.show_program(id, ui, scale);
-            } else if follows_notes {
-                // Sa prise « Départ » part avec la rangée des départs.
-                if let Some(start) = kind.param_index("start") {
-                    self.jacks.spots.remove(&(id, start));
-                }
-            } else if kind.takes_cues() {
-                ui.scope(|ui| {
-                    if !recorded {
-                        ui.disable();
-                    }
-                    self.show_cue_row(id, ui, scale);
-                });
-            }
-            // L'attente du départ a ses propres contrôles.
-            let cued = kind.params().iter().position(|param| param.id == "cued");
-            if kind == ModuleKind::Sequencer {
-                ui.horizontal_top(|ui| {
-                    self.show_params(id, kind, 0..SEQUENCER_FIRST_STEP_PARAM, ui, scale);
-                    // L'accord joué sur chaque pas, puis les pas.
-                    let after_steps = SEQUENCER_FIRST_STEP_PARAM + 2 * SEQUENCER_STEPS;
-                    let end = cued.unwrap_or(kind.params().len());
-                    self.show_params(id, kind, after_steps..end, ui, scale);
-                    self.show_steps(id, ui, scale);
-                });
-            } else {
-                // Le choix de l'instrument a son menu, au-dessus.
-                // Les réglages d'un module « Phrases » sont près de son aperçu.
-                let has_menu = matches!(kind, ModuleKind::Instrument | ModuleKind::MidiOutput);
-                let first = match kind {
-                    ModuleKind::Phrases => kind.params().len(),
-                    _ => usize::from(has_menu),
-                };
-                let last = cued.unwrap_or(kind.params().len());
-                if kind.plays_sound() {
-                    // Début, durée et fondus se règlent en secondes, au-dessus.
-                    // Le gain, la vitesse, puis la durée du rendu hors ligne
-                    // d'un enregistreur : côte à côte, pour que leurs
-                    // prises, à leur aplomb, ne se recouvrent pas.
-                    let params = kind.params();
-                    ui.horizontal_top(|ui| {
-                        self.show_params(id, kind, 0..1, ui, scale);
-                        for extra in ["speed", "fine", "render"] {
-                            if let Some(index) = params.iter().position(|p| p.id == extra) {
-                                self.show_params(id, kind, index..index + 1, ui, scale);
+                        self.show_recorder(id, ui, scale);
+                        ui.scope(|ui| {
+                            if !recorded {
+                                ui.disable();
                             }
-                        }
+                            self.show_soundtrack(id, ui, scale);
+                        });
+                    }
+                    ModuleKind::Transcriber => {
+                        self.show_heard(id, ui, scale);
+                        self.show_take(id, ui);
+                    }
+                    ModuleKind::Sampler => self.show_sample(id, ui, scale),
+                    ModuleKind::Soundtrack => self.show_soundtrack(id, ui, scale),
+                    ModuleKind::Sound => {
+                        self.show_soundtrack(id, ui, scale);
+                        self.show_sound_input(id, ui, scale);
+                        self.show_sound_root(id, ui, scale);
+                    }
+                    ModuleKind::Instrument => self.show_instruments(id, ui),
+                    ModuleKind::MidiInput => {
+                        self.show_device(id, kind, ui, scale);
+                        self.show_played(ui);
+                        self.show_take(id, ui);
+                    }
+                    ModuleKind::MidiOutput => {
+                        self.show_device(id, kind, ui, scale);
+                        ui.add_enabled_ui(chosen_here, |ui| self.show_instruments(id, ui));
+                    }
+                    ModuleKind::PianoRoll => self.show_roll(id, ui, scale),
+                    ModuleKind::SubPatch => self.show_subpatch(id, ui, scale),
+                    ModuleKind::Scope => scope(ui, scale, self.scopes.get(&id).map(Vec::as_slice)),
+                    ModuleKind::Meter => {
+                        let level = self.level(id, 0).unwrap_or(0.0);
+                        crate::meter::meter(ui, scale, id, level);
+                    }
+                    ModuleKind::Text => self.show_comment(id, ui, scale),
+                    ModuleKind::Image => self.show_picture(id, ui, scale),
+                    _ => {}
+                }
+                // Une annotation n'a ni réglages ni prises.
+                if matches!(kind, ModuleKind::Text | ModuleKind::Image) {
+                    return;
+                }
+                // Les réglages viennent en dernier, près de leurs prises.
+                if kind.has_program() {
+                    self.show_program(id, ui, scale);
+                }
+                // Le départ et la boucle sont dans le bandeau.
+                let cued = kind.params().iter().position(|param| param.id == "cued");
+                if kind == ModuleKind::Sequencer {
+                    ui.horizontal_top(|ui| {
+                        self.show_params(id, kind, 0..SEQUENCER_FIRST_STEP_PARAM, ui, scale);
+                        // L'accord joué sur chaque pas, puis les pas.
+                        let after_steps = SEQUENCER_FIRST_STEP_PARAM + 2 * SEQUENCER_STEPS;
+                        let end = cued.unwrap_or(kind.params().len());
+                        self.show_params(id, kind, after_steps..end, ui, scale);
+                        self.show_steps(id, ui, scale);
                     });
                 } else {
-                    self.show_params(id, kind, first..last, ui, scale);
+                    // Le choix de l'instrument a son menu, au-dessus.
+                    // Les réglages d'un module « Phrases » sont près de son aperçu.
+                    let has_menu = matches!(kind, ModuleKind::Instrument | ModuleKind::MidiOutput);
+                    let first = match kind {
+                        ModuleKind::Phrases => kind.params().len(),
+                        _ => usize::from(has_menu),
+                    };
+                    let last = cued.unwrap_or(kind.params().len());
+                    // La boucle est dans le bandeau.
+                    let repeat = kind
+                        .param_index("loop")
+                        .filter(|_| kind != ModuleKind::Phrases);
+                    if kind.plays_sound() {
+                        // Début, durée et fondus se règlent en secondes, au-dessus.
+                        // Le gain, la vitesse, puis la durée du rendu hors ligne
+                        // d'un enregistreur : côte à côte, pour que leurs
+                        // prises, à leur aplomb, ne se recouvrent pas.
+                        let params = kind.params();
+                        ui.horizontal_top(|ui| {
+                            self.show_params(id, kind, 0..1, ui, scale);
+                            for extra in ["speed", "fine", "render"] {
+                                if let Some(index) = params.iter().position(|p| p.id == extra) {
+                                    self.show_params(id, kind, index..index + 1, ui, scale);
+                                }
+                            }
+                        });
+                    } else {
+                        match repeat {
+                            Some(repeat) => {
+                                ui.horizontal_top(|ui| {
+                                    self.show_params(id, kind, first..repeat.max(first), ui, scale);
+                                    self.show_params(id, kind, repeat + 1..last, ui, scale);
+                                });
+                            }
+                            None => self.show_params(id, kind, first..last, ui, scale),
+                        }
+                    }
                 }
-            }
-            if kind.modulable_params().next().is_some() {
-                ui.add_space(BORDER_SPOT * scale);
+                if kind.modulable_params().next().is_some() {
+                    ui.add_space(BORDER_SPOT * scale);
+                }
+            });
+            let wide = rest.response.rect.width() / scale;
+            if ui.data(|d| d.get_temp::<f32>(below)) != Some(wide * scale) {
+                ui.data_mut(|d| d.insert_temp(below, wide * scale));
+                ui.ctx().request_repaint();
             }
         });
     }

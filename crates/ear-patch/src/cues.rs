@@ -1,6 +1,6 @@
 //! Départs d'un motif qui attend qu'on le lance.
 //!
-//! Un « Motif » ou des « Percussions » dont le réglage « Attend le départ »
+//! Un « Motif » ou des « Percussions » dont le réglage « À la demande »
 //! est coché ne jouent rien d'eux-mêmes. Un départ les lance au début d'une
 //! mesure, ou d'une division plus fine (voir [`crate::Node::cue_grain`]) ;
 //! ils jouent leur texte une fois, et ne le reprennent que si le départ est
@@ -333,6 +333,36 @@ fn text_at(texts: &[CueText], beats: f64, bar: f64) -> Option<(f64, f64)> {
         .iter()
         .find(|text| (text.start..text.end).contains(&at))?;
     Some((text.offset, text.length))
+}
+
+/// Où en est un module qui attend un départ ou tourne en boucle : ce que le
+/// moteur publie et que montre le bandeau de départ du module.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Playhead {
+    /// Il ne joue pas, et aucun départ n'est à moins d'une mesure.
+    #[default]
+    Silent,
+    /// Son départ est donné, la lecture à l'arrêt.
+    Armed,
+    /// Il part dans tant de temps.
+    Coming(f32),
+    /// Il joue : la part déjà jouée, de 0 à 1, et s'il se taira à la fin
+    /// parce qu'on a retiré le départ.
+    Playing { progress: f32, ending: bool },
+}
+
+impl Playhead {
+    /// Ce qui tourne en boucle, à `at` temps d'une boucle de `length` temps ;
+    /// `None` à l'arrêt.
+    pub fn turning(at: Option<f64>, length: f64) -> Self {
+        match at {
+            Some(at) if length > 0.0 => Playhead::Playing {
+                progress: (at.rem_euclid(length) / length) as f32,
+                ending: false,
+            },
+            _ => Playhead::Silent,
+        }
+    }
 }
 
 #[cfg(test)]

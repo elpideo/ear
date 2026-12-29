@@ -4,7 +4,7 @@
 
 use std::f32::consts::{PI, TAU};
 
-use ear_patch::{ClipNote, DRUMS};
+use ear_patch::{ClipNote, DRUMS, Playhead};
 
 use crate::cue::Cue;
 use crate::dsp::{ClockReader, Context, MAX_BLOCK, MAX_INPUTS, Smoothed};
@@ -303,6 +303,8 @@ pub(crate) struct Percussion {
     sample_rate: f32,
     /// Rang dans la banque de mesures, où publier la position de lecture.
     slot: Option<usize>,
+    /// Où le module en est, au dernier bloc.
+    pub(crate) playhead: Playhead,
 }
 
 const NOISE_SEED: u32 = 0x9E37_79B9;
@@ -324,6 +326,7 @@ impl Percussion {
             noise: NOISE_SEED,
             sample_rate: 48_000.0,
             slot,
+            playhead: Playhead::Silent,
         }
     }
 
@@ -500,6 +503,10 @@ impl Module for Percussion {
             }
             *out = self.mix();
         }
+        self.playhead = match self.cue.enabled() {
+            true => self.cue.playhead(),
+            false => Playhead::turning(at.filter(|_| transport.playing), self.length),
+        };
         if let (Some(slot), Some(meters)) = (self.slot, ctx.meters) {
             let position = at.map(|at| at.rem_euclid(self.length));
             meters.set_pattern_position(slot, position.filter(|_| transport.playing));

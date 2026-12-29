@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use ear_patch::SoundRegion;
+use ear_patch::{Playhead, SoundRegion};
 use ear_sound::Loaded;
 
 use crate::cue::Cue;
@@ -190,6 +190,8 @@ pub(crate) struct Soundtrack {
     /// Gate à l'échantillon précédent, et force de la note en cours.
     gate: bool,
     velocity: f32,
+    /// Où le module en est, au dernier bloc.
+    pub(crate) playhead: Playhead,
 }
 
 impl Soundtrack {
@@ -220,6 +222,7 @@ impl Soundtrack {
             keep: false,
             gate: false,
             velocity: 1.0,
+            playhead: Playhead::Silent,
         }
     }
 
@@ -524,6 +527,26 @@ impl Module for Soundtrack {
                 }
             }
         }
+        // La barre suit le son lui-même : lancé, il peut finir avant la
+        // division qui clôt son départ.
+        let progress = match total > 0.0 {
+            true => (self.cursor / total).clamp(0.0, 1.0) as f32,
+            false => 0.0,
+        };
+        self.playhead = match self.cued && !notes {
+            true => match self.cue.playhead() {
+                Playhead::Playing { ending, .. } => Playhead::Playing {
+                    progress: if self.sounding { progress } else { 1.0 },
+                    ending,
+                },
+                other => other,
+            },
+            false if self.sounding && total > 0.0 => Playhead::Playing {
+                progress,
+                ending: false,
+            },
+            false => Playhead::Silent,
+        };
         if let (Some((_, Some(slot))), Some(meters)) = (heard, ctx.meters) {
             meters.push_record(slot, [&live[..len], &live[..len]]);
         }

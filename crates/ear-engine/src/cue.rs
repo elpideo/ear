@@ -5,7 +5,7 @@
 //! ne reprend que si le départ est encore donné à sa fin. Pour un motif écrit
 //! par sections, le texte est celui de la section où le départ est donné.
 
-use ear_patch::CueText;
+use ear_patch::{CueText, Playhead};
 
 /// Écart entre deux positions de lecture au-delà duquel la lecture a sauté
 /// (boucle, placement), en temps.
@@ -23,6 +23,9 @@ struct Run {
     start: f64,
     offset: f64,
     length: f64,
+    /// Lancé par un départ donné d'avance, et non par un départ tenu : il
+    /// va à son bout sans qu'on l'ait arrêté.
+    scheduled: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -117,6 +120,7 @@ impl Cue {
             start: at,
             offset,
             length: length.max(LATE),
+            scheduled: !self.held() && !self.pending,
         }
     }
 
@@ -130,6 +134,12 @@ impl Cue {
     fn line(&self, beats: f64) -> f64 {
         let bar = (beats / self.bar + NEAR).floor() * self.bar;
         bar + ((beats - bar) / self.grain + NEAR).floor() * self.grain
+    }
+
+    /// Première division après `beats`, sans dépasser la barre de mesure.
+    fn next_line(&self, beats: f64) -> f64 {
+        let bar = ((beats / self.bar + NEAR).floor() + 1.0) * self.bar;
+        (self.line(beats) + self.grain).min(bar)
     }
 
     /// Le réglage « Départ ».
@@ -148,6 +158,59 @@ impl Cue {
     /// Un départ est tenu.
     fn held(&self) -> bool {
         self.live || self.launch
+    }
+
+    /// Retire le départ à la main : un départ pas encore parti est annulé,
+    /// alors qu'un départ bref venu d'un câble compte quand même.
+    pub fn cancel(&mut self) {
+        self.live = false;
+        self.pending = self.launch;
+    }
+
+    /// Ce que l'interface montre de ce départ.
+    pub fn playhead(&self) -> Playhead {
+        let Some(beats) = self.previous else {
+            return match self.held() || self.pending {
+                true => Playhead::Armed,
+                false => Playhead::Silent,
+            };
+        };
+        if let Some(run) = self.run.filter(|run| beats - run.start < run.length) {
+            let end = run.start + run.length;
+            let zoned = self
+                .zones
+                .iter()
+                .any(|&(s, e)| s <= end + NEAR && end + NEAR < e);
+            // Un départ bref d'un câble compte encore si la fin tombe avant
+            // la prochaine division.
+            let lingers = self.pending && self.next_line(beats) >= end - NEAR;
+            let again = zoned || lingers;
+            return Playhead::Playing {
+                progress: ((beats - run.start) / run.length).clamp(0.0, 1.0) as f32,
+                ending: !run.scheduled && !self.held() && !again,
+            };
+        }
+        let next = self.next_line(beats);
+        let zone = self
+            .zones
+            .iter()
+            .map(|&(start, _)| start)
+            .find(|&s| s > beats);
+        let start = match self.given(next) {
+            true => Some(zone.map_or(next, |zone| zone.min(next))),
+            false => zone,
+        };
+        match start {
+            Some(start) if start - beats <= self.bar + NEAR => {
+                Playhead::Coming((start - beats) as f32)
+            }
+            _ => Playhead::Silent,
+        }
+    }
+
+    /// Le module attend son départ.
+    pub fn enabled(&self) -> bool {
+        self.enabled
     }
 
     /// Reprend le texte en cours d'un module recompilé. À appeler une fois
@@ -271,12 +334,18 @@ impl Cue {
                         start: (beats / length).floor() * length,
                         offset: 0.0,
                         length,
+                        scheduled: false,
                     });
                 }
                 self.seamless = false;
             }
         }
         self.previous = Some(beats);
+        if self.held()
+            && let Some(run) = &mut self.run
+        {
+            run.scheduled = false;
+        }
         let run = self.run?;
         let at = beats - run.start;
         (at < run.length).then_some(run.offset + at.max(0.0))
@@ -481,6 +550,49 @@ mod tests {
         again.adopt(&released);
         let at = play(&mut again, 1.01, 6.0, 8.0).unwrap();
         assert!((at - 6.0).abs() < 1e-6, "{at}");
+    }
+
+    #[test]
+    fn the_playhead_follows_a_cue_from_its_start_to_its_end() {
+        let mut cue = cued(&[]);
+        play(&mut cue, 0.0, 1.0, 4.0);
+        assert_eq!(cue.playhead(), Playhead::Silent);
+        // Donné en cours de mesure : il part à la suivante.
+        cue.set_live(true);
+        play(&mut cue, 1.01, 2.0, 4.0);
+        assert_eq!(cue.playhead(), Playhead::Coming(2.0));
+        play(&mut cue, 2.01, 5.0, 4.0);
+        let playing = |ending| Playhead::Playing {
+            progress: 0.25,
+            ending,
+        };
+        assert_eq!(cue.playhead(), playing(false));
+        // Retiré à la main : il va au bout, et le dit.
+        cue.cancel();
+        play(&mut cue, 5.01, 5.0 + 0.01, 4.0);
+        assert!(matches!(
+            cue.playhead(),
+            Playhead::Playing { ending: true, .. }
+        ));
+        play(&mut cue, 5.02, 9.0, 4.0);
+        assert_eq!(cue.playhead(), Playhead::Silent);
+
+        // Posé d'avance : annoncé une mesure avant, et jamais « à finir ».
+        let mut cue = cued(&[(2, 3)]);
+        play(&mut cue, 0.0, 3.0, 4.0);
+        assert_eq!(cue.playhead(), Playhead::Silent);
+        play(&mut cue, 3.01, 5.0, 4.0);
+        assert_eq!(cue.playhead(), Playhead::Coming(3.0));
+        play(&mut cue, 5.01, 9.0, 4.0);
+        assert_eq!(cue.playhead(), playing(false));
+
+        // Annulé à la main avant de partir : rien ne joue.
+        let mut cue = cued(&[]);
+        play(&mut cue, 0.0, 1.0, 4.0);
+        cue.set_live(true);
+        cue.cancel();
+        assert_eq!(play(&mut cue, 1.01, 9.0, 4.0), None);
+        assert_eq!(cue.playhead(), Playhead::Silent);
     }
 
     #[test]

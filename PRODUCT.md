@@ -54,7 +54,8 @@ dépôt, non confirmé comme argument de positionnement.)
   prise de contrôle (continue, entière ou choix, oui / non, impulsion).
   Aujourd'hui : orange et bleu, et quatre formes.
 - Termes fixés, en français : module, prise, câble, potentiomètre, motif,
-  frise, Box, piste, groupe, départ, « Attend », preset, préréglage.
+  frise, Box, piste, groupe, départ, « À la demande », « En boucle »,
+  « Une fois », « Granularité », preset, préréglage.
 - Non décidé : un affichage clair, la densité de l'interface dans un DAW.
 
 ## Brand Commitments
