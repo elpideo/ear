@@ -144,7 +144,8 @@ pub fn generate(voice: Voice, taste: Taste, seed: u64, form: &Form, place: Place
 
 /// Notes du texte `text`, proposé à un module de type `kind`, telles
 /// qu'elles sonneraient à `place` : un motif y suit les accords de cet
-/// endroit, repris depuis le début ; des percussions ne les lisent pas.
+/// endroit, repris depuis le début ; des percussions ne les lisent pas. Les
+/// phrases qu'il appelle sont celles du morceau.
 pub fn proposal_pattern(
     kind: ModuleKind,
     text: &str,
@@ -160,7 +161,7 @@ pub fn proposal_pattern(
     let alone = Form {
         parts: Vec::new(),
         signature: form.signature,
-        phrases: crate::Phrases::default(),
+        phrases: form.phrases.clone(),
         harmony: crate::Harmony::new(harmony.key(), &chords, &[], form.bar()),
     };
     match drums {
@@ -199,11 +200,16 @@ fn ramp(x: f64, from: f64, to: f64) -> f64 {
 }
 
 /// Tirages d'une proposition : la même suite pour une même graine.
-struct Dice(u64);
+pub(crate) struct Dice(u64);
 
 impl Dice {
     fn new(seed: u64, voice: Voice) -> Self {
         Self(mix(seed ^ mix(voice as u64 + 1)))
+    }
+
+    /// Les tirages d'une graine, sans voix.
+    pub(crate) fn seeded(seed: u64) -> Self {
+        Self(mix(seed))
     }
 
     fn next(&mut self) -> u64 {
@@ -212,21 +218,21 @@ impl Dice {
     }
 
     /// Nombre de [0, 1).
-    fn unit(&mut self) -> f64 {
+    pub(crate) fn unit(&mut self) -> f64 {
         (self.next() >> 11) as f64 / (1u64 << 53) as f64
     }
 
-    fn chance(&mut self, odds: f64) -> bool {
+    pub(crate) fn chance(&mut self, odds: f64) -> bool {
         self.unit() < odds
     }
 
     /// Entier de 0 à `count` exclu.
-    fn below(&mut self, count: usize) -> usize {
+    pub(crate) fn below(&mut self, count: usize) -> usize {
         ((self.unit() * count as f64) as usize).min(count.saturating_sub(1))
     }
 
     /// Un des choix, chacun avec son poids.
-    fn pick<T: Copy>(&mut self, choices: &[(T, f64)]) -> T {
+    pub(crate) fn pick<T: Copy>(&mut self, choices: &[(T, f64)]) -> T {
         let total: f64 = choices.iter().map(|choice| choice.1.max(0.0)).sum();
         let mut at = self.unit() * total;
         for &(item, weight) in choices {
@@ -630,7 +636,7 @@ fn chords(dice: &mut Dice, wish: Wish, meter: &Meter) -> String {
 
 /// Notes de l'accord qu'un arpège parcourt, de la fondamentale à sa double
 /// octave.
-const LADDER: [u8; 7] = [1, 3, 5, 8, 10, 12, 15];
+pub(crate) const LADDER: [u8; 7] = [1, 3, 5, 8, 10, 12, 15];
 
 /// Dessin d'un arpège.
 #[derive(Copy, Clone)]
@@ -706,18 +712,29 @@ fn arpeggio(dice: &mut Dice, wish: Wish, meter: &Meter) -> String {
 /// Les degrés de la tonalité, comptés de proche en proche : 0 la tonique de
 /// l'octave 3, 7 celle de l'octave 4, -1 la sensible sous la première.
 #[derive(Copy, Clone)]
-struct Scale {
+pub(crate) struct Scale {
     key: Key,
 }
 
 impl Scale {
-    fn of(key: Key) -> Self {
+    pub(crate) fn of(key: Key) -> Self {
         Self { key }
     }
 
     /// Note MIDI du degré `rank`.
-    fn pitch(&self, rank: i32) -> i32 {
+    pub(crate) fn pitch(&self, rank: i32) -> i32 {
         self.key.note(rank.rem_euclid(7) as u8 + 1) + 12 * rank.div_euclid(7)
+    }
+
+    /// Degré de la note MIDI `pitch`, et son altération quand elle n'est pas
+    /// de la gamme : le degré juste en dessous, haussé.
+    pub(crate) fn rank_of(&self, pitch: i32) -> (i32, i32) {
+        let tonic = self.pitch(0);
+        let octave = (pitch - tonic).div_euclid(12);
+        let ranks = (7 * octave..7 * octave + 7).rev();
+        let below = ranks.map(|rank| (rank, pitch - self.pitch(rank)));
+        let found = below.into_iter().find(|(_, above)| *above >= 0);
+        found.unwrap_or((7 * octave, 0))
     }
 
     /// Ce que le degré `rank` devient sur `chord` : son altération, et s'il
@@ -732,7 +749,7 @@ impl Scale {
     }
 
     /// Mot du degré `rank` dans un Motif : `III`, `#VII+12`, `V-12`.
-    fn word(&self, rank: i32, alter: i32) -> String {
+    pub(crate) fn word(&self, rank: i32, alter: i32) -> String {
         const NUMERALS: [&str; 7] = ["I", "II", "III", "IV", "V", "VI", "VII"];
         let sign = match alter {
             1 => "#",

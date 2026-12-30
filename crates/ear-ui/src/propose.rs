@@ -18,7 +18,7 @@ const WIDTH: f32 = 300.0;
 /// Hauteur que le texte proposé ne dépasse pas : au-delà, il défile.
 const TEXT_HEIGHT: f32 = 110.0;
 
-const fn setting(id: &'static str, label: &'static str, default: f32) -> Param {
+pub(crate) const fn setting(id: &'static str, label: &'static str, default: f32) -> Param {
     Param {
         id,
         label,
@@ -59,6 +59,9 @@ pub(crate) struct Heard {
     pub text: String,
     pub voice: Voice,
     pub place: Place,
+    /// Phrase d'un module « Phrases » dont c'est une autre écriture : le
+    /// texte s'écoute alors comme cette phrase.
+    pub phrase: Option<String>,
 }
 
 /// Ce que demande un geste dans le panneau.
@@ -143,7 +146,7 @@ pub(crate) fn kept(text: &str, rank: usize, proposal: &str) -> String {
 
 /// Nom du texte de rang `rank`, et section du morceau qui le joue : la
 /// première de ses sections que la forme connaît.
-fn target(text: &str, rank: usize, form: &Form) -> (String, Option<String>) {
+pub(crate) fn target(text: &str, rank: usize, form: &Form) -> (String, Option<String>) {
     let sections = pattern_sections(text);
     let block = rank.checked_sub(1).and_then(|at| sections.blocks.get(at));
     let Some(block) = block else {
@@ -323,6 +326,7 @@ pub(crate) fn panel(ui: &mut Ui, memory: egui::Id, host: &Host) -> Option<Action
         text: generate(state.voice, state.taste, seed, host.form, place),
         voice: state.voice,
         place,
+        phrase: None,
     };
     let listening = host.listening == Some(true);
     let drums = host.kind == ModuleKind::Percussion;
@@ -342,7 +346,10 @@ pub(crate) fn panel(ui: &mut Ui, memory: egui::Id, host: &Host) -> Option<Action
         .max_height(TEXT_HEIGHT)
         .show(ui, |ui| {
             ui.set_width(WIDTH);
-            ui.label(RichText::new(&heard.text).monospace());
+            // Un menu étire ses lignes sur sa largeur : pas ce texte.
+            ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                ui.label(RichText::new(&heard.text).monospace());
+            });
         });
     ui.add_space(4.0);
 

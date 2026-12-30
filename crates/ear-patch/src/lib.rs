@@ -29,6 +29,7 @@ mod repeats;
 mod script;
 mod sound;
 mod tracks;
+mod vary;
 
 use std::collections::BTreeMap;
 
@@ -61,10 +62,10 @@ pub use module::{
 pub use node_preset::NodePreset;
 pub use pattern::{
     MAX_CYCLES, MAX_SONG_NOTES, MotifNote, MotifSection, Pattern, PatternNote, PhraseOrigin,
-    RANDOM_CYCLES, SectionBlock, Sections, WRITE_STEPS_PER_BEAT, WriteOptions, motif_position,
-    motif_section, motif_section_at, note_name, parse_pattern, parse_pattern_in, parse_percussion,
-    parse_percussion_in, pattern_sections, set_motif_duration, set_motif_pitch, write_pattern,
-    write_pattern_with,
+    RANDOM_CYCLES, SectionBlock, Sections, WRITE_STEPS_PER_BEAT, WriteOptions, WrittenKind,
+    WrittenRun, WrittenStep, motif_position, motif_section, motif_section_at, note_name,
+    parse_pattern, parse_pattern_in, parse_percussion, parse_percussion_in, pattern_sections,
+    set_motif_duration, set_motif_pitch, write_pattern, write_pattern_with, written_runs,
 };
 use pattern::{parse_pattern_without_phrases, parse_percussion_without_phrases};
 pub use percussion::{
@@ -79,6 +80,7 @@ pub use program::{
 pub use script::{ScriptError, from_script, from_script_named, to_script};
 pub use sound::SoundRegion;
 pub use tracks::{BoxSlot, TrackGroup, TrackKey, TrackStart};
+pub use vary::{Learned, Unvaried, Variation, followed, vary};
 
 /// Version courante du format de patch sérialisé.
 ///

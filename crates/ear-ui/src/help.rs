@@ -157,7 +157,16 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
              ou, à défaut, une basse ou un piano ; elle suit les réglages. « Garder » \
              l'écrit dans le module, à la place du texte de la section choisie (celle \
              où se trouvait le curseur) : c'est un texte ordinaire, à retoucher à la \
-             main, et « Annuler » rend l'ancien. En tête du module, « À la demande » : il ne joue plus de lui-même, un départ le lance au \
+             main, et « Annuler » rend l'ancien. Le bouton « Varier » tire une autre \
+             version d'un texte déjà écrit (une section, ou tout le texte), d'après trois \
+             réglages : « Ornements » (notes de passage, broderies, notes redites), \
+             « Rythme » (notes déplacées, tenues, pointées ou tues) et « Notes » (des \
+             hauteurs retirées de proche en proche, à la manière des motifs du morceau ; \
+             la première note reste). Seuls les pas touchés changent : le reste du \
+             texte, sa mise en page et sa façon d'écrire les notes (par leur nom, en \
+             degrés) restent. « Origine » montre et fait entendre le texte de départ, \
+             pour comparer. « Remplacer » écrit la variation à sa place ; « À la suite » \
+             garde les deux, qui jouent à tour de rôle (« <[texte] [variation]> »). En tête du module, « À la demande » : il ne joue plus de lui-même, un départ le lance au \
              début de la mesure suivante (voir « Granularité »), il joue son texte une fois, et il ne \
              reprend que si le départ est encore donné à sa fin. Le gros bouton donne le départ, puis \
              compte en clignotant les temps qui restent ; plein, il joue, et un nouveau clic retire le \
@@ -210,7 +219,12 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
              rythmes du module « Percussions » (808, 909). Une phrase écrite pour ce \
              module (« bd sd ») est toujours jouée par une boîte à rythmes ; une phrase \
              en notes qu'une « Batterie MIDI » joue dans le morceau garde sa batterie, et \
-             une boîte à rythmes joue des notes par la batterie qui lui ressemble.",
+             une boîte à rythmes joue des notes par la batterie qui lui ressemble. Le \
+             bouton « Varier » tire une autre version de la phrase où se trouve le \
+             curseur : ornements, rythme déplacé, notes retirées à la manière des motifs \
+             du morceau. Elle s'écoute avant d'être gardée ; « Remplacer » l'écrit à la \
+             place de la phrase, « Nouvelle phrase » l'écrit à sa suite sous un nom \
+             voisin (« theme2 »), qu'un motif appelle comme les autres.",
             "Aucun câble : le module ne joue rien lui-même. Posez-le près des motifs qui \
              s'en servent. Ses phrases valent pour tout le morceau, groupes compris ; un \
              nom écrit dans deux modules désigne la première phrase. Coupé, le module \
@@ -227,7 +241,10 @@ pub(crate) fn module_help(kind: ModuleKind) -> ModuleHelp {
              (contretemps, mesures qui diffèrent). « Autre tirage » en tire un autre, \
              « ▶ Écouter » le fait entendre seul dans l'application, sans rien changer \
              au morceau, et « Garder » l'écrit dans le module, à la place du texte de la \
-             section choisie. Le texte s'applique par Ctrl+Entrée \
+             section choisie. Le bouton « Varier » tire une autre version du rythme déjà \
+             écrit, d'après deux réglages : « Ornements » (coups doublés, notes fantômes) \
+             et « Rythme » (coups déplacés, tenus ou tus) ; « Remplacer » l'écrit à sa \
+             place, « À la suite » garde les deux, qui jouent à tour de rôle. Le texte s'applique par Ctrl+Entrée \
              (⌘+Entrée) ou en quittant le champ ; pendant la lecture, les coups joués \
              s'allument. Un charleston fermé étouffe l'ouvert. Les noms et les règles \
              d'écriture sont listés plus bas. En tête du module, « À la demande » : il ne joue plus de lui-même, un départ le lance au \

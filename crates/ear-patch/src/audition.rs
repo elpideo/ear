@@ -91,12 +91,34 @@ impl Patch {
     /// morceau. `None` : le morceau n'a pas cette phrase, ou elle ne se lit
     /// pas.
     pub fn audition(&self, name: &str, sound: usize, looping: bool) -> Option<Audition> {
-        let phrases = self.phrases();
+        self.phrase_audition(&self.phrases(), name, sound, looping)
+    }
+
+    /// Comme [`Patch::audition`], la phrase `name` ayant le texte `text` :
+    /// ce que donnerait une autre écriture, avant qu'elle soit gardée.
+    pub fn audition_as(
+        &self,
+        name: &str,
+        text: &str,
+        sound: usize,
+        looping: bool,
+    ) -> Option<Audition> {
+        let phrases = self.phrases().replaced(name, text);
+        self.phrase_audition(&phrases, name, sound, looping)
+    }
+
+    fn phrase_audition(
+        &self,
+        phrases: &Phrases,
+        name: &str,
+        sound: usize,
+        looping: bool,
+    ) -> Option<Audition> {
         let (pattern, percussion) = phrases
             .unfold(phrases.get(name)?, self.bar(), self.key())
             .ok()?;
         let set = sound.checked_sub(crate::INSTRUMENTS.len());
-        let sound = match (kits(self, &phrases).get(name), set) {
+        let sound = match (kits(self, phrases).get(name), set) {
             _ if percussion => AuditionSound::Percussion(set.unwrap_or(0)),
             (Some(&kit), _) => AuditionSound::Kit(kit),
             (None, Some(set)) => AuditionSound::Kit(KIT_OF_SET.get(set).copied().unwrap_or(0)),
@@ -107,12 +129,7 @@ impl Patch {
         patch.set_time_signature(self.time_signature());
         patch.set_key(self.key());
         patch.set_tempo(self.tempo());
-        let texts: Vec<String> = phrases
-            .names()
-            .filter_map(|name| Some(format!("{name}:\n{}\n", phrases.get(name)?)))
-            .collect();
-        let module = patch.add_node(ModuleKind::Phrases, [0.0, 0.0]);
-        patch.set_program(module, texts.concat()).ok()?;
+        add_phrases(&mut patch, phrases)?;
         // Jouée une fois : une mesure de silence après la phrase, le temps de
         // l'arrêter avant qu'elle reprenne. Trop longue pour cela, elle joue
         // telle quelle.
@@ -171,6 +188,17 @@ impl Patch {
     }
 }
 
+/// Donne au patch d'écoute `patch` les phrases `phrases` du morceau, dans un
+/// module « Phrases ».
+fn add_phrases(patch: &mut Patch, phrases: &Phrases) -> Option<()> {
+    let texts: Vec<String> = phrases
+        .names()
+        .filter_map(|name| Some(format!("{name}:\n{}\n", phrases.get(name)?)))
+        .collect();
+    let module = patch.add_node(ModuleKind::Phrases, [0.0, -200.0]);
+    patch.set_program(module, texts.concat()).ok()
+}
+
 /// Réglages qu'un module garde pour lui à l'écoute : ceux qui disent quand
 /// il joue, et non comment.
 const TIMING: [&str; 3] = ["cued", "start", "grain"];
@@ -181,8 +209,8 @@ impl Patch {
     /// rien changer au morceau : avec les réglages du module, sur les accords
     /// de `place`, repris depuis le début. Un motif est joué par
     /// l'instrument ou la batterie de General MIDI branché sur sa hauteur ;
-    /// à défaut, par celui de `voice`. `None` : pas de tel module, ou le
-    /// texte ne se lit pas.
+    /// à défaut, par celui de `voice`. Les phrases qu'il appelle sont celles
+    /// du morceau. `None` : pas de tel module, ou le texte ne se lit pas.
     pub fn proposal_audition(
         &self,
         path: &[NodeId],
@@ -222,6 +250,10 @@ impl Patch {
         if module.kind == ModuleKind::Pattern {
             let chords = form.harmony.excerpt(place.start, place.bars);
             patch.set_chords(chords).ok()?;
+        }
+        let phrases = self.phrases();
+        if text.contains('$') && !phrases.is_empty() {
+            add_phrases(&mut patch, &phrases)?;
         }
         let player = patch.add_node(module.kind, [0.0, 0.0]);
         for param in module.kind.params() {
@@ -417,6 +449,36 @@ mod tests {
                 .proposal_audition(&[], piano, "c3", Voice::Bass, place)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn a_proposal_and_a_rewritten_phrase_are_heard_with_the_phrases_of_the_song() {
+        let (mut patch, _) = song();
+        let motif = patch.add_node(ModuleKind::Pattern, [0.0, 600.0]);
+        let place = Place::of(&patch.form(), None);
+        // Un texte qui appelle une phrase du morceau la joue.
+        let heard = patch.proposal_audition(&[], motif, "$theme c5", Voice::Melody, place);
+        let heard = heard.unwrap();
+        let player = heard.patch.nodes().iter();
+        let player = player.clone().find(|n| n.kind == ModuleKind::Pattern);
+        let played = player.unwrap().pattern_in(&heard.patch.form());
+        let theme = patch.phrases().get("theme").unwrap().to_owned();
+        let own = crate::parse_pattern(&theme, 0).unwrap().notes.len();
+        // Ses deux mesures, chacune suivie du do écrit à côté d'elle.
+        assert_eq!(played.notes.len(), own + 2);
+
+        // Une phrase récrite s'écoute sans être gardée : l'instrument et la
+        // boucle sont ceux de son écoute ordinaire.
+        let before = patch.audition("theme", 0, true).unwrap();
+        let after = patch
+            .audition_as("theme", "c4 d4 e4 f4 g4", 0, true)
+            .unwrap();
+        assert_eq!(after.sound, before.sound);
+        let module = after.patch.nodes().iter();
+        let module = module.clone().find(|n| n.kind == ModuleKind::Phrases);
+        assert!(module.unwrap().program().contains("c4 d4 e4 f4 g4"));
+        assert_eq!(patch.phrases().get("theme"), Some(theme.as_str()));
+        assert!(patch.audition_as("theme", "[c4", 0, true).is_none());
     }
 
     #[test]

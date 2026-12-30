@@ -478,6 +478,25 @@ prend l'exemple.
   accords et l'arpège sont écrits en degrés de l'accord (`°1`, `°`) et
   suivent donc la grille ; la mélodie est écrite dans la tonalité, sur les
   accords de sa section.
+- Le bouton **« Varier »** des modules « Motif », « Percussions » et
+  « Phrases » tire une autre version d'un texte déjà écrit : une section
+  d'un motif (ou tout son texte), ou la phrase où se trouve le curseur.
+  Trois potentiomètres la dosent : « Ornements » (notes de passage,
+  broderies, notes redites ; pour des percussions, coups doublés et notes
+  fantômes), « Rythme » (notes déplacées, tenues, pointées, ou remplacées
+  par un silence) et « Notes » (des hauteurs retirées de proche en proche,
+  à la manière des motifs du morceau : chaque note est tirée d'après celle
+  qui la précède, selon les enchaînements que le morceau emploie le plus ;
+  la première note reste, et des percussions n'ont pas ce réglage). Seuls
+  les pas touchés changent : le reste du texte, sa mise en page, ses
+  commentaires et sa façon d'écrire les notes (par leur nom, en degrés de
+  la tonalité ou de l'accord) restent ceux de l'auteur. « Autre tirage » en
+  tire une autre, « ▶ Écouter » la fait entendre seule, et « Origine »
+  montre et fait entendre le texte de départ, pour comparer.
+  « Remplacer » écrit la variation à la place du texte ; « À la suite »
+  garde les deux, qui jouent à tour de rôle (`<[texte] [variation]>`) ;
+  dans un module « Phrases », « Nouvelle phrase » l'écrit sous un nom
+  voisin (`theme2`), que les motifs appellent comme les autres.
 - Le module **« Phrases »** garde les suites de notes qui reviennent à
   plusieurs endroits : on les écrit une fois, et les motifs les appellent
   par leur nom. Chaque ligne `nom:` ouvre une phrase, écrite comme un motif

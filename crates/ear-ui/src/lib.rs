@@ -28,6 +28,7 @@ mod solfege;
 mod sound;
 mod theme;
 mod timeline;
+mod vary;
 mod viewer;
 
 use std::collections::{HashMap, HashSet};
@@ -107,6 +108,23 @@ fn audition_of(
     let sound = node.param("program").unwrap_or(0.0).max(0.0) as usize;
     let looping = node.param("loop").is_none_or(|value| value >= 0.5);
     patch.audition(name, sound, looping)
+}
+
+/// Patch qui fait entendre le texte `heard`, proposé au module `node` du
+/// niveau `path` : seul, sur les accords de sa place ; ou, pour une phrase
+/// d'un module « Phrases », comme cette phrase, par l'instrument du module.
+fn proposal_audition(
+    patch: &Patch,
+    path: &[NodeId],
+    node: NodeId,
+    heard: &propose::Heard,
+) -> Option<ear_patch::Audition> {
+    let Some(name) = &heard.phrase else {
+        return patch.proposal_audition(path, node, &heard.text, heard.voice, heard.place);
+    };
+    let module = patch.subpatch(path)?.node(node)?;
+    let sound = module.param("program").unwrap_or(0.0).max(0.0) as usize;
+    patch.audition_as(name, &heard.text, sound, true)
 }
 
 const UNDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Z);
@@ -737,9 +755,9 @@ impl PatchEditor {
     fn hear_proposal(&mut self, node: NodeId, heard: Option<propose::Heard>, patch: &Patch) {
         let same = |l: &Listening| l.path == self.path && l.node == node && l.proposal.is_some();
         let here = self.listening.as_ref().is_some_and(same);
-        let audition = heard.as_ref().and_then(|heard| {
-            patch.proposal_audition(&self.path, node, &heard.text, heard.voice, heard.place)
-        });
+        let audition = heard
+            .as_ref()
+            .and_then(|heard| proposal_audition(patch, &self.path, node, heard));
         match (audition, &mut self.listening) {
             // La même écoute continue, avec le nouveau texte.
             (Some(audition), Some(listening)) if here => {
@@ -777,10 +795,10 @@ impl PatchEditor {
             return false;
         };
         let fresh = match listening.sound {
-            _ if listening.proposal.is_some() => listening.proposal.as_ref().and_then(|heard| {
-                let (path, node) = (&listening.path, listening.node);
-                patch.proposal_audition(path, node, &heard.text, heard.voice, heard.place)
-            }),
+            _ if listening.proposal.is_some() => listening
+                .proposal
+                .as_ref()
+                .and_then(|heard| proposal_audition(patch, &listening.path, listening.node, heard)),
             None if listening.note.is_some() => {
                 listening.note.and_then(|note| patch.note_audition(note))
             }

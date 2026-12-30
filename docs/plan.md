@@ -310,9 +310,14 @@ autonome »).
   retour au précédent, les notes et le texte proposés, l'écoute seule par
   le second moteur avant de garder ; gardé, le texte remplace celui de la
   section choisie
-- [ ] « Varier » un motif ou une phrase ; composer un morceau entier à
-  partir de sa forme et de sa grille ; un outil de génération pour le
-  serveur MCP
+- [x] « Varier » un motif, des percussions ou une phrase (`vary.rs`) : le
+  texte déjà écrit est récrit par endroits, d'après trois réglages
+  (ornements, rythme, notes) et une graine ; les notes retirées suivent une
+  chaîne de Markov apprise sur les motifs du morceau ; la variation
+  s'écoute, se compare à son texte, puis le remplace, le suit
+  (`<[texte] [variation]>`) ou devient une nouvelle phrase
+- [ ] Composer un morceau entier à partir de sa forme et de sa grille ; un
+  outil de génération pour le serveur MCP
 - [x] Chiffrage de mesure du morceau (3/4, 6/8, 7/8…), réglé dans la barre
   de lecture et gardé avec le projet
 - [ ] Changements de chiffrage en cours de morceau

@@ -786,6 +786,9 @@ fn unfold(
         calls: 0,
         chain: Vec::new(),
         unknown: false,
+        outline: None,
+        term_end: 0,
+        term_note: None,
     };
     let term = parser.group(None)?;
     // Des phrases restées muettes, dont la longueur n'est pas connue : le
@@ -1314,6 +1317,13 @@ struct Parser<'a> {
     /// Un appel est resté muet faute de phrases : sa longueur n'est pas
     /// connue.
     unknown: bool,
+    /// Les suites du texte, pas à pas, quand on les relève (voir
+    /// [`written_runs`]).
+    outline: Option<Vec<WrittenRun>>,
+    /// Où finit l'élément du dernier pas lu, avant ses modificateurs, et sa
+    /// note quand c'en est une que son mot suffit à dire.
+    term_end: usize,
+    term_note: Option<u8>,
 }
 
 /// Façon de jouer les pas d'un groupe, d'après ses délimiteurs.
@@ -1468,6 +1478,12 @@ impl<'a> Parser<'a> {
     /// Pas d'une suite, jusqu'à une virgule ou une fermeture.
     fn steps(&mut self, close: Option<char>) -> Result<Vec<(Term, f64)>, ProgramError> {
         let mut steps: Vec<(Term, f64)> = Vec::new();
+        let mut written: Vec<WrittenStep> = Vec::new();
+        let sign = |at: usize, kind| WrittenStep {
+            span: at..at + 1,
+            term: at..at + 1,
+            kind,
+        };
         loop {
             self.skip();
             let at = self.position;
@@ -1481,6 +1497,7 @@ impl<'a> Parser<'a> {
                             .error(at..at + 1, "« _ » allonge le pas d'avant : il n'y en a pas"));
                     };
                     last.1 += 1.0;
+                    written.push(sign(at, WrittenKind::Hold));
                 }
                 Some('!')
                     if self.rest()[1..].starts_with(|c: char| !c.is_ascii_digit())
@@ -1493,18 +1510,38 @@ impl<'a> Parser<'a> {
                         );
                     };
                     steps.push(last);
+                    written.push(sign(at, WrittenKind::Again));
                 }
-                Some(_) => {
+                Some(first) => {
                     let (term, weight, count) = self.step(close == Some('>'))?;
                     if steps.len() + count > MAX_NOTES {
                         return Err(self.error(at..self.position, "trop de pas"));
                     }
+                    let kind = match first {
+                        '[' | '<' | '{' => WrittenKind::Group,
+                        '~' | '-' => WrittenKind::Rest,
+                        '$' => WrittenKind::Call,
+                        _ => WrittenKind::Note(self.term_note),
+                    };
+                    written.push(WrittenStep {
+                        span: at..self.position,
+                        term: at..self.term_end,
+                        kind,
+                    });
                     steps.extend(std::iter::repeat_n((term, weight), count));
                 }
             }
         }
         if steps.is_empty() {
             steps.push((Term::Rest, 1.0));
+        }
+        if let Some(outline) = &mut self.outline {
+            outline.push(WrittenRun {
+                alternated: close == Some('>'),
+                polymetric: close == Some('}'),
+                depth: self.depth,
+                steps: written,
+            });
         }
         Ok(steps)
     }
@@ -1515,6 +1552,11 @@ impl<'a> Parser<'a> {
     fn step(&mut self, alternated: bool) -> Result<(Term, f64, usize), ProgramError> {
         let called = self.peek() == Some('$');
         let mut term = self.term()?;
+        self.term_end = self.position;
+        self.term_note = match &term {
+            Term::Note(note, ..) => Some(*note),
+            _ => None,
+        };
         let mut weight = 1.0;
         if alternated && called {
             let cycles = term.period();
@@ -1760,6 +1802,9 @@ impl<'a> Parser<'a> {
             calls: self.calls + 1,
             chain,
             unknown: false,
+            outline: None,
+            term_end: 0,
+            term_note: None,
         };
         let mut term = inner.group(None).map_err(|error| {
             // L'erreur est dans la phrase : ici, on montre l'appel.
@@ -2041,6 +2086,81 @@ impl<'a> Parser<'a> {
     }
 }
 
+/// Ce qu'est un pas écrit dans une suite.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum WrittenKind {
+    /// Une note ou une percussion, avec sa note MIDI quand son mot suffit à
+    /// la dire : pas une note de l'accord du moment (`°3`).
+    Note(Option<u8>),
+    /// `~` ou `-`.
+    Rest,
+    /// Un groupe entre ses délimiteurs.
+    Group,
+    /// L'appel d'une phrase, `$nom`.
+    Call,
+    /// `_` : le pas d'avant s'allonge.
+    Hold,
+    /// `!` seul : le pas d'avant est rejoué.
+    Again,
+}
+
+/// Pas d'une suite, tel qu'il est écrit.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WrittenStep {
+    /// Place du pas entier dans le texte : son élément et ses modificateurs.
+    pub span: Range<usize>,
+    /// Place de son élément seul : un mot, ou un groupe et ses délimiteurs.
+    pub term: Range<usize>,
+    pub kind: WrittenKind,
+}
+
+/// Suite de pas écrite dans un texte : une couche du premier niveau ou d'un
+/// groupe.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WrittenRun {
+    /// Dans `< >` : un pas par cycle, au lieu de se partager le cycle.
+    pub alternated: bool,
+    /// Dans `{ }`.
+    pub polymetric: bool,
+    /// Nombre de groupes qui l'entourent : 0 pour le premier niveau.
+    pub depth: usize,
+    pub steps: Vec<WrittenStep>,
+}
+
+/// Les suites du texte `text` d'un motif (ou de percussions), pas à pas : de
+/// quoi le récrire par endroits sans toucher au reste. Celles d'un groupe
+/// viennent avant celle qui le contient. Les phrases appelées ne sont pas
+/// suivies.
+pub fn written_runs(text: &str, drums: bool, key: Key) -> Result<Vec<WrittenRun>, ProgramError> {
+    written(text, drums, key).map(|(runs, _)| runs)
+}
+
+/// Les suites de `text` (voir [`written_runs`]), et le nombre de cycles au
+/// bout duquel il se répète, les phrases appelées comptant pour un.
+pub(crate) fn written(
+    text: &str,
+    drums: bool,
+    key: Key,
+) -> Result<(Vec<WrittenRun>, u64), ProgramError> {
+    let mut parser = Parser {
+        text,
+        position: 0,
+        depth: 0,
+        draws: 0,
+        drums,
+        phrases: None,
+        key,
+        calls: 0,
+        chain: Vec::new(),
+        unknown: false,
+        outline: Some(Vec::new()),
+        term_end: 0,
+        term_note: None,
+    };
+    let term = parser.group(None)?;
+    Ok((parser.outline.unwrap_or_default(), term.period()))
+}
+
 /// Note d'un texte de motif déroulé pour son éditeur, en temps depuis le
 /// début du texte.
 #[derive(Clone, Debug, PartialEq)]
@@ -2224,7 +2344,7 @@ fn written_note(text: &str, span: &Range<usize>) -> bool {
 
 /// `text` commence par un degré de la tonalité, en chiffres romains, avec
 /// ou sans altération devant : `V`, `bVII`, `#iv`.
-fn written_degree(text: &str) -> bool {
+pub(crate) fn written_degree(text: &str) -> bool {
     let name = text.strip_prefix(['b', '#']).unwrap_or(text);
     name.starts_with(['i', 'I', 'v', 'V'])
 }

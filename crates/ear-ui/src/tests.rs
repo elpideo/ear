@@ -3452,6 +3452,7 @@ fn a_proposal_is_listened_to_then_kept_from_its_panel() {
         text: "°1-12".to_owned(),
         voice: ear_patch::Voice::Bass,
         place,
+        phrase: None,
     };
     editor.hear_proposal(motif, Some(proposal), &patch);
     assert!(editor.audition().is_some());
@@ -3462,9 +3463,177 @@ fn a_proposal_is_listened_to_then_kept_from_its_panel() {
         text: "[c3".to_owned(),
         voice: ear_patch::Voice::Bass,
         place,
+        phrase: None,
     };
     editor.hear_proposal(motif, Some(broken), &patch);
     assert!(editor.audition().is_none() && editor.status.is_some());
+}
+
+#[test]
+fn a_variation_is_listened_to_then_kept_after_its_text() {
+    let ctx = egui::Context::default();
+    let mut patch = Patch::new();
+    let motif = patch.add_node(ModuleKind::Pattern, [0.0, 0.0]);
+    let written = "c3 e3 g3 e3 d3 f3 a3 f3";
+    patch.set_program(motif, written.to_owned()).unwrap();
+    let mut editor = editor(&patch);
+    editor.set_audition_available(true);
+    let texts = |seen: &Seen| -> Vec<String> { seen.texts.iter().map(|t| t.0.clone()).collect() };
+    let at = |seen: &Seen, text: &str| {
+        let found = seen.texts.iter().find(|t| t.0 == text);
+        let (_, at, _) = found.unwrap_or_else(|| panic!("{text} : {:?}", texts(seen)));
+        *at + egui::vec2(3.0, 3.0)
+    };
+    let seen = settle(&ctx, &mut editor, &mut patch);
+
+    // Le bouton du module ouvre le panneau : les réglages, de quoi tirer
+    // autre chose, écouter, comparer et garder.
+    click(&ctx, &mut editor, &mut patch, at(&seen, "Varier"));
+    let seen = settle(&ctx, &mut editor, &mut patch);
+    let shown = [
+        "Ornements",
+        "Rythme",
+        "Notes",
+        "Autre tirage",
+        "▶ Écouter",
+        "Origine",
+        "À la suite",
+        "Remplacer",
+    ];
+    for text in shown {
+        assert!(texts(&seen).iter().any(|t| t == text), "{text}");
+    }
+    assert_eq!(patch.node(motif).unwrap().program(), written);
+    assert!(editor.audition().is_none());
+
+    // L'écoute : la variation seule, qui se lit et n'est pas le texte.
+    click(&ctx, &mut editor, &mut patch, at(&seen, "▶ Écouter"));
+    let heard = |editor: &PatchEditor| {
+        let (played, run) = editor.audition().expect("une écoute");
+        let mut nodes = played.nodes().iter();
+        let player = nodes.find(|node| node.kind == ModuleKind::Pattern).unwrap();
+        (player.program().to_owned(), run)
+    };
+    let seen = settle(&ctx, &mut editor, &mut patch);
+    let (first, run) = heard(&editor);
+    assert_ne!(first, written);
+    ear_patch::parse_pattern(&first, 0).unwrap();
+    assert!(texts(&seen).iter().any(|t| t == &first), "{first}");
+    assert_eq!(patch.node(motif).unwrap().program(), written);
+
+    // « Origine » : le texte lui-même, dans la même écoute ; un autre
+    // tirage ramène à une variation, qui n'est pas la première.
+    click(&ctx, &mut editor, &mut patch, at(&seen, "Origine"));
+    let seen = settle(&ctx, &mut editor, &mut patch);
+    assert_eq!(heard(&editor), (written.to_owned(), run));
+    click(&ctx, &mut editor, &mut patch, at(&seen, "Autre tirage"));
+    let seen = settle(&ctx, &mut editor, &mut patch);
+    let (second, again) = heard(&editor);
+    assert_eq!(again, run);
+    assert!(second != first && second != written, "{second}");
+
+    // Gardée à la suite : le texte puis sa variation, à tour de rôle ; le
+    // panneau est fermé et l'écoute arrêtée.
+    click(&ctx, &mut editor, &mut patch, at(&seen, "À la suite"));
+    let seen = settle(&ctx, &mut editor, &mut patch);
+    let kept = patch.node(motif).unwrap().program().to_owned();
+    assert_eq!(kept, format!("<[{written}] [{second}]>"));
+    assert!(editor.audition().is_none());
+    assert!(!texts(&seen).iter().any(|t| t == "Autre tirage"));
+
+    // Rouvert, « Remplacer » écrit la variation à la place du tout.
+    click(&ctx, &mut editor, &mut patch, at(&seen, "Varier"));
+    let seen = settle(&ctx, &mut editor, &mut patch);
+    click(&ctx, &mut editor, &mut patch, at(&seen, "Remplacer"));
+    settle(&ctx, &mut editor, &mut patch);
+    let replaced = patch.node(motif).unwrap().program().to_owned();
+    assert_ne!(replaced, kept);
+    assert_eq!(ear_patch::parse_pattern(&replaced, 0).unwrap().cycles, 2);
+}
+
+#[test]
+fn a_variation_is_offered_for_each_written_text_of_a_motif() {
+    let texts = |seen: &Seen| -> Vec<String> { seen.texts.iter().map(|t| t.0.clone()).collect() };
+    let at = |seen: &Seen, text: &str| {
+        let found = seen.texts.iter().find(|t| t.0 == text);
+        let (_, at, _) = found.unwrap_or_else(|| panic!("{text} : {:?}", texts(seen)));
+        *at + egui::vec2(3.0, 3.0)
+    };
+    // Rien d'écrit avant la première section : seules les sections.
+    for (written, before) in [("A: c3 e3\nB: g3 a3", false), ("c2 ~\nA: c3 e3", true)] {
+        let ctx = egui::Context::default();
+        let mut patch = Patch::new();
+        let motif = patch.add_node(ModuleKind::Pattern, [0.0, 0.0]);
+        patch.set_program(motif, written.to_owned()).unwrap();
+        let mut editor = editor(&patch);
+        let seen = settle(&ctx, &mut editor, &mut patch);
+        click(&ctx, &mut editor, &mut patch, at(&seen, "Varier"));
+        let seen = settle(&ctx, &mut editor, &mut patch);
+        let offered = texts(&seen).iter().any(|t| t == "Avant les sections");
+        assert_eq!(offered, before, "{written}");
+        assert!(texts(&seen).iter().any(|t| t == "Remplacer"), "{written}");
+        // Sans écoute possible (dans un plugin), pas de bouton pour elle.
+        assert!(!texts(&seen).iter().any(|t| t == "▶ Écouter"));
+    }
+}
+
+#[test]
+fn a_phrase_is_varied_into_a_new_phrase() {
+    let ctx = egui::Context::default();
+    let mut patch = Patch::new();
+    let phrases = patch.add_node(ModuleKind::Phrases, [0.0, 0.0]);
+    let written = "theme: c4 e4 g4 e4 d4 f4 a4 f4\nrythme: bd sd bd [sd sd]";
+    patch.set_program(phrases, written.to_owned()).unwrap();
+    let mut editor = editor(&patch);
+    editor.set_audition_available(true);
+    let texts = |seen: &Seen| -> Vec<String> { seen.texts.iter().map(|t| t.0.clone()).collect() };
+    let at = |seen: &Seen, text: &str| {
+        let found = seen.texts.iter().rev().find(|t| t.0 == text);
+        let (_, at, _) = found.unwrap_or_else(|| panic!("{text} : {:?}", texts(seen)));
+        *at + egui::vec2(3.0, 3.0)
+    };
+    let seen = settle(&ctx, &mut editor, &mut patch);
+    click(&ctx, &mut editor, &mut patch, at(&seen, "Varier"));
+    let seen = settle(&ctx, &mut editor, &mut patch);
+    // La première phrase, faute de curseur : des notes, donc trois réglages
+    // (le module a déjà son bouton « Notes »).
+    for text in ["Ornements", "Rythme", "Nouvelle phrase", "Remplacer"] {
+        assert!(texts(&seen).iter().any(|t| t == text), "{text}");
+    }
+    let notes = |seen: &Seen| texts(seen).iter().filter(|t| *t == "Notes").count();
+    assert_eq!(notes(&seen), 2);
+    assert!(!texts(&seen).iter().any(|t| t == "À la suite"));
+
+    // Elle s'écoute comme la phrase : le morceau garde l'ancienne.
+    click(&ctx, &mut editor, &mut patch, at(&seen, "▶ Écouter"));
+    let seen = settle(&ctx, &mut editor, &mut patch);
+    let (played, _) = editor.audition().expect("une écoute");
+    let heard = played.phrases().get("theme").unwrap().to_owned();
+    assert_ne!(heard, "c4 e4 g4 e4 d4 f4 a4 f4");
+    assert_eq!(patch.node(phrases).unwrap().program(), written);
+
+    // Gardée comme nouvelle phrase, à la suite de son modèle.
+    click(&ctx, &mut editor, &mut patch, at(&seen, "Nouvelle phrase"));
+    let seen = settle(&ctx, &mut editor, &mut patch);
+    let kept = patch.node(phrases).unwrap().program().to_owned();
+    assert_eq!(
+        ear_patch::phrase_names(&kept),
+        ["theme", "theme2", "rythme"]
+    );
+    assert_eq!(patch.phrases().get("theme2"), Some(heard.as_str()));
+    assert_eq!(
+        patch.phrases().get("theme"),
+        Some("c4 e4 g4 e4 d4 f4 a4 f4")
+    );
+    assert!(editor.audition().is_none());
+
+    // Des percussions : pas de réglage « Notes ».
+    click(&ctx, &mut editor, &mut patch, at(&seen, "Varier"));
+    let seen = settle(&ctx, &mut editor, &mut patch);
+    click(&ctx, &mut editor, &mut patch, at(&seen, "rythme"));
+    let seen = settle(&ctx, &mut editor, &mut patch);
+    assert!(texts(&seen).iter().any(|t| t == "Ornements"));
+    assert_eq!(notes(&seen), 1);
 }
 
 /// Patch d'une bande son de dix secondes, à 120 à la noire : vingt temps.

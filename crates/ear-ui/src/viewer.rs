@@ -2431,6 +2431,39 @@ impl Viewer<'_> {
                      percussions. Il s'écoute avant d'être gardé.",
                 );
             }
+            if node.kind.plays_pattern() || phrases {
+                let song = &*self.patch;
+                let host = crate::vary::Host {
+                    kind: node.kind,
+                    seed: id.0,
+                    name: &name,
+                    instrument,
+                    text: &draft,
+                    cursor: kept_cursor,
+                    form: self.form.1,
+                    learn: &|| ear_patch::Learned::of(song),
+                    listening: heard.map(|heard| heard.is_some()),
+                    playhead: heard.flatten().and_then(|heard| heard.playhead),
+                    accent,
+                };
+                let menu = ui.menu_button(small("Varier"), |ui| {
+                    *self.proposal_open = Some(id);
+                    proposed = crate::vary::panel(ui, memory.with("vary"), &host);
+                });
+                menu.response.on_hover_text(match phrases {
+                    true => {
+                        "Tirer une autre version de la phrase où se trouve le curseur : \
+                         ornements, rythme déplacé, notes retirées à la manière du \
+                         morceau. Elle s'écoute avant d'être gardée, à sa place ou comme \
+                         nouvelle phrase."
+                    }
+                    false => {
+                        "Tirer une autre version du texte déjà écrit : ornements, rythme \
+                         déplacé, notes retirées à la manière du morceau. Elle s'écoute \
+                         avant d'être gardée, à sa place ou à sa suite."
+                    }
+                });
+            }
             if node.kind == ModuleKind::Percussion {
                 // Un rythme tout prêt remplace le texte (Annuler le rend).
                 ui.menu_button(small("Rythmes"), |ui| {
@@ -2627,7 +2660,10 @@ impl Viewer<'_> {
                 program,
                 looping,
                 ready: draft == applied && !muted,
-                listened: listened.as_ref().filter(|listened| listened.node == id),
+                // L'écoute d'une variation n'est pas celle d'une phrase.
+                listened: listened
+                    .as_ref()
+                    .filter(|listened| listened.node == id && !listened.proposal),
             });
             let accent = self.ribbon(id);
             let action = crate::phrase::phrase_preview(
