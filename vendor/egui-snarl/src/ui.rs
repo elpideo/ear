@@ -922,8 +922,11 @@ impl<T> Snarl<T> {
                     if snarl_state.is_rect_selection() {
                         node_rects.push((node_idx, response.grab_rect));
                     }
+                    // The stroke is in screen space: so must the node be.
                     if cut_stroke.is_some() && !backdrop {
-                        cut_nodes.push(response.final_rect);
+                        let on_screen =
+                            snarl_state.graph_rect_to_screen(response.final_rect, viewport);
+                        cut_nodes.push(on_screen);
                     }
                 }
             }

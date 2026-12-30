@@ -2409,6 +2409,53 @@ fn a_ctrl_drag_cuts_the_cables_it_crosses() {
 }
 
 #[test]
+fn a_ctrl_drag_cuts_cables_wherever_the_view_stands() {
+    let mut patch = Patch::new();
+    let keys = patch.add_node(ModuleKind::Keyboard, [0.0, 0.0]);
+    let instrument = patch.add_node(ModuleKind::Instrument, [900.0, 0.0]);
+    for port in ["pitch", "gate"] {
+        patch
+            .connect(PortRef::new(keys, port), PortRef::new(instrument, port))
+            .unwrap();
+    }
+    let mut editor = editor(&patch);
+    let ctx = egui::Context::default();
+    let mut seen = frame_seen(&ctx, &mut editor, &mut patch, Modifiers::NONE, Vec::new());
+    for _ in 0..3 {
+        seen = frame_seen(&ctx, &mut editor, &mut patch, Modifiers::NONE, Vec::new());
+    }
+    let (primary, ctrl) = (egui::PointerButton::Primary, Modifiers::CTRL);
+    let (left, right) = (seen.frames[&keys], seen.frames[&instrument]);
+
+    // La vue glisse : l'entre-deux des modules vient à l'endroit de l'écran
+    // dont les coordonnées sont celles du clavier dans le plan de travail.
+    let between = egui::pos2((left.right() + right.left()) / 2.0, right.center().y);
+    let grab = between + egui::vec2(0.0, 400.0);
+    let slide = egui::pos2(left.width() / 2.0, left.height() / 2.0 + 100.0) - between;
+    let still = Modifiers::NONE;
+    drag(
+        &ctx,
+        &mut editor,
+        &mut patch,
+        still,
+        primary,
+        [grab, grab + slide],
+    );
+    let seen = frame_seen(&ctx, &mut editor, &mut patch, still, Vec::new());
+    let (left, right) = (seen.frames[&keys], seen.frames[&instrument]);
+    assert!(left.right() < 0.0, "le clavier est sorti de l'écran");
+
+    // Le trait y coupe les deux câbles : aucun module ne les cache.
+    let x = (left.right() + right.left()) / 2.0;
+    let stroke = [
+        egui::pos2(x, right.top() - 20.0),
+        egui::pos2(x, right.bottom() + 20.0),
+    ];
+    drag(&ctx, &mut editor, &mut patch, ctrl, primary, stroke);
+    assert_eq!(patch.cables(), &[]);
+}
+
+#[test]
 fn a_dropped_cable_fits_the_ports_of_the_new_module() {
     let wire = crate::viewer::DroppedWire::FromOutput(ear_patch::SignalKind::Control);
     let gate = ModuleKind::Instrument.input_index("gate").unwrap();
