@@ -71,17 +71,22 @@ const MIXER_GAP: [f32; 2] = [120.0, 50.0];
 /// Ce qui va à une entrée de la sortie : un vu-mètre, et devant lui un
 /// mixeur où chaque son a son entrée et son niveau. Passé ce qu'un mixeur
 /// reçoit, un autre le relaie devant le même vu-mètre.
-struct Bus {
-    meter: NodeId,
-    label: Option<&'static str>,
-    mixers: Vec<NodeId>,
+pub(crate) struct Bus {
+    pub(crate) meter: NodeId,
+    pub(crate) label: Option<&'static str>,
+    pub(crate) mixers: Vec<NodeId>,
     /// Entrées prises sur le dernier mixeur.
-    used: usize,
+    pub(crate) used: usize,
 }
 
 impl Bus {
     /// Branche la sortie `port` de `from` sur la prochaine entrée libre.
-    fn plug(&mut self, patch: &mut Patch, from: NodeId, port: &str) -> Result<(), String> {
+    pub(crate) fn plug(
+        &mut self,
+        patch: &mut Patch,
+        from: NodeId,
+        port: &str,
+    ) -> Result<(), String> {
         let failed = |error: crate::PatchError| error.to_string();
         if self.mixers.is_empty() || self.used == MIXER_SLOTS {
             let mixer = patch.add_node(ModuleKind::Mixer, [0.0, 0.0]);

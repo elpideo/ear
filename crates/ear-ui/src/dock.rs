@@ -209,6 +209,7 @@ impl PatchEditor {
                             && listening.node == pane.node
                             && listening.sound.is_none()
                             && listening.proposal.is_none()
+                            && listening.composition.is_none()
                     });
                     let host = MotifHost {
                         patch: level,

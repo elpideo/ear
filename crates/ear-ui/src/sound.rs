@@ -255,6 +255,7 @@ impl PatchEditor {
             sound: Some(play),
             note: None,
             proposal: None,
+            composition: None,
         });
         true
     }
@@ -279,6 +280,7 @@ impl PatchEditor {
                 sound: None,
                 note: Some(note),
                 proposal: None,
+                composition: None,
             });
         }
     }

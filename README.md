@@ -497,6 +497,32 @@ prend l'exemple.
   garde les deux, qui jouent à tour de rôle (`<[texte] [variation]>`) ;
   dans un module « Phrases », « Nouvelle phrase » l'écrit sous un nom
   voisin (`theme2`), que les motifs appellent comme les autres.
+- Le bouton **« Composer »** de la frise, à droite de la forme, écrit d'un
+  coup les pistes d'un morceau entier, d'après sa forme, sa grille et un
+  style : « Ballade », « Pop », « Rock », « Funk », « Électro » ou
+  « Ambiance ». Un style est un ensemble (batterie, basse, accords, arpège,
+  mélodie, chacun avec son instrument) et une façon de jouer. Les sections
+  ne jouent pas toutes la même chose : l'introduction et la fin se passent
+  de batterie et de mélodie, le refrain est plus fourni que le couplet, le
+  pont allégé. Le rôle d'une section se lit dans son nom : `intro`,
+  `couplet` ou `A`, `refrain` ou `B`, `pont` ou `C`, `fin` ; des noms qui
+  ne disent rien sont tour à tour couplet et refrain. Un morceau sans forme
+  reçoit celle du style (`intro@4 couplet@8 refrain@8 …`) ; un morceau sans
+  grille, une grille écrite en degrés (`couplet: I V vi IV`), qui suit sa
+  tonalité, majeure ou mineure. « Pistes » choisit celles à écrire (on
+  décoche la mélodie pour garder la sienne), « Densité » et « Surprise »
+  dosent l'ensemble, « Autre tirage » tire d'autres pistes. L'aperçu montre
+  une ligne par piste et, sous chaque passage de la forme, si elle y joue ;
+  son texte se lit sous la souris. Dans l'application, « ▶ Écouter » fait
+  entendre le tout à part, du début à la fin, sans rien changer au
+  morceau. « Garder » ajoute les pistes sous les modules du patch : un
+  « Motif » et son « Instrument » par piste, des « Percussions » pour la
+  batterie, un « Mixeur » où chacune a son entrée et un « Vu-mètre », vers
+  la sortie du patch. Ce sont des modules et des textes ordinaires : chaque
+  piste se retouche à la main, se remplace section par section avec
+  « Proposer » ou se varie ; « Annuler » retire le tout. La basse, les
+  accords et l'arpège, écrits en degrés de l'accord, suivent la grille
+  quand on la corrige ensuite.
 - Le module **« Phrases »** garde les suites de notes qui reviennent à
   plusieurs endroits : on les écrit une fois, et les motifs les appellent
   par leur nom. Chaque ligne `nom:` ouvre une phrase, écrite comme un motif

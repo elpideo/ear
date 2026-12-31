@@ -1298,6 +1298,7 @@ impl PatchEditor {
             .data(|d| d.get_temp::<String>(memory))
             .unwrap_or_else(|| applied.clone());
         let error = parse_form(&draft).err();
+        let mut composed = None;
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new("Forme").strong())
                 .on_hover_text(FORM_SYNTAX);
@@ -1323,6 +1324,23 @@ impl PatchEditor {
                 if ui.small_button("−").on_hover_text(zoom).clicked() {
                     self.timeline_zoom_step = Some(1.0 / ZOOM_STEP);
                 }
+                let mut open = false;
+                let composing = ui.menu_button("Composer", |ui| {
+                    let host = crate::compose::Host {
+                        song: patch,
+                        listening: self.audition_available.then(|| self.composition_heard()),
+                        playhead: self.audition_playhead,
+                        accent: ribbon(1),
+                    };
+                    composed = crate::compose::panel(ui, memory.with("compose"), &host);
+                    open = true;
+                });
+                // Un menu ouvert ne rend rien : c'est son contenu qui le dit.
+                self.composing = open;
+                composing.response.on_hover_text(
+                    "Écrire les pistes du morceau d'après sa forme, sa grille et un style : \
+                     batterie, basse, accords, arpège, mélodie.",
+                );
                 ui.weak(summary);
                 if let Some(error) = &error {
                     ui.colored_label(ui.visuals().error_fg_color, &error.message);
@@ -1341,6 +1359,17 @@ impl PatchEditor {
                 }
             });
         });
+        match composed {
+            Some(crate::compose::Action::Keep(plan)) => {
+                self.hear_composition(None, patch);
+                changes.extend(self.keep_composition(&plan, patch));
+                // La forme a pu être écrite : le champ la montre.
+                draft = patch.form_text().to_owned();
+            }
+            Some(crate::compose::Action::Listen(plan)) => self.hear_composition(Some(plan), patch),
+            Some(crate::compose::Action::Stop) => self.hear_composition(None, patch),
+            None => {}
+        }
         ui.data_mut(|d| {
             if draft == patch.form_text() {
                 d.remove::<String>(memory);
@@ -2635,6 +2664,184 @@ mod tests {
         assert_eq!(drawn.find("Basse").y, tracks + CHORDS);
         editor.undo(&mut patch);
         assert_eq!(patch.chords_text(), "");
+    }
+
+    #[test]
+    fn a_song_is_composed_from_the_timeline_listened_to_and_kept() {
+        let mut patch = Patch::new();
+        patch.set_tempo(120.0);
+        let mut editor = editor(&patch);
+        editor.set_audition_available(true);
+        let ctx = egui::Context::default();
+        draw(&ctx, &mut editor, &mut patch, Vec::new());
+        let drawn = draw(&ctx, &mut editor, &mut patch, Vec::new());
+        let inside = vec2(4.0, 4.0);
+
+        // Le bouton de la frise ouvre le panneau : les styles, les pistes,
+        // les réglages, et ce que le style donne à un morceau vide.
+        click(
+            &ctx,
+            &mut editor,
+            &mut patch,
+            drawn.find("Composer") + inside,
+        );
+        let drawn = draw(&ctx, &mut editor, &mut patch, Vec::new());
+        let shown = [
+            "Ballade",
+            "Ambiance",
+            "Batterie",
+            "Mélodie",
+            "Densité",
+            "Surprise",
+            "Autre tirage",
+            "▶ Écouter",
+            "Garder",
+        ];
+        for text in shown {
+            assert!(drawn.has(text), "{text} : {:?}", drawn.texts);
+        }
+        assert!(drawn.has(ear_patch::Style::Pop.form()), "{:?}", drawn.texts);
+        assert!(
+            drawn.has("5 pistes · 52 mesures · 1:44"),
+            "{:?}",
+            drawn.texts
+        );
+        assert_eq!(patch, Patch::new(), "rien n'est encore écrit");
+
+        // Un autre style : ses pistes et sa forme.
+        click(
+            &ctx,
+            &mut editor,
+            &mut patch,
+            drawn.find("Ballade") + inside,
+        );
+        let drawn = draw(&ctx, &mut editor, &mut patch, Vec::new());
+        assert!(
+            drawn.has("5 pistes · 40 mesures · 1:20"),
+            "{:?}",
+            drawn.texts
+        );
+        assert!(drawn.has("Contrebasse") && drawn.has("Flûte"));
+
+        // L'écoute : le morceau composé, seul, par le second moteur.
+        let heard = |editor: &PatchEditor| {
+            let (played, run) = editor.audition().expect("une écoute");
+            let texts: Vec<String> = played
+                .nodes()
+                .iter()
+                .filter(|node| node.kind.plays_pattern())
+                .map(|node| node.program().to_owned())
+                .collect();
+            (texts, played.form_text().to_owned(), run)
+        };
+        let changes = click(
+            &ctx,
+            &mut editor,
+            &mut patch,
+            drawn.find("▶ Écouter") + inside,
+        );
+        assert!(changes.contains(&Change::Audition), "{changes:?}");
+        let drawn = draw(&ctx, &mut editor, &mut patch, Vec::new());
+        let (first, form, run) = heard(&editor);
+        assert_eq!(first.len(), 5);
+        assert_eq!(form, ear_patch::Style::Ballad.form());
+        assert!(drawn.has("■ Arrêter"));
+        assert_eq!(patch, Patch::new(), "le morceau n'a pas changé");
+
+        // Un autre tirage : d'autres pistes, dans la même écoute.
+        click(
+            &ctx,
+            &mut editor,
+            &mut patch,
+            drawn.find("Autre tirage") + inside,
+        );
+        let drawn = draw(&ctx, &mut editor, &mut patch, Vec::new());
+        let (second, _, again) = heard(&editor);
+        assert_eq!(again, run);
+        assert_ne!(second, first);
+
+        // Sans la batterie : quatre pistes. Sa case est au-dessus de sa
+        // ligne dans l'aperçu.
+        let named = drawn.texts.iter().filter(|(text, _)| text == "Batterie");
+        let boxes = named.map(|(_, at)| *at);
+        let checkbox = boxes.min_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
+        click(&ctx, &mut editor, &mut patch, checkbox + inside);
+        let drawn = draw(&ctx, &mut editor, &mut patch, Vec::new());
+        let (third, _, _) = heard(&editor);
+        assert_eq!(third.len(), 4);
+        assert!(
+            drawn.has("4 pistes · 40 mesures · 1:20"),
+            "{:?}",
+            drawn.texts
+        );
+
+        // Gardé : la forme, la grille et les pistes sont écrites ; le
+        // panneau est fermé, l'écoute arrêtée, la frise montre les pistes.
+        let changes = click(&ctx, &mut editor, &mut patch, drawn.find("Garder") + inside);
+        assert!(changes.contains(&Change::Structure), "{changes:?}");
+        let drawn = draw(&ctx, &mut editor, &mut patch, Vec::new());
+        assert!(editor.audition().is_none());
+        assert!(!drawn.has("Autre tirage"));
+        assert_eq!(patch.form_text(), ear_patch::Style::Ballad.form());
+        assert!(patch.chords_text().contains("couplet: I vi IV V"));
+        let kept: Vec<String> = patch
+            .nodes()
+            .iter()
+            .filter(|node| node.kind.plays_pattern())
+            .map(|node| node.program().to_owned())
+            .collect();
+        assert_eq!(kept, third);
+        assert!(drawn.has("Contrebasse") && drawn.has("40 mesures · 1:20"));
+        let status = editor.status.clone().unwrap_or_default();
+        assert!(
+            status.contains("Ballade") && status.contains("4 pistes"),
+            "{status}"
+        );
+
+        // « Annuler » retire le tout, forme et grille comprises.
+        editor.undo(&mut patch);
+        assert_eq!(patch, Patch::new());
+    }
+
+    #[test]
+    fn a_composition_that_is_listened_to_stops_when_its_panel_closes() {
+        let (mut patch, _) = song();
+        let before = patch.clone();
+        let mut editor = editor(&patch);
+        editor.set_audition_available(true);
+        let ctx = egui::Context::default();
+        draw(&ctx, &mut editor, &mut patch, Vec::new());
+        let drawn = draw(&ctx, &mut editor, &mut patch, Vec::new());
+        let inside = vec2(4.0, 4.0);
+        click(
+            &ctx,
+            &mut editor,
+            &mut patch,
+            drawn.find("Composer") + inside,
+        );
+        let drawn = draw(&ctx, &mut editor, &mut patch, Vec::new());
+        // Le morceau a sa forme : le style n'apporte que la grille.
+        assert!(!drawn.has(ear_patch::Style::Pop.form()));
+        assert!(
+            drawn.has("5 pistes · 10 mesures · 0:20"),
+            "{:?}",
+            drawn.texts
+        );
+        click(
+            &ctx,
+            &mut editor,
+            &mut patch,
+            drawn.find("▶ Écouter") + inside,
+        );
+        let (played, _) = editor.audition().expect("une écoute");
+        assert_eq!(played.form_text(), "A@4 B@2 A");
+        // Un clic ailleurs ferme le panneau : l'écoute s'arrête, et rien
+        // n'est écrit.
+        click(&ctx, &mut editor, &mut patch, Pos2::new(800.0, 300.0));
+        let drawn = draw(&ctx, &mut editor, &mut patch, Vec::new());
+        assert!(!drawn.has("Autre tirage"), "{:?}", drawn.texts);
+        assert!(editor.audition().is_none());
+        assert_eq!(patch, before);
     }
 
     #[test]

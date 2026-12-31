@@ -316,8 +316,14 @@ autonome »).
   chaîne de Markov apprise sur les motifs du morceau ; la variation
   s'écoute, se compare à son texte, puis le remplace, le suit
   (`<[texte] [variation]>`) ou devient une nouvelle phrase
-- [ ] Composer un morceau entier à partir de sa forme et de sa grille ; un
-  outil de génération pour le serveur MCP
+- [x] « Composer » un morceau entier depuis la frise (`compose.rs`) : six
+  styles (un ensemble, ses instruments, sa façon de jouer) ; chaque piste
+  écrite section par section d'après le rôle de la section (introduction,
+  couplet, refrain, pont, fin), lu dans son nom ; la forme et la grille du
+  style pour un morceau qui n'en a pas ; l'aperçu des pistes par sections,
+  l'écoute à part par le second moteur ; gardées, les pistes s'ajoutent au
+  patch avec leurs instruments, un mixeur et un vu-mètre
+- [ ] Un outil de génération pour le serveur MCP
 - [x] Chiffrage de mesure du morceau (3/4, 6/8, 7/8…), réglé dans la barre
   de lecture et gardé avec le projet
 - [ ] Changements de chiffrage en cours de morceau

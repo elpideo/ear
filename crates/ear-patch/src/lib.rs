@@ -4,6 +4,7 @@
 //! audio ne connaît que lui, l'interface ne fait que le lire et le modifier.
 
 mod audition;
+mod compose;
 mod connector;
 mod cues;
 mod error;
@@ -36,6 +37,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 pub use audition::{Audition, AuditionSound};
+pub use compose::{Composed, ComposedTrack, Plan, Role, Style, compose};
 pub use connector::{Connector, PortInfo};
 pub use cues::{CueRun, CueText, Cues, Playhead};
 pub use error::PatchError;

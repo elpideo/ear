@@ -1,9 +1,10 @@
 //! Rendu hors ligne : déterminisme et contenu du patch de référence.
 
 use ear_engine::{
-    NoteEvent, Transport, compile, engine, render, render_recorder, render_to_wav, render_with,
+    NoteEvent, Transport, compile, engine, render, render_recorder, render_song, render_to_wav,
+    render_with,
 };
-use ear_patch::{ModuleKind, Patch, PortRef};
+use ear_patch::{ModuleKind, Patch, Plan, PortRef, Style, compose};
 
 const SR: u32 = 48_000;
 
@@ -1885,4 +1886,28 @@ fn a_sound_follows_the_song_until_notes_play_it_at_their_pitch() {
     assert!(peak(seconds(&heard, 0.1, 0.4)) > 0.1);
     assert!(peak(seconds(&heard, 0.6, 0.95)) < 1e-3);
     std::fs::remove_file(&path).ok();
+}
+
+/// Un morceau composé s'entend d'un bout à l'autre, dans chaque style, sans
+/// saturer la sortie.
+#[test]
+fn a_composed_song_is_heard_in_every_section() {
+    for style in [Style::Pop, Style::Ambient] {
+        let mut patch = Patch::new();
+        patch.set_tempo(240.0);
+        patch.set_form("intro@1 A@2 B@2 fin@1".to_owned()).unwrap();
+        let composed = compose(&patch, &Plan::new(style));
+        // Seul, comme à l'écoute depuis le panneau.
+        let alone = composed.alone(&patch).unwrap();
+        let end = alone.form().beats();
+        let sound = render_song(&alone, SR, 0.0, Some(end), 240.0, false).unwrap();
+        let left = &sound[0];
+        assert!(left.iter().all(|sample| sample.is_finite()), "{style:?}");
+        // Une mesure dure une seconde : du son dans chacune des six.
+        for bar in 0..6 {
+            let heard = peak(seconds(left, f64::from(bar), f64::from(bar) + 1.0));
+            assert!(heard > 0.01, "{style:?}, mesure {bar} : {heard}");
+            assert!(heard < 1.0, "{style:?}, mesure {bar} : {heard}");
+        }
+    }
 }

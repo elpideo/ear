@@ -7,6 +7,7 @@
 mod band;
 mod capture;
 mod collect;
+mod compose;
 mod dock;
 mod engrave;
 mod help;
@@ -94,6 +95,8 @@ struct Listening {
     note: Option<u8>,
     /// Le texte proposé au module, quand c'est lui qu'on écoute.
     proposal: Option<propose::Heard>,
+    /// Ce qu'on a demandé au morceau composé, quand c'est lui qu'on écoute.
+    composition: Option<ear_patch::Plan>,
 }
 
 /// Écoute de la phrase `name`, avec l'instrument choisi sur le module
@@ -125,6 +128,19 @@ fn proposal_audition(
     let module = patch.subpatch(path)?.node(node)?;
     let sound = module.param("program").unwrap_or(0.0).max(0.0) as usize;
     patch.audition_as(name, &heard.text, sound, true)
+}
+
+/// Patch qui fait entendre seul le morceau composé d'après `plan` pour
+/// `patch`, du début à la fin.
+fn composition_audition(patch: &Patch, plan: &ear_patch::Plan) -> Option<ear_patch::Audition> {
+    let alone = ear_patch::compose(patch, plan).alone(patch)?;
+    let length = alone.form().beats();
+    Some(ear_patch::Audition {
+        patch: alone,
+        length,
+        sound: ear_patch::AuditionSound::Instrument(0),
+        looping: false,
+    })
 }
 
 const UNDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Z);
@@ -227,6 +243,8 @@ pub struct PatchEditor {
     audition_available: bool,
     /// L'écoute a changé depuis la dernière image, hors du plan de travail.
     audition_dirty: bool,
+    /// Le panneau « Composer » de la frise est ouvert à cette image.
+    composing: bool,
     /// Fichiers des bandes son, et la fenêtre où l'on en règle une.
     sounds: sound::Sounds,
     sound_window: Option<sound::SoundWindow>,
@@ -585,6 +603,7 @@ impl PatchEditor {
             audition_playhead: None,
             audition_available: false,
             audition_dirty: false,
+            composing: false,
             sounds,
             sound_window: None,
             notes: dock::Dock::default(),
@@ -743,6 +762,7 @@ impl PatchEditor {
                     sound: None,
                     note: None,
                     proposal: None,
+                    composition: None,
                 });
             }
             None => self.status = Some(format!("La phrase « {name} » ne se lit pas.")),
@@ -775,6 +795,7 @@ impl PatchEditor {
                     sound: None,
                     note: None,
                     proposal: heard,
+                    composition: None,
                 });
             }
             (None, _) => {
@@ -788,6 +809,76 @@ impl PatchEditor {
         }
     }
 
+    /// Fait entendre à part le morceau composé d'après `plan`, à la place
+    /// de celui qu'on écoutait ; ou, sans lui, arrête cette écoute.
+    pub(crate) fn hear_composition(&mut self, plan: Option<ear_patch::Plan>, patch: &Patch) {
+        let here = self.composition_heard();
+        let audition = plan
+            .as_ref()
+            .and_then(|plan| composition_audition(patch, plan));
+        self.audition_dirty = true;
+        match (audition, &mut self.listening) {
+            // La même écoute continue, avec les nouvelles pistes.
+            (Some(audition), Some(listening)) if here => {
+                listening.audition = audition;
+                listening.composition = plan;
+            }
+            (Some(audition), _) => {
+                self.stop_audition();
+                self.audition_run += 1;
+                self.listening = Some(Listening {
+                    path: Vec::new(),
+                    node: NodeId(u64::MAX),
+                    name: String::new(),
+                    audition,
+                    sound: None,
+                    note: None,
+                    proposal: None,
+                    composition: plan,
+                });
+            }
+            (None, _) => {
+                if plan.is_some() {
+                    self.status = Some("Ces pistes ne s'écrivent pas.".to_owned());
+                }
+                if here {
+                    self.stop_audition();
+                }
+            }
+        }
+    }
+
+    /// C'est un morceau composé qu'on écoute.
+    pub(crate) fn composition_heard(&self) -> bool {
+        let listening = self.listening.as_ref();
+        listening.is_some_and(|listening| listening.composition.is_some())
+    }
+
+    /// Écrit dans le morceau les pistes composées d'après `plan` ; « Annuler »
+    /// les retire. La vue montre ensuite tout le patch principal.
+    pub fn keep_composition(&mut self, plan: &ear_patch::Plan, patch: &mut Patch) -> Vec<Change> {
+        let composed = ear_patch::compose(patch, plan);
+        let mut new = patch.clone();
+        if let Err(error) = composed.write(&mut new) {
+            self.status = Some(format!("Composition impossible : {error}."));
+            return Vec::new();
+        }
+        self.status = Some(format!(
+            "Morceau composé, style « {} » : {}. « Annuler » retire le tout.",
+            plan.style.label(),
+            compose::summary(&composed, &new)
+        ));
+        let mut changes = Vec::new();
+        // Les pistes sont au premier niveau, même composées depuis un groupe.
+        self.path.clear();
+        self.reframe = true;
+        self.history.commit(patch);
+        self.replace(patch, new, &mut changes);
+        self.history.commit(patch);
+        self.mirror = patch.clone();
+        changes
+    }
+
     /// Suit le patch pendant l'écoute d'une phrase : le texte ou
     /// l'instrument a pu changer. Renvoie `true` si l'écoute change.
     fn refresh_audition(&mut self, patch: &Patch) -> bool {
@@ -795,6 +886,10 @@ impl PatchEditor {
             return false;
         };
         let fresh = match listening.sound {
+            _ if listening.composition.is_some() => listening
+                .composition
+                .as_ref()
+                .and_then(|plan| composition_audition(patch, plan)),
             _ if listening.proposal.is_some() => listening
                 .proposal
                 .as_ref()
@@ -2598,7 +2693,8 @@ impl PatchEditor {
         // La phrase écoutée, si son module est à ce niveau.
         let listen = self.audition_available.then(|| {
             let here = self.listening.as_ref();
-            let here = here.filter(|l| l.path == self.path && l.sound.is_none());
+            let here = here
+                .filter(|l| l.path == self.path && l.sound.is_none() && l.composition.is_none());
             here.map(|listening| viewer::Listened {
                 node: listening.node,
                 name: listening.name.clone(),
@@ -2871,9 +2967,11 @@ impl PatchEditor {
         let mut audition_changed = std::mem::take(&mut self.audition_dirty);
         // Une proposition ne s'écoute que son panneau ouvert : fermé, ou son
         // module hors de vue, elle se tait.
+        let composing = std::mem::take(&mut self.composing);
         let closed = self.listening.as_ref().is_some_and(|listening| {
             let open = listening.path == self.path && proposal_open == Some(listening.node);
-            listening.proposal.is_some() && !open
+            (listening.proposal.is_some() && !open)
+                || (listening.composition.is_some() && !composing)
         });
         if let Some((node, name)) = listen_request {
             self.toggle_audition(node, name, patch);

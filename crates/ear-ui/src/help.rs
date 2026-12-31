@@ -2075,6 +2075,22 @@ pub(crate) fn show_general_help(ui: &mut Ui) {
          le range parmi les autres ; le bord gauche du panneau se tire pour l'élargir.",
         "Dans un Motif ou des Percussions, une ligne « A: » ouvre ce que le module joue dans \
          la section A du morceau. Changer la forme suffit alors à réarranger le morceau.",
+        "« Composer », dans la frise, à droite de la forme : écrit d'un coup les pistes du \
+         morceau d'après sa forme, sa grille et un style (Ballade, Pop, Rock, Funk, Électro, \
+         Ambiance) : batterie, basse, accords, arpège et mélodie, chacune avec son \
+         instrument. Les sections ne jouent pas toutes la même chose : l'introduction et la \
+         fin sans batterie ni mélodie, un refrain plus fourni que le couplet, un pont \
+         allégé. Leur rôle se lit dans leur nom : intro, couplet ou A, refrain ou B, pont ou \
+         C, fin. Un morceau sans forme reçoit celle du style ; un morceau sans grille, une \
+         grille écrite en degrés, qui suit sa tonalité. « Pistes » choisit celles à écrire, \
+         « Densité » et « Surprise » dosent l'ensemble, « Autre tirage » en tire d'autres ; \
+         l'aperçu montre où chaque piste joue, et son texte sous la souris. Dans \
+         l'application autonome, « ▶ Écouter » fait entendre le tout à part, du début à la \
+         fin, sans rien changer au morceau. « Garder » ajoute les pistes sous les modules \
+         du patch : un Motif et son Instrument par piste, des Percussions pour la batterie, \
+         un Mixeur et un Vu-mètre vers la sortie. Ce sont des modules ordinaires : chaque \
+         texte se retouche à la main, se remplace par « Proposer » ou se varie. « Annuler » \
+         retire le tout.",
         "Le bouton « 4/4 » de la barre de lecture règle le chiffrage de mesure : les \
          chiffrages courants, ou un nombre de temps et la valeur de chacun. Motifs, piano \
          rolls, boucle, frise et durées en mesures des programmes comptent avec lui ; le \
