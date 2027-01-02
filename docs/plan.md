@@ -323,7 +323,11 @@ autonome »).
   style pour un morceau qui n'en a pas ; l'aperçu des pistes par sections,
   l'écoute à part par le second moteur ; gardées, les pistes s'ajoutent au
   patch avec leurs instruments, un mixeur et un vu-mètre
-- [ ] Un outil de génération pour le serveur MCP
+- [x] Un outil de génération pour le serveur MCP (`ear_generate`) : une
+  voix pour une section, une variation, ou les pistes d'un morceau entier ;
+  le texte tiré est renvoyé à l'assistant, et écrit dans le morceau
+  seulement à sa demande ; une graine redonne le même tirage ; la forme, la
+  tonalité et la grille se lisent par `ear_status`
 - [x] Chiffrage de mesure du morceau (3/4, 6/8, 7/8…), réglé dans la barre
   de lecture et gardé avec le projet
 - [ ] Changements de chiffrage en cours de morceau

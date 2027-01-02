@@ -45,6 +45,7 @@ pub use help::describe_modules;
 pub use history::History;
 pub use launch::{BoxButton, TrackInfo};
 pub use presets::{NodePresetStore, PresetError, PresetStore};
+pub use propose::{section_text, section_written};
 pub use theme::{INK, LIVE, RIBBONS, apply_theme, ribbon, toggle};
 use viewer::{Viewer, build_snarl};
 

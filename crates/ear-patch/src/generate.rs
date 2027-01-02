@@ -44,6 +44,25 @@ impl Voice {
         }
     }
 
+    /// Son nom pour un assistant, tel qu'il le donne et le reçoit.
+    pub fn id(self) -> &'static str {
+        match self {
+            Voice::Bass => "bass",
+            Voice::Chords => "chords",
+            Voice::Arpeggio => "arpeggio",
+            Voice::Melody => "melody",
+            Voice::Drums => "drums",
+        }
+    }
+
+    /// La voix de ce nom : celui de [`Voice::id`], ou celui qu'elle porte à
+    /// l'écran, sans égard aux majuscules.
+    pub fn named(name: &str) -> Option<Voice> {
+        let name = name.trim().to_lowercase();
+        let named = |voice: &Voice| voice.id() == name || voice.label().to_lowercase() == name;
+        Voice::ALL.into_iter().find(named)
+    }
+
     /// Instrument de General MIDI qui fait entendre la voix quand rien ne
     /// dit lequel la jouera, par son rang dans [`crate::INSTRUMENTS`] : une
     /// basse pour la basse, un piano pour le reste.

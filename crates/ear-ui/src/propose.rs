@@ -144,6 +144,44 @@ pub(crate) fn kept(text: &str, rank: usize, proposal: &str) -> String {
     format!("{before}{lead}{proposal}{tail}{after}")
 }
 
+/// Rang, dans `text`, du texte de la section `section` : celui du bloc qui
+/// la nomme. Sans section, ce qui précède la première (tout le texte, s'il
+/// n'en a pas).
+fn section_rank(text: &str, section: Option<&str>) -> Option<usize> {
+    let Some(section) = section else {
+        return Some(0);
+    };
+    let named = |block: &ear_patch::SectionBlock| block.names.iter().any(|name| name == section);
+    let blocks = pattern_sections(text).blocks;
+    blocks.iter().position(named).map(|at| at + 1)
+}
+
+/// Dans le texte `text` d'un module « Motif », « Percussions » ou
+/// « Phrases », ce que joue la section (ou ce qu'écrit la phrase)
+/// `section`, sans sa ligne `nom:` ; sans section, ce qui précède la
+/// première. `None` : le texte n'a pas cette section.
+pub fn section_text<'a>(text: &'a str, section: Option<&str>) -> Option<&'a str> {
+    let rank = section_rank(text, section)?;
+    let sections = pattern_sections(text);
+    let block = rank.checked_sub(1).and_then(|at| sections.blocks.get(at));
+    let body = block.map_or(sections.common.clone(), |block| block.body.clone());
+    Some(&text[body])
+}
+
+/// Le texte `text` d'un module, `proposal` à la place de ce que joue la
+/// section `section` (voir [`section_text`]). Une section que le texte n'a
+/// pas encore est ajoutée à la fin, sous son nom. Le reste ne bouge pas.
+pub fn section_written(text: &str, section: Option<&str>, proposal: &str) -> String {
+    if let Some(rank) = section_rank(text, section) {
+        return kept(text, rank, proposal);
+    }
+    let name = section.unwrap_or_default();
+    let before = text.trim_end();
+    let gap = if before.is_empty() { "" } else { "\n" };
+    let lead = if proposal.contains('\n') { "\n" } else { " " };
+    format!("{before}{gap}{name}:{lead}{proposal}")
+}
+
 /// Nom du texte de rang `rank`, et section du morceau qui le joue : la
 /// première de ses sections que la forme connaît.
 pub(crate) fn target(text: &str, rank: usize, form: &Form) -> (String, Option<String>) {
@@ -412,6 +450,34 @@ pub(crate) fn panel(ui: &mut Ui, memory: egui::Id, host: &Host) -> Option<Action
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_section_is_read_and_written_by_its_name() {
+        let text = "c2 ~\nA, B: c3 e3\nfin:\ng3 ~\n";
+        assert_eq!(section_text(text, None), Some("c2 ~\n"));
+        assert_eq!(section_text(text, Some("B")), Some(" c3 e3\n"));
+        assert_eq!(section_text(text, Some("fin")), Some("\ng3 ~\n"));
+        assert_eq!(section_text(text, Some("pont")), None);
+        assert_eq!(section_text("c3 e3", None), Some("c3 e3"));
+        assert_eq!(
+            section_written(text, Some("fin"), "°1 °5"),
+            "c2 ~\nA, B: c3 e3\nfin:\n°1 °5\n"
+        );
+        assert_eq!(
+            section_written(text, None, "°1"),
+            "°1\nA, B: c3 e3\nfin:\ng3 ~\n"
+        );
+        // Une section que le texte n'a pas s'ajoute à la fin.
+        assert_eq!(
+            section_written(text, Some("pont"), "°1 °5"),
+            "c2 ~\nA, B: c3 e3\nfin:\ng3 ~\npont: °1 °5"
+        );
+        assert_eq!(
+            section_written("", Some("A"), "<\n°1\n°5\n>"),
+            "A:\n<\n°1\n°5\n>"
+        );
+        assert_eq!(section_written("c3", None, "°1"), "°1");
+    }
 
     #[test]
     fn the_name_and_the_instrument_say_what_a_motif_plays() {

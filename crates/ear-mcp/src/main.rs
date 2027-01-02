@@ -34,7 +34,11 @@ Les modules qui jouent (motif, percussions, piano roll, séquenceur, bande son, 
 ont deux façons de jouer, par leur réglage « cued » : 0, « En boucle » (ou « Une fois » pour une bande \
 sans son réglage « loop ») ; 1, « À la demande », où ils attendent un départ. Mettre leur réglage \
 « start » à 1 donne le départ, à 0 le retire ; les départs écrits d'avance se posent par ear_tracks. \
-Les modules « Texte » (commentaire) et « Image » ne s'écrivent que par ear_set_patch.";
+Les modules « Texte » (commentaire) et « Image » ne s'écrivent que par ear_set_patch. \
+ear_generate tire un point de départ tout écrit, à retoucher ensuite : une basse, des accords, un \
+arpège, une mélodie ou une batterie pour une section, une variation d'un texte déjà écrit, ou \
+les pistes d'un morceau entier dans un style. La forme, la tonalité et la grille d'accords du \
+morceau se lisent par ear_status.";
 
 fn main() {
     let stdin = std::io::stdin();
@@ -111,6 +115,7 @@ fn tool_target(name: &str) -> Option<&'static str> {
         "ear_describe_modules" => "describe_modules",
         "ear_tracks" => "tracks",
         "ear_export" => "export",
+        "ear_generate" => "generate",
         _ => return None,
     })
 }
@@ -219,6 +224,32 @@ fn tools() -> Value {
             },
         },
         {
+            "name": "ear_generate",
+            "description": "Tire un texte tout écrit, comme les boutons « Proposer », « Varier » et « Composer » d'Ear. Rien n'est caché : le résultat est un texte ordinaire de Motif ou de Percussions, renvoyé dans « text », à lire, à retoucher et à écrire par ear_set_program, ou écrit d'office avec « apply ». « what » dit quoi tirer. Une voix : « bass », « chords », « arpeggio », « melody » (pour un module pattern) ou « drums » (pour un module percussion), écrite pour la section « section » du morceau (sans elle : pour le début du morceau, sur la longueur de la grille) ; la basse, les accords et l'arpège sont écrits en degrés de l'accord (« °1 », « ° ») et suivent la grille, la mélodie est écrite dans la tonalité, sur les accords de sa section. « variation » : une autre version du texte du module « node » (pattern, percussion ou phrases), celui de sa section ou de sa phrase « section » ; seuls les pas touchés changent. « song » : les pistes d'un morceau entier dans un « style », d'après sa forme et sa grille (celles du style, renvoyées dans « form » et « chords », quand le morceau n'en a pas) ; chaque piste est écrite section par section d'après le rôle de la section, lu dans son nom (intro, couplet ou A, refrain ou B, pont ou C, fin). Une même graine « seed » redonne le même tirage ; sans elle, une graine est tirée, et renvoyée. Sans « apply », rien ne change dans le morceau. Avec « apply » : une voix ou une variation remplace, dans « node », le texte de la section (une section que le module n'a pas encore est ajoutée ; le reste de son texte ne bouge pas) ; un morceau ajoute au patch un Motif et son Instrument par piste, des Percussions pour la batterie, un Mixeur et un Vu-mètre vers la sortie, et donne au morceau la forme et la grille du style s'il n'en a pas. Annulable dans Ear. La forme, la tonalité et la grille se lisent par ear_status et se règlent par ear_transport.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "what": { "type": "string", "enum": ["bass", "chords", "arpeggio", "melody", "drums", "variation", "song"], "description": "Ce qu'il faut tirer : une voix, une variation ou un morceau entier." },
+                    "node": node,
+                    "section": { "type": "string", "description": "Section du morceau (un nom de sa forme) pour laquelle écrire une voix ; pour une variation, la section du module dont varier le texte ou, dans un module « phrases », le nom de la phrase. Sans elle : le texte que le module joue hors de ses sections." },
+                    "into": { "type": "string", "description": "Pour une variation : la section (ou la phrase) où l'écrire, si ce n'est pas celle d'où elle vient. Varier « A » vers « B » fait du refrain une variante du couplet ; varier la phrase « theme » vers « theme2 » écrit une nouvelle phrase, que les motifs appellent par « $theme2 »." },
+                    "mode": { "type": "string", "enum": ["replace", "append"], "description": "Pour une variation : « replace » (sans autre choix) rend la variation seule ; « append » rend le texte et sa variation, qui jouent à tour de rôle (« <[texte] [variation]> »)." },
+                    "apply": { "type": "boolean", "description": "Écrire le résultat dans le morceau. Sans cela, il est seulement renvoyé." },
+                    "seed": { "type": "integer", "minimum": 0, "description": "Graine du tirage : la même redonne le même texte, une autre en donne un autre." },
+                    "density": { "type": "number", "minimum": 0, "maximum": 1, "description": "Voix et morceau : peu de notes (0) ou beaucoup (1). 0.5 sans autre réglage." },
+                    "range": { "type": "number", "minimum": 0, "maximum": 1, "description": "Voix : des notes resserrées (0) ou étalées (1) ; pour la batterie, de la grosse caisse seule à la batterie entière. 0.5 sans autre réglage." },
+                    "motion": { "type": "number", "minimum": 0, "maximum": 1, "description": "Voix : des notes tenues et voisines (0), ou détachées et qui sautent (1). 0.5 sans autre réglage." },
+                    "surprise": { "type": "number", "minimum": 0, "maximum": 1, "description": "Voix et morceau : contretemps, notes inattendues, mesures qui diffèrent. 0.3 sans autre réglage pour une voix, 0.5 pour un morceau." },
+                    "ornaments": { "type": "number", "minimum": 0, "maximum": 1, "description": "Variation : notes de passage, broderies, notes redites ; pour des percussions, coups doublés et notes fantômes. 0.3 sans autre réglage." },
+                    "rhythm": { "type": "number", "minimum": 0, "maximum": 1, "description": "Variation : notes déplacées, tenues, pointées, ou remplacées par un silence. 0.3 sans autre réglage." },
+                    "notes": { "type": "number", "minimum": 0, "maximum": 1, "description": "Variation : hauteurs retirées de proche en proche, à la manière des motifs du morceau ; la première note reste. Sans effet sur des percussions. 0.3 sans autre réglage." },
+                    "style": { "type": "string", "enum": ["ballad", "pop", "rock", "funk", "electro", "ambient"], "description": "Pour « song » : l'ensemble qui joue et sa façon de jouer." },
+                    "voices": { "type": "array", "items": { "type": "string", "enum": ["bass", "chords", "arpeggio", "melody", "drums"] }, "description": "Pour « song » : les voix à écrire. Sans cette liste, toutes celles du style." },
+                },
+                "required": ["what"],
+            },
+        },
+        {
             "name": "ear_describe_modules",
             "description": "Documentation des types de modules : rôle, branchement, ports, réglages (limites, défaut) et règles d'écriture des modules à programme. Sans « kind », tous les types.",
             "inputSchema": {
@@ -315,7 +346,7 @@ mod tests {
         );
         let reply = ask(json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).unwrap();
         let tools = reply["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 9);
+        assert_eq!(tools.len(), 10);
         for tool in tools {
             let name = tool["name"].as_str().unwrap();
             assert!(tool_target(name).is_some(), "{name}");

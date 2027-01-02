@@ -4,6 +4,7 @@
 //! envoyées aux appareils choisis dans les modules « Sortie MIDI ».
 
 mod audio;
+mod generate;
 mod midi;
 mod midi_out;
 mod remote;
@@ -796,6 +797,12 @@ impl EarApp {
             "tracks" => {
                 changes = remote_tracks(&mut self.editor, &mut self.patch, args)?;
                 tracks_report(&mut self.editor, &self.patch)
+            }
+            "generate" => {
+                let (text, made) =
+                    generate::remote_generate(&mut self.editor, &mut self.patch, args)?;
+                changes = made;
+                text
             }
             "export" => self.remote_export(args)?,
             "deck" => {

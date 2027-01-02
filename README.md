@@ -789,6 +789,16 @@ locale qu'ouvre Ear (`ear.sock`, dans le dossier de données d'Ear, réservée
 à l'utilisateur) : Ear doit être lancé. Ses modifications s'annulent dans
 Ear.
 
+L'outil `ear_generate` donne à l'assistant ce que font les boutons
+« Proposer », « Varier » et « Composer » : une basse, des accords, un
+arpège, une mélodie ou une batterie pour une section du morceau, une
+variation d'un texte déjà écrit (à sa place, à sa suite, ou sous un autre
+nom de section ou de phrase), ou les pistes d'un morceau entier dans un
+style. Il renvoie le texte tiré, que l'assistant lit, retouche ou écrit
+lui-même ; il ne l'écrit dans le morceau que si on le lui demande
+(`apply`). Une graine (`seed`) redonne le même tirage. La forme, la
+tonalité et la grille du morceau se lisent par `ear_status`.
+
 ```sh
 cargo build --release -p ear-mcp
 claude mcp add ear -- "$PWD/target/release/ear-mcp"

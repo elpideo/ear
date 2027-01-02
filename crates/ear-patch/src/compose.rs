@@ -250,6 +250,26 @@ impl Style {
         }
     }
 
+    /// Son nom pour un assistant, tel qu'il le donne et le reçoit.
+    pub fn id(self) -> &'static str {
+        match self {
+            Style::Ballad => "ballad",
+            Style::Pop => "pop",
+            Style::Rock => "rock",
+            Style::Funk => "funk",
+            Style::Electro => "electro",
+            Style::Ambient => "ambient",
+        }
+    }
+
+    /// Le style de ce nom : celui de [`Style::id`], ou celui qu'il porte à
+    /// l'écran, sans égard aux majuscules.
+    pub fn named(name: &str) -> Option<Style> {
+        let name = name.trim().to_lowercase();
+        let named = |style: &Style| style.id() == name || style.label().to_lowercase() == name;
+        Style::ALL.into_iter().find(named)
+    }
+
     /// Ce qu'on entend, en une phrase.
     pub fn hint(self) -> &'static str {
         match self {
@@ -754,6 +774,22 @@ mod tests {
     fn of_kind(patch: &Patch, kind: ModuleKind) -> Vec<&crate::Node> {
         let nodes = patch.nodes().iter();
         nodes.filter(|node| node.kind == kind).collect()
+    }
+
+    #[test]
+    fn styles_and_voices_are_named_for_an_assistant() {
+        for style in Style::ALL {
+            assert_eq!(Style::named(style.id()), Some(style));
+            assert_eq!(Style::named(style.label()), Some(style));
+        }
+        assert_eq!(Style::named(" ÉLECTRO "), Some(Style::Electro));
+        assert_eq!(Style::named("valse"), None);
+        for voice in Voice::ALL {
+            assert_eq!(Voice::named(voice.id()), Some(voice));
+            assert_eq!(Voice::named(voice.label()), Some(voice));
+        }
+        assert_eq!(Voice::named("Arpège"), Some(Voice::Arpeggio));
+        assert_eq!(Voice::named("piano"), None);
     }
 
     #[test]
